@@ -39,11 +39,7 @@ func (g writeGuard) rpcCreated(body []byte) ([]byte, bool) {
 		return nil, g.refuse(http.StatusBadRequest, err.Error())
 	}
 	call["data"] = data
-	out, err := json.Marshal(call)
-	if err != nil {
-		return nil, g.refuse(http.StatusBadRequest, "could not rewrite the request body")
-	}
-	return out, true
+	return mustMarshal(call), true
 }
 
 // rewriteCreate applies fillCreate to one row or to each row of a list.

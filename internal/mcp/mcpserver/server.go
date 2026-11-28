@@ -63,13 +63,7 @@ func mcpEndpoint(d Deps) http.Handler {
 		schema: d.Schema, audit: d.Audit, clock: d.Clock, upstream: d.Upstream,
 		limit: newLimiter(d.MaxConcurrentCalls), usage: d.Usage,
 	}
-	streamable := sdk.NewStreamableHTTPHandler(func(r *http.Request) *sdk.Server {
-		c, ok := r.Context().Value(callerKey{}).(Caller)
-		if !ok {
-			return nil
-		}
-		return newServer(ts, c)
-	}, &sdk.StreamableHTTPOptions{Stateless: true})
+	streamable := sdk.NewStreamableHTTPHandler(serverFor(ts), &sdk.StreamableHTTPOptions{Stateless: true})
 	verified := requireCaller(d.Verifier, streamable)
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -82,6 +76,18 @@ func mcpEndpoint(d Deps) http.Handler {
 			ResourceMetadataURL: p.MetadataURL(), ClockSkew: clockSkew,
 		})(verified).ServeHTTP(w, r)
 	})
+}
+
+// serverFor builds the MCP server for the caller the gateway admitted. A request that carries no
+// caller got past requireCaller by mistake, and gets no server.
+func serverFor(ts toolSet) func(*http.Request) *sdk.Server {
+	return func(r *http.Request) *sdk.Server {
+		c, ok := r.Context().Value(callerKey{}).(Caller)
+		if !ok {
+			return nil
+		}
+		return newServer(ts, c)
+	}
 }
 
 // requireCaller has the project's gateway verify the identity and refuses

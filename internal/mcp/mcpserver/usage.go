@@ -123,7 +123,7 @@ func (u *UsageReporter) nextBatch() (*usageBatch, error) {
 	if len(u.counts) == 0 {
 		return nil, nil
 	}
-	id, err := uuid.NewV4()
+	id, err := newBatchID()
 	if err != nil {
 		return nil, fmt.Errorf("make a usage batch id: %w", err)
 	}
@@ -131,6 +131,10 @@ func (u *UsageReporter) nextBatch() (*usageBatch, error) {
 	u.counts = map[Tenant]int64{}
 	return u.pending, nil
 }
+
+// newBatchID makes the id a batch carries so the control plane can drop a replay. It is a
+// variable so a test can make the random source fail.
+var newBatchID = uuid.NewV4
 
 func drain(counts map[Tenant]int64) []usageCount {
 	out := make([]usageCount, 0, len(counts))
@@ -147,10 +151,8 @@ func (u *UsageReporter) send(ctx context.Context, b *usageBatch) error {
 		u.log.WithField("counts", b.Counts).Info("mcp: tool calls (no usage URL set)")
 		return nil
 	}
-	body, err := json.Marshal(b)
-	if err != nil {
-		return fmt.Errorf("encode usage: %w", err)
-	}
+	// A batch is strings and integers, which always marshal.
+	body, _ := json.Marshal(b)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u.url, bytes.NewReader(body))
 	if err != nil {
 		return fmt.Errorf("build the usage post: %w", err)

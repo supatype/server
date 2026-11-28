@@ -59,3 +59,26 @@ func TestSignedWith(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, SignedWith(none, "project-secret"))
 }
+
+func TestAcceptsClaimsReadsEveryAudienceShape(t *testing.T) {
+	cases := []struct {
+		name string
+		aud  any
+		want bool
+	}{
+		{"absent", nil, true},
+		{"a string", "authenticated", true},
+		{"a foreign string", "https://p.example/mcp", false},
+		{"a string slice", []string{"https://p.example/mcp", "authenticated"}, true},
+		{"a foreign string slice", []string{"https://p.example/mcp"}, false},
+		{"a decoded JSON array", []any{"https://p.example/mcp", "authenticated"}, true},
+		{"a decoded JSON array of foreign audiences", []any{"https://p.example/mcp"}, false},
+		{"a JSON array with a non-string member", []any{"authenticated", 7}, false},
+		{"a number", 7, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, tc.want, AcceptsClaims(map[string]any{"aud": tc.aud}, "authenticated"))
+		})
+	}
+}

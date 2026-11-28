@@ -1,6 +1,8 @@
 package studiobootstrap
 
 import (
+	"context"
+	"encoding/json"
 	"reflect"
 	"testing"
 )
@@ -79,5 +81,47 @@ func TestDatabaseGuardFromAST(t *testing.T) {
 	}
 	if _, err := databaseGuardFromAST([]byte(`not json`)); err == nil {
 		t.Error("an unreadable snapshot was read")
+	}
+}
+
+func TestSnapshotReadersAnswerNotKnownWithoutADatabase(t *testing.T) {
+	writeProtection.reset()
+	databaseGuard.reset()
+	t.Cleanup(writeProtection.reset)
+	t.Cleanup(databaseGuard.reset)
+
+	if got, ok := WriteProtection(context.Background(), nil); ok || got != nil {
+		t.Errorf("WriteProtection = %v, %v; want nothing and not known", got, ok)
+	}
+	if guards, ok := DatabaseGuardsStudioWrites(context.Background(), nil); ok || guards {
+		t.Errorf("DatabaseGuardsStudioWrites = %v, %v; want false and not known", guards, ok)
+	}
+}
+
+func TestAnOwnerRuleThatIsNotAnObjectNamesNoColumn(t *testing.T) {
+	var into []string
+	collectOwners([]byte(`"owner"`), &into)
+	collectOwners([]byte(`{"type":"any","rules":["owner",{"type":"owner","field":"a"}]}`), &into)
+	if !reflect.DeepEqual(into, []string{"a"}) {
+		t.Fatalf("got %v, want only the well-formed rule's column", into)
+	}
+}
+
+func TestOnlyDateColumnsThatDefaultToNowAreNowTimestamps(t *testing.T) {
+	now := json.RawMessage(`{"kind":"now"}`)
+	cases := []struct {
+		field protectionField
+		want  bool
+	}{
+		{protectionField{Kind: "datetime", Default: now}, true},
+		{protectionField{Kind: "date", Default: now}, true},
+		{protectionField{Kind: "timestamp", Default: now}, true},
+		{protectionField{Kind: "datetime"}, false},
+		{protectionField{Kind: "text", Default: now}, false},
+	}
+	for _, c := range cases {
+		if got := isNowTimestamp(c.field); got != c.want {
+			t.Errorf("%s with default %s: got %v, want %v", c.field.Kind, c.field.Default, got, c.want)
+		}
 	}
 }

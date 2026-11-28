@@ -161,3 +161,45 @@ func TestLocalRowWinsAndRemoteIsOnlyAFallback(t *testing.T) {
 		t.Fatalf("fallback gave %q %v", role, ok)
 	}
 }
+
+func TestRemoteBlankSubjectIsNeverAsked(t *testing.T) {
+	cp := newControlPlane(t, 200, `{"role":"admin"}`)
+	if role, ok := NewRemoteRoles(cp.srv.URL, testToken).Lookup("  "); ok || role != "" {
+		t.Fatalf("got %q %v", role, ok)
+	}
+	if cp.calls.Load() != 0 {
+		t.Fatal("a blank subject reached the control plane")
+	}
+}
+
+func TestRemoteEvictionDropsExpiredAnswersBeforeLiveOnes(t *testing.T) {
+	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	r := NewRemoteRoles("http://control-plane.test", testToken)
+	r.now = func() time.Time { return now }
+	for i := 0; i < remoteMaxEntries; i++ {
+		r.cache["old-"+strconv.Itoa(i)] = remoteAnswer{role: "viewer", expires: now.Add(-time.Second)}
+	}
+	r.cache["live"] = remoteAnswer{role: "admin", expires: now.Add(time.Hour)}
+	r.store("new", "editor")
+	if _, kept := r.cache["old-0"]; kept {
+		t.Error("an expired answer survived the eviction")
+	}
+	if r.cache["live"].role != "admin" || r.cache["new"].role != "editor" {
+		t.Errorf("a live answer was lost: %v", r.cache)
+	}
+}
+
+func TestRemoteAppendsTheSubjectToAURLThatAlreadyHasAQuery(t *testing.T) {
+	cp := newControlPlane(t, 200, `{"role":"viewer"}`)
+	role, ok := NewRemoteRoles(cp.srv.URL+"/roles?project=p1", testToken).Lookup("user-1")
+	if !ok || role != "viewer" || cp.userID.Load() != "user-1" {
+		t.Fatalf("got %q %v, user_id %v", role, ok, cp.userID.Load())
+	}
+}
+
+func TestRemoteDeniesWhenTheRequestCannotBeBuilt(t *testing.T) {
+	r := NewRemoteRoles("http://control-plane.test/\x7f", testToken)
+	if role, ok := r.Lookup("user-1"); ok || role != "" {
+		t.Fatalf("got %q %v, want no role", role, ok)
+	}
+}

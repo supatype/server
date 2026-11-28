@@ -216,3 +216,11 @@ func TestMCPListenDefaultTagMatchesTheFallback(t *testing.T) {
 		t.Fatalf("default tag %q, fallback %q: they must agree", got, mcpDefaultListen)
 	}
 }
+
+func TestLoadMCPRefusesAnUnreadableNumber(t *testing.T) {
+	mcpEnv(t, with(fixedEnv(), "SUPATYPE_MCP_MAX_CONCURRENT_CALLS", "eight"))
+	_, err := LoadMCP()
+	if err == nil || !strings.Contains(err.Error(), "SUPATYPE_MCP_MAX_CONCURRENT_CALLS") {
+		t.Fatalf("err = %v, want one naming SUPATYPE_MCP_MAX_CONCURRENT_CALLS", err)
+	}
+}

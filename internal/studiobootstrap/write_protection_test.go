@@ -60,3 +60,24 @@ func TestOwnerColumnsNeedAnAuthUserIdAndAnOwnerRule(t *testing.T) {
 		t.Fatalf("no rule named %v", got)
 	}
 }
+
+func TestDatabaseGuardFromAST(t *testing.T) {
+	cases := map[string]struct {
+		ast  string
+		want bool
+	}{
+		"marked":       {`{"models":[],"studioWriteGuard":"database"}`, true},
+		"unmarked":     {`{"models":[]}`, false},
+		"other value":  {`{"models":[],"studioWriteGuard":"proxy"}`, false},
+		"not a string": {`{"models":[],"studioWriteGuard":true}`, false},
+	}
+	for name, c := range cases {
+		got, err := databaseGuardFromAST([]byte(c.ast))
+		if err != nil || got != c.want {
+			t.Errorf("%s: got %v, %v; want %v", name, got, err, c.want)
+		}
+	}
+	if _, err := databaseGuardFromAST([]byte(`not json`)); err == nil {
+		t.Error("an unreadable snapshot was read")
+	}
+}

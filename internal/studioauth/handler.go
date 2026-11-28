@@ -57,6 +57,10 @@ type Config struct {
 	// (write_guard.go). Nil reads them from the pushed schema through Resources, and with
 	// no database either, the guard has no schema to protect by and does nothing.
 	WriteProtection func(ctx context.Context) (map[string]studiobootstrap.TableProtection, bool)
+	// DatabaseGuard answers whether the database itself enforces the protected columns, so the
+	// proxy's own checks stand down (write_guard.go). Nil reads the pushed schema's marker
+	// through Resources; with no database either, the answer is no.
+	DatabaseGuard func(ctx context.Context) (bool, bool)
 }
 
 // StudioRoleLookup returns the Studio role recorded for a user id. The second

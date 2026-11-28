@@ -111,6 +111,14 @@ func extractBearerToken(req *http.Request) string {
 // admitted without needing any claim at all.
 func ResolveAccess(req *http.Request, c Config) Result {
 	res := VerifyRequest(req, c.JWTSecret, c.adminRoles(req.Context()))
+	// Signing out, revoking a session or deleting the user must cut access at
+	// once, and the token alone cannot say so: it stays valid until exp. Checked
+	// before the role, so an ended session answers 401 rather than 403.
+	if res.Claims != nil {
+		if refusal := sessionRefusal(req, c, res.Claims, res.Sub); refusal != nil {
+			return *refusal
+		}
+	}
 	if c.StudioRole == nil {
 		return res
 	}

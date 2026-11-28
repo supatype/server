@@ -18,6 +18,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/sirupsen/logrus"
 	"github.com/supatype/server/internal/auth"
@@ -38,6 +39,7 @@ import (
 	"github.com/supatype/server/internal/proxy"
 	"github.com/supatype/server/internal/reloader"
 	"github.com/supatype/server/internal/security"
+	"github.com/supatype/server/internal/sessioncheck"
 	"github.com/supatype/server/internal/site"
 	"github.com/supatype/server/internal/utilities"
 )
@@ -290,7 +292,8 @@ func NewWithApp(ctx context.Context) (http.Handler, http.Handler, func(), error)
 	// same one.
 	corsPolicy := DefaultCORSPolicy(srvCfg, corsorigins.DBStore{DB: db}, authCfg.SiteURL)
 	outerMux := buildOuterMux(srvCfg, live.For, healthProbes, ah, dm, utilities.Version, resources, sendEmailHook,
-		WithCORSPolicy(corsPolicy), WithAfterHookListener(afterHooks), WithAPIExternalURL(authCfg.API.ExternalURL), WithSiteURL(authCfg.SiteURL))
+		WithCORSPolicy(corsPolicy), WithAfterHookListener(afterHooks), WithAPIExternalURL(authCfg.API.ExternalURL), WithSiteURL(authCfg.SiteURL),
+		WithSessionCheck(sessioncheck.New(sessioncheck.DBStore{DB: db}, authCfg.Sessions, time.Now)))
 
 	// ── background workers (stop on ctx cancel; drained by the returned func) ──
 	wrkLog := logrus.WithField("component", "apiworker")

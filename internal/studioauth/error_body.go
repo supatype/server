@@ -61,8 +61,10 @@ const (
 // for one it did identify who is still refused.
 func refusalStatus(result Result) int {
 	switch result.Message {
-	case msgAuthRequired, msgInvalidToken, msgNoSubject:
+	case msgAuthRequired, msgInvalidToken, msgNoSubject, msgSessionEnded:
 		return http.StatusUnauthorized
+	case msgSessionUnavailable:
+		return http.StatusServiceUnavailable
 	}
 	return http.StatusForbidden
 }

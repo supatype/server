@@ -46,4 +46,12 @@ func TestDBStoreReadsSessionsAndUsers(t *testing.T) {
 
 	_, err = store.HighestPossibleAAL(ctx, uuid.Must(uuid.NewV4()))
 	require.True(t, models.IsNotFoundError(err), "a missing user is a not-found error, got %v", err)
+
+	// A lookup that fails for another reason is passed on as it is, not read as an ended
+	// session: the check answers 503 for it rather than signing the caller out.
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	_, err = store.FindSession(cancelled, session.ID)
+	require.Error(t, err)
+	require.False(t, models.IsNotFoundError(err), "a failed lookup is not a missing session, got %v", err)
 }

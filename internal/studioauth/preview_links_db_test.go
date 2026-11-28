@@ -761,7 +761,7 @@ func TestPreviewResolveNeverOutlivesTheLink(t *testing.T) {
 func TestRoleSeesDraftsWithoutAPublishingConfig(t *testing.T) {
 	// A project with no versioned models shows no draft affordances at all.
 	c := Config{AdminConfigPath: writeAdminConfig(t, `{"models":[]}`)}
-	if roleSeesDrafts(RoleAdmin, c) {
+	if roleSeesDrafts(context.Background(), RoleAdmin, c) {
 		t.Error("a project with no publishing config offered drafts to admin")
 	}
 }
@@ -769,7 +769,7 @@ func TestRoleSeesDraftsWithoutAPublishingConfig(t *testing.T) {
 // A caller with no membership row has no role, and a role-less caller sees no drafts.
 func TestRoleSeesDraftsRefusesARolelessCaller(t *testing.T) {
 	c := Config{AdminConfigPath: writeAdminConfig(t, previewConfig(`["admin"]`, true))}
-	if roleSeesDrafts("", c) {
+	if roleSeesDrafts(context.Background(), "", c) {
 		t.Error("a caller with no Studio role was shown drafts")
 	}
 }
@@ -1002,10 +1002,10 @@ func TestRoleSeesDraftsFollowsTheConfiguredVisibility(t *testing.T) {
 	// The non-bypass path: one stored answer, read here and by the generated policies, so the two
 	// cannot disagree about who sees a draft.
 	c := Config{AdminConfigPath: writeAdminConfig(t, previewConfig(`["admin"]`, true))}
-	if !roleSeesDrafts(RoleAdmin, c) {
+	if !roleSeesDrafts(context.Background(), RoleAdmin, c) {
 		t.Error("admin is in draftVisibility and was refused")
 	}
-	if roleSeesDrafts("editor", c) {
+	if roleSeesDrafts(context.Background(), "editor", c) {
 		t.Error("editor is not in draftVisibility and was allowed")
 	}
 }

@@ -453,6 +453,16 @@ func NewAPIWithVersion(globalConfig *conf.GlobalConfiguration, db *storage.Conne
 				r.Get("/authorize", api.oauthServer.OAuthServerAuthorize)
 				r.With(api.requireAuthentication).Get("/authorizations/{authorization_id}", api.oauthServer.OAuthServerGetAuthorization)
 				r.With(api.requireAuthentication).Post("/authorizations/{authorization_id}/consent", api.oauthServer.OAuthServerConsent)
+
+				// A platform control plane answering for a project user it names, server to server
+				// (oauthserver/platform_consent.go). Mounted only when this project holds its token.
+				if api.oauthServer.PlatformConsentEnabled() {
+					r.Route("/platform/authorizations/{authorization_id}", func(r *router) {
+						r.Use(api.oauthServer.RequirePlatformConsentToken)
+						r.Get("/", api.oauthServer.PlatformGetAuthorization)
+						r.Post("/consent", api.oauthServer.PlatformConsent)
+					})
+				}
 			})
 		}
 	})

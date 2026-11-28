@@ -168,3 +168,44 @@ func FindPublicKeyByKid(kid string, config *JWTConfiguration) (any, error) {
 	// don't return error, as a fallback key might be used
 	return nil, nil
 }
+
+// KeyFunc is the key lookup every verifier of this deployment's access tokens
+// uses: a token with a `kid` is checked against the configured key of that id,
+// and an HS256 token with none (or with one that names no configured key) falls
+// back to the shared secret. Anything else has no key, so it fails to verify.
+func (c *JWTConfiguration) KeyFunc() jwt.Keyfunc {
+	return func(token *jwt.Token) (interface{}, error) {
+		if kid, ok := token.Header["kid"]; ok {
+			if kidStr, ok := kid.(string); ok {
+				key, err := FindPublicKeyByKid(kidStr, c)
+				if err != nil {
+					return nil, err
+				}
+				if key != nil {
+					return key, nil
+				}
+
+				// otherwise try to use fallback
+			}
+		}
+		if alg, ok := token.Header["alg"]; ok {
+			if alg == jwt.SigningMethodHS256.Name {
+				// preserve backward compatibility for cases where the kid is not set
+				return []byte(c.Secret), nil
+			}
+		}
+
+		return nil, fmt.Errorf("unrecognized JWT kid %v for algorithm %v", token.Header["kid"], token.Header["alg"])
+	}
+}
+
+// SignsWithSharedSecret reports whether tokens are signed with a shared secret (HS256) rather than
+// an asymmetric key pair. ID tokens can only be signed by a key pair, so the token service, the
+// authorize check and the discovery document all ask this one question.
+func SignsWithSharedSecret(config *JWTConfiguration) (bool, error) {
+	signingJwk, err := GetSigningJwk(config)
+	if err != nil {
+		return false, err
+	}
+	return GetSigningAlg(signingJwk) == jwt.SigningMethodHS256, nil
+}

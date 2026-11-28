@@ -32,6 +32,8 @@ RUN adduser -D -u 1000 supatype
 RUN apk add --no-cache ca-certificates
 COPY --chmod=0644 LICENSE /LICENSE
 COPY --from=build /go/src/github.com/supatype/server/supatype-server /usr/local/bin/supatype-server
+# The project MCP service ships in the same image as the server, as a second binary.
+COPY --from=build /go/src/github.com/supatype/server/supatype-mcp /usr/local/bin/supatype-mcp
 COPY --from=build /go/src/github.com/supatype/server/migrations /usr/local/etc/auth/migrations/
 # The old name, kept as a symlink: an image tag is not the only thing that names
 # this binary, and a deployment carrying `command: auth` should not stop working

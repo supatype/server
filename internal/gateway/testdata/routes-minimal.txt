@@ -34,6 +34,8 @@ DELETE  /storage/v1/*
 DELETE  /studio/proxy/*
 DELETE  /supatype-env.js
 DELETE  /supatype-env.json
+GET     /.well-known/oauth-authorization-server/auth/v1
+GET     /.well-known/openid-configuration/auth/v1
 GET     /admin/cors-origins
 GET     /admin/preview-links
 GET     /admin/preview-links/*
@@ -56,6 +58,7 @@ GET     /platform/v1/*
 GET     /rest/v1/*
 GET     /storage/v1/*
 GET     /studio/auth/verify
+GET     /studio/models
 GET     /studio/proxy/*
 GET     /studio/schema
 GET     /studio/session

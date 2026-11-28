@@ -2,7 +2,6 @@ package auth
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -13,7 +12,6 @@ import (
 	"github.com/supatype/server/internal/auth/models"
 	"github.com/supatype/server/internal/auth/shared"
 	"github.com/supatype/server/internal/auth/storage"
-	"github.com/supatype/server/internal/conf"
 )
 
 // requireAuthentication checks incoming requests for tokens presented using the Authorization header
@@ -79,29 +77,7 @@ func (a *API) parseJWTClaims(bearer string, r *http.Request) (context.Context, e
 	config := a.config
 
 	p := jwt.NewParser(jwt.WithValidMethods(config.JWT.ValidMethods))
-	token, err := p.ParseWithClaims(bearer, &AccessTokenClaims{}, func(token *jwt.Token) (interface{}, error) {
-		if kid, ok := token.Header["kid"]; ok {
-			if kidStr, ok := kid.(string); ok {
-				key, err := conf.FindPublicKeyByKid(kidStr, &config.JWT)
-				if err != nil {
-					return nil, err
-				}
-				if key != nil {
-					return key, nil
-				}
-
-				// otherwise try to use fallback
-			}
-		}
-		if alg, ok := token.Header["alg"]; ok {
-			if alg == jwt.SigningMethodHS256.Name {
-				// preserve backward compatibility for cases where the kid is not set
-				return []byte(config.JWT.Secret), nil
-			}
-		}
-
-		return nil, fmt.Errorf("unrecognized JWT kid %v for algorithm %v", token.Header["kid"], token.Header["alg"])
-	})
+	token, err := p.ParseWithClaims(bearer, &AccessTokenClaims{}, config.JWT.KeyFunc())
 	if err != nil {
 		return nil, apierrors.NewForbiddenError(apierrors.ErrorCodeBadJWT, "invalid JWT: unable to parse or verify signature, %v", err).WithInternalError(err)
 	}

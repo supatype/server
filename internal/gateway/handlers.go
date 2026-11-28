@@ -147,6 +147,9 @@ func buildPreviewResolve(d *Deps) http.Handler { return studioauth.PreviewResolv
 func buildStudioVerify(d *Deps) http.Handler   { return studioauth.VerifyHandler(d.Studio) }
 func buildStudioSchema(d *Deps) http.Handler   { return studioauth.SchemaHandler(d.Studio) }
 func buildStudioSession(d *Deps) http.Handler  { return studioauth.SessionHandler(d.Studio) }
+func buildStudioModels(d *Deps) http.Handler {
+	return studioauth.ModelsHandler(d.Studio, d.ManifestFor)
+}
 
 // buildStudioProxy fronts every other service on this router, which is why it
 // needs the router itself.

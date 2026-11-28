@@ -86,6 +86,10 @@ func (tc *TenantConfig) mergeRoutingInto(m *proxy.RouteManifest) {
 	if tc.Tables != nil {
 		m.Tables = tc.Tables
 	}
+	// Wholesale too: a model dropped from the schema must stop being described.
+	if tc.Models != nil {
+		m.Models = tc.Models
+	}
 	// Wholesale, as the file manifest's overlay does: a validator removed from the schema has to
 	// stop running.
 	if tc.Validators != nil {

@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -196,6 +197,14 @@ type Config struct {
 	// When empty (with managed + a keyspace), manifests are resolved per request from
 	// X-Supatype-Tenant (after HMAC verification) with a short TTL cache.
 	ManagedProjectRef string `envconfig:"SUPATYPE_MANAGED_PROJECT_REF"`
+
+	// StudioRoleURL and StudioRoleToken, both set, turn on the Cloud Studio role fallback
+	// (managed mode): a signed-in user with no `_supatype.studio_members` row in this
+	// project is looked up at `GET <StudioRoleURL>?user_id=<sub>` with the token as a
+	// bearer. With either empty, only the project's own membership rows count, as on
+	// self-host. A token without a URL is refused at start.
+	StudioRoleURL   string `envconfig:"SUPATYPE_STUDIO_ROLE_URL"`
+	StudioRoleToken Secret `envconfig:"SUPATYPE_STUDIO_ROLE_TOKEN"`
 
 	// InternalAddr is the listen address of the internal entrance (Mode=managed, ManagedProjectRef
 	// set), such as ":9990": the way a project's own functions and hooks call its API from inside
@@ -431,6 +440,9 @@ func Load() (*Config, error) {
 	if err := envparse.Process("", &cfg); err != nil {
 		return nil, err
 	}
+	if err := cfg.validateStudioRole(); err != nil {
+		return nil, err
+	}
 	return &cfg, nil
 }
 
@@ -619,4 +631,24 @@ func dsnOr(dsn, fallback string) string {
 		return trimmed
 	}
 	return fallback
+}
+
+// validateStudioRole checks the Studio role fallback's settings. A token needs a URL,
+// and the URL must be an absolute http(s) address. A URL with no token is allowed and
+// leaves the fallback off: Cloud's template always names the URL, and the token comes
+// from a secret that a project not yet reconciled does not have.
+func (c *Config) validateStudioRole() error {
+	rawURL := strings.TrimSpace(c.StudioRoleURL)
+	token := strings.TrimSpace(c.StudioRoleToken.Reveal())
+	if rawURL == "" && token != "" {
+		return fmt.Errorf("SUPATYPE_STUDIO_ROLE_TOKEN needs SUPATYPE_STUDIO_ROLE_URL")
+	}
+	if rawURL == "" {
+		return nil
+	}
+	u, err := url.Parse(rawURL)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return fmt.Errorf("SUPATYPE_STUDIO_ROLE_URL must be an absolute http or https URL")
+	}
+	return nil
 }

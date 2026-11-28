@@ -4,8 +4,11 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/supatype/server/internal/studiobootstrap"
+	"golang.org/x/sync/singleflight"
 )
 
 // StoredAdminConfig reads the admin config a push recorded in the database. It is a function so
@@ -43,4 +46,71 @@ func StoredAdminConfigFrom(load func(ctx context.Context) (*studiobootstrap.Snap
 		}
 		return snap.AdminConfig, nil
 	}
+}
+
+// adminConfigLoadTimeout bounds a shared load, which runs apart from any one request's context so
+// that one caller giving up does not fail the others waiting on the same answer.
+const adminConfigLoadTimeout = 10 * time.Second
+
+// adminConfigCache is the state behind CachedAdminConfig.
+type adminConfigCache struct {
+	load   StoredAdminConfig
+	ttl    time.Duration
+	flight singleflight.Group
+
+	mu     sync.Mutex
+	body   []byte
+	err    error // nil, or ErrNoSchemaState
+	loaded time.Time
+}
+
+// CachedAdminConfig serves a stored admin config from memory for ttl. Admission reads the admin
+// roles on every Studio request, and the config changes only on a push, so a few seconds of
+// staleness costs nothing and saves a database round trip per request. A project that has not
+// pushed yet is kept too, since it is asked about just as often. Other failures are not cached.
+// The load runs outside the lock, once at a time, so a slow database holds up only the requests
+// that need its answer.
+func CachedAdminConfig(load StoredAdminConfig, ttl time.Duration) StoredAdminConfig {
+	if load == nil {
+		return nil
+	}
+	return (&adminConfigCache{load: load, ttl: ttl}).get
+}
+
+func (c *adminConfigCache) fresh() (body []byte, ok bool, err error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.loaded.IsZero() || time.Since(c.loaded) >= c.ttl {
+		return nil, false, nil
+	}
+	return c.body, true, c.err
+}
+
+func (c *adminConfigCache) get(ctx context.Context) ([]byte, error) {
+	if body, ok, err := c.fresh(); ok {
+		return body, err
+	}
+	ch := c.flight.DoChan("admin-config", func() (any, error) {
+		return c.reload(context.WithoutCancel(ctx))
+	})
+	select {
+	case res := <-ch:
+		body, _ := res.Val.([]byte)
+		return body, res.Err
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func (c *adminConfigCache) reload(ctx context.Context) (any, error) {
+	ctx, cancel := context.WithTimeout(ctx, adminConfigLoadTimeout)
+	defer cancel()
+	body, err := c.load(ctx)
+	if err != nil && !errors.Is(err, studiobootstrap.ErrNoSchemaState) {
+		return nil, err
+	}
+	c.mu.Lock()
+	c.body, c.err, c.loaded = body, err, time.Now()
+	c.mu.Unlock()
+	return body, err
 }

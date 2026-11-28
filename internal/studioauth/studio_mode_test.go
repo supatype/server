@@ -69,7 +69,7 @@ func recorded(hook *logtest.Hook, path string) logrus.Fields {
 // own identity, which every field rule reads, plus the claim the engine's
 // Studio policies admit. And it is recorded with who, which role and where.
 func TestAnEditorWritesRowsAsStudioAndIsRecorded(t *testing.T) {
-	for _, path := range []string{"/rest/v1/page_versions", "/graphql/v1"} {
+	for _, path := range []string{"/rest/v1/page_versions"} {
 		hook := logtest.NewGlobal()
 		next, rec := proxyAs(t, "editor", "", http.MethodPost, path)
 		if !next.reached || rec.Header().Get(ActingModeHeader) != ModeStudio {

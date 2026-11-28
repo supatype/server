@@ -1,0 +1,98 @@
+package mcpserver
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"strings"
+	"time"
+
+	jwt "github.com/golang-jwt/jwt/v5"
+	"github.com/modelcontextprotocol/go-sdk/auth"
+)
+
+// clockSkew is how far a token's times may be off from this service's clock.
+const clockSkew = 30 * time.Second
+
+// Identity is who a token says is calling, and which project the request
+// claims. The project's gateway has to confirm both before it counts.
+type Identity struct {
+	Project
+	Sub      string
+	ClientID string
+	// Token is the bearer token as received, forwarded to the project's gateway.
+	Token string
+	// TenantHeaders are the Kong tenant headers the request carried, forwarded
+	// with every call to the gateway.
+	TenantHeaders http.Header
+}
+
+// accessClaims are the parts of a supatype-auth access token this service reads.
+type accessClaims struct {
+	jwt.RegisteredClaims
+	ClientID string `json:"client_id,omitempty"`
+}
+
+// identityExtra is the key under which an Identity travels in TokenInfo.
+const identityExtra = "identity"
+
+// claimsVerifier is the bearer check for one project. It reads the token's
+// claims without checking the signature, which is the gateway's job, and
+// refuses a token that was not issued for this project's MCP resource by this
+// project's auth (RFC 8707), or has expired. It makes no call and reads nothing
+// of the project's, so it is safe to run on a project claim nobody has
+// verified yet.
+//
+// A refusal wraps auth.ErrInvalidToken, which the SDK answers with 401 and the
+// metadata challenge. Expiry is checked here, not left to the gateway, because
+// the gateway refuses an expired token with 403 and a client only refreshes on
+// 401.
+func claimsVerifier(p Project, now func() time.Time) auth.TokenVerifier {
+	return func(_ context.Context, raw string, req *http.Request) (*auth.TokenInfo, error) {
+		claims, err := checkClaims(raw, p, now())
+		if err != nil {
+			return nil, fmt.Errorf("%w: %v", auth.ErrInvalidToken, err)
+		}
+		id := Identity{
+			Project: p, Sub: claims.Subject, ClientID: claims.ClientID,
+			Token: raw, TenantHeaders: tenantHeadersOf(req),
+		}
+		return &auth.TokenInfo{
+			Expiration: claims.ExpiresAt.Time,
+			UserID:     claims.Subject,
+			Extra:      map[string]any{identityExtra: id},
+		}, nil
+	}
+}
+
+func checkClaims(raw string, p Project, now time.Time) (*accessClaims, error) {
+	claims := &accessClaims{}
+	if _, _, err := jwt.NewParser().ParseUnverified(raw, claims); err != nil {
+		return nil, err
+	}
+	v := jwt.NewValidator(
+		jwt.WithAudience(p.Resource()),
+		jwt.WithIssuer(p.Issuer()),
+		jwt.WithExpirationRequired(),
+		jwt.WithLeeway(clockSkew),
+		jwt.WithTimeFunc(func() time.Time { return now }),
+	)
+	if err := v.Validate(claims); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(claims.Subject) == "" {
+		return nil, errors.New("token has no subject")
+	}
+	return claims, nil
+}
+
+// identityFrom recovers the Identity the bearer check attached to a request.
+func identityFrom(ctx context.Context) (Identity, bool) {
+	info := auth.TokenInfoFromContext(ctx)
+	if info == nil {
+		return Identity{}, false
+	}
+	id, ok := info.Extra[identityExtra].(Identity)
+	return id, ok
+}

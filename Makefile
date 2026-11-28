@@ -26,6 +26,7 @@ all: vet sec static build ## Run the tests and build the binary.
 
 build: deps ## Build the binary.
 	CGO_ENABLED=0 go build $(FLAGS) -o supatype-server
+	CGO_ENABLED=0 go build $(FLAGS) -o supatype-mcp ./cmd/mcp
 	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build $(FLAGS) -o supatype-server-linux-arm64
 	CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build $(FLAGS) -o supatype-server-darwin-arm64
 

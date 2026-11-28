@@ -693,7 +693,7 @@ func (s *Service) GenerateAccessToken(r *http.Request, tx *storage.Connection, p
 	claims := &v0hooks.AccessTokenClaims{
 		RegisteredClaims: jwt.RegisteredClaims{
 			Subject:   params.User.ID.String(),
-			Audience:  jwt.ClaimStrings{params.User.Aud},
+			Audience:  AccessTokenAudience(params.User.Aud, session.Resource),
 			IssuedAt:  jwt.NewNumericDate(issuedAt),
 			ExpiresAt: jwt.NewNumericDate(expiresAt),
 			Issuer:    config.JWT.Issuer,
@@ -750,12 +750,11 @@ func (s *Service) GenerateAccessToken(r *http.Request, tx *storage.Connection, p
 func (s *Service) GenerateIDToken(params GenerateIDTokenParams) (string, error) {
 	config := s.config
 
-	signingJwk, err := conf.GetSigningJwk(&s.config.JWT)
+	shared, err := conf.SignsWithSharedSecret(&s.config.JWT)
 	if err != nil {
 		return "", fmt.Errorf("error getting signing JWK: %w", err)
 	}
-	signingMethod := conf.GetSigningAlg(signingJwk)
-	if signingMethod == jwt.SigningMethodHS256 {
+	if shared {
 		return "", fmt.Errorf("HS256 is not supported for ID token signing")
 	}
 

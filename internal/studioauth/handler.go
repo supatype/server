@@ -1,12 +1,14 @@
 package studioauth
 
 import (
+	"context"
 	"net/http"
 	"strings"
 
 	jwt "github.com/golang-jwt/jwt/v5"
 	"github.com/supatype/server/internal/config"
 	"github.com/supatype/server/internal/data"
+	"github.com/supatype/server/internal/studiobootstrap"
 	"github.com/supatype/server/internal/studioctx"
 	"github.com/supatype/server/internal/studiomembers"
 	"github.com/supatype/server/internal/utilities"
@@ -46,6 +48,15 @@ type Config struct {
 	// endpoints read the publishing block from the same file, so settings the
 	// engine writes reach this process by one route rather than two.
 	AdminConfigPath string
+	// StoredAdminConfig reads the admin config a push recorded in `_supatype.schema_state`.
+	// A managed gateway has no admin-config.json, so the publishing block (draft visibility and
+	// the preview link bounds) is read from here first and the file second, the order Studio's
+	// own config route uses. Nil means the file alone.
+	StoredAdminConfig StoredAdminConfig
+	// WriteProtection answers which columns a request acting as Studio may not write
+	// (write_guard.go). Nil reads them from the pushed schema through Resources, and with
+	// no database either, the guard has no schema to protect by and does nothing.
+	WriteProtection func(ctx context.Context) (map[string]studiobootstrap.TableProtection, bool)
 }
 
 // StudioRoleLookup returns the Studio role recorded for a user id. The second
@@ -106,7 +117,7 @@ func verifyOKResponse(result Result, c Config, req *http.Request) map[string]int
 		"permissions": perms,
 		"mode":        reportedMode(req, *perms),
 		"canElevate":  perms.ElevatedSQL,
-		"seesDrafts":  roleSeesDrafts(result.Role, c),
+		"seesDrafts":  roleSeesDrafts(req.Context(), result.Role, c),
 	}
 }
 
@@ -127,8 +138,8 @@ func verifyOKResponse(result Result, c Config, req *http.Request) map[string]int
 //
 // A project with no versioned models has no publishing config, and nothing to
 // show, so the answer is false and Studio renders no draft affordances at all.
-func roleSeesDrafts(role string, c Config) bool {
-	settings, err := PublishingSettingsFromConfigFile(c.AdminConfigPath)
+func roleSeesDrafts(ctx context.Context, role string, c Config) bool {
+	settings, err := c.publishingSettings(ctx)
 	if err != nil {
 		return false
 	}
@@ -178,6 +189,9 @@ func ProxyHandler(inner http.Handler, c Config) http.Handler {
 		req2 := forwardedCopy(req)
 		mode, ok := forwardIdentity(w, req, req2, c, adm, path)
 		if !ok || !clampSignedURLExpiry(w, req2, path) {
+			return
+		}
+		if mode == ModeStudio && !guardStudioWrite(w, req2, inner, c, adm, path) {
 			return
 		}
 		audit, ok := auditForward(w, req2, c, adm, mode, path)

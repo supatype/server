@@ -1,0 +1,189 @@
+package config
+
+import (
+	"errors"
+	"fmt"
+	"net/url"
+	"strings"
+
+	"github.com/supatype/server/internal/envparse"
+)
+
+// mcpDefaultListen is the address the service listens on when none is set. The Listen struct tag
+// below must spell the same value, since a tag cannot name a constant.
+const mcpDefaultListen = ":8090"
+
+// The two ways the MCP service decides which project a request is for.
+const (
+	// MCPTenancyFixed serves one project, named by SUPATYPE_MCP_PROJECT_REF.
+	MCPTenancyFixed = "fixed"
+	// MCPTenancyHeader serves many, each named by the X-Supatype-Tenant header Kong sets.
+	MCPTenancyHeader = "header"
+)
+
+// mcpTenantPlaceholder is what an MCP URL template names the project with.
+const mcpTenantPlaceholder = "{tenant}"
+
+// MCP is the project MCP service's settings (cmd/mcp). It holds no project
+// secret: every token is verified by the project's own gateway.
+type MCP struct {
+	// Tenancy is MCPTenancyFixed or MCPTenancyHeader.
+	Tenancy string `envconfig:"SUPATYPE_MCP_TENANCY" default:"fixed"`
+
+	// ProjectRef names the one project a fixed deployment serves.
+	ProjectRef string `envconfig:"SUPATYPE_MCP_PROJECT_REF"`
+	// PublicURL is the fixed project's public API origin. The MCP resource is
+	// <it>/mcp and the token issuer <it>/auth/v1.
+	PublicURL string `envconfig:"SUPATYPE_MCP_PUBLIC_URL"`
+	// GatewayURL is the fixed project's gateway, an absolute http(s) URL with no
+	// query. Tokens are verified there and every data call goes there.
+	GatewayURL string `envconfig:"SUPATYPE_MCP_GATEWAY_URL"`
+
+	// OriginTemplate is the public API origin of any project, with {tenant}
+	// where its reference goes, for header tenancy.
+	OriginTemplate string `envconfig:"SUPATYPE_MCP_ORIGIN_TEMPLATE"`
+	// GatewayURLTemplate is the gateway of any project, with {tenant}, for
+	// header tenancy.
+	GatewayURLTemplate string `envconfig:"SUPATYPE_MCP_GATEWAY_URL_TEMPLATE"`
+
+	// UsageURL is where tool call counts are posted. Empty means counts are only logged.
+	UsageURL string `envconfig:"SUPATYPE_MCP_USAGE_URL"`
+	// UsageToken is the bearer token for UsageURL, and for StatusURLTemplate.
+	UsageToken string `envconfig:"SUPATYPE_MCP_USAGE_TOKEN"`
+	// StatusURLTemplate is where a project's lifecycle status is read, with
+	// {tenant}, for header tenancy (Cloud). It is asked only when a project's
+	// gateway refuses a connection, to tell a paused project from an unreachable
+	// gateway. Empty means a refused gateway is reported as unreachable, never as
+	// paused.
+	StatusURLTemplate string `envconfig:"SUPATYPE_MCP_STATUS_URL_TEMPLATE"`
+
+	// Listen is the address the service listens on.
+	Listen string `envconfig:"SUPATYPE_MCP_LISTEN" default:":8090"`
+	// MaxConcurrentCalls caps tool calls in flight per project. A call over the
+	// cap is refused at once rather than queued.
+	MaxConcurrentCalls int `envconfig:"SUPATYPE_MCP_MAX_CONCURRENT_CALLS" default:"8"`
+}
+
+// LoadMCP parses and checks the MCP service settings from the environment.
+func LoadMCP() (*MCP, error) {
+	var cfg MCP
+	if err := envparse.Process("", &cfg); err != nil {
+		return nil, err
+	}
+	cfg.trim()
+	if err := cfg.validate(); err != nil {
+		return nil, err
+	}
+	return &cfg, nil
+}
+
+func (c *MCP) trim() {
+	c.Tenancy = strings.TrimSpace(c.Tenancy)
+	c.ProjectRef = strings.TrimSpace(c.ProjectRef)
+	c.PublicURL = trimURL(c.PublicURL)
+	c.GatewayURL = trimURL(c.GatewayURL)
+	c.OriginTemplate = trimURL(c.OriginTemplate)
+	c.GatewayURLTemplate = trimURL(c.GatewayURLTemplate)
+	c.UsageURL = strings.TrimSpace(c.UsageURL)
+	c.UsageToken = strings.TrimSpace(c.UsageToken)
+	c.StatusURLTemplate = trimURL(c.StatusURLTemplate)
+	c.Listen = strings.TrimSpace(c.Listen)
+	if c.Tenancy == "" {
+		c.Tenancy = MCPTenancyFixed
+	}
+	if c.Listen == "" {
+		c.Listen = mcpDefaultListen
+	}
+}
+
+func trimURL(raw string) string { return strings.TrimRight(strings.TrimSpace(raw), "/") }
+
+func (c *MCP) validate() error {
+	var err error
+	switch c.Tenancy {
+	case MCPTenancyFixed:
+		err = c.validateFixed()
+	case MCPTenancyHeader:
+		err = c.validateHeader()
+	default:
+		err = fmt.Errorf("SUPATYPE_MCP_TENANCY %q must be %q or %q", c.Tenancy, MCPTenancyFixed, MCPTenancyHeader)
+	}
+	if err != nil {
+		return err
+	}
+	if err := c.validateUsage(); err != nil {
+		return err
+	}
+	if c.MaxConcurrentCalls < 1 {
+		return errors.New("SUPATYPE_MCP_MAX_CONCURRENT_CALLS must be at least 1")
+	}
+	return nil
+}
+
+func (c *MCP) validateFixed() error {
+	if c.ProjectRef == "" {
+		return errors.New("SUPATYPE_MCP_PROJECT_REF is required when SUPATYPE_MCP_TENANCY is fixed")
+	}
+	if err := validateHTTPURL("SUPATYPE_MCP_PUBLIC_URL", c.PublicURL); err != nil {
+		return err
+	}
+	return validateHTTPURL("SUPATYPE_MCP_GATEWAY_URL", c.GatewayURL)
+}
+
+func (c *MCP) validateHeader() error {
+	if err := validateTemplate("SUPATYPE_MCP_ORIGIN_TEMPLATE", c.OriginTemplate); err != nil {
+		return err
+	}
+	return validateTemplate("SUPATYPE_MCP_GATEWAY_URL_TEMPLATE", c.GatewayURLTemplate)
+}
+
+func (c *MCP) validateUsage() error {
+	if err := c.validateStatus(); err != nil {
+		return err
+	}
+	if c.UsageURL == "" {
+		return nil
+	}
+	if err := validateHTTPURL("SUPATYPE_MCP_USAGE_URL", c.UsageURL); err != nil {
+		return err
+	}
+	if c.UsageToken == "" {
+		return errors.New("SUPATYPE_MCP_USAGE_TOKEN is required when SUPATYPE_MCP_USAGE_URL is set")
+	}
+	return nil
+}
+
+// validateStatus checks the project status template, which is optional and
+// needs the bearer to be of any use.
+func (c *MCP) validateStatus() error {
+	if c.StatusURLTemplate == "" {
+		return nil
+	}
+	if err := validateTemplate("SUPATYPE_MCP_STATUS_URL_TEMPLATE", c.StatusURLTemplate); err != nil {
+		return err
+	}
+	if c.UsageToken == "" {
+		return errors.New("SUPATYPE_MCP_USAGE_TOKEN is required when SUPATYPE_MCP_STATUS_URL_TEMPLATE is set")
+	}
+	return nil
+}
+
+// validateTemplate checks a template names the project and is a usable URL
+// once a reference is put in it.
+func validateTemplate(name, template string) error {
+	if !strings.Contains(template, mcpTenantPlaceholder) {
+		return fmt.Errorf("%s %q must contain %s", name, template, mcpTenantPlaceholder)
+	}
+	return validateHTTPURL(name, strings.ReplaceAll(template, mcpTenantPlaceholder, "example"))
+}
+
+func validateHTTPURL(name, raw string) error {
+	if raw == "" {
+		return fmt.Errorf("%s is required", name)
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") || u.RawQuery != "" || u.Fragment != "" {
+		return fmt.Errorf("%s %q must be an absolute http(s) URL with no query or fragment", name, raw)
+	}
+	return nil
+}

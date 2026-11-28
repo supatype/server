@@ -1,0 +1,105 @@
+// Command mcp is the project MCP service: a Streamable HTTP MCP server that is a
+// pure OAuth resource server. It holds no project secret and no database: each
+// project's own gateway verifies its tokens and serves its data. It serves one
+// fixed project or, under header tenancy, every project Kong routes to it. It is
+// its own program and does not run inside the gateway process.
+package main
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/sirupsen/logrus"
+	"github.com/supatype/server/internal/config"
+	"github.com/supatype/server/internal/mcp/mcpserver"
+)
+
+func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if err := run(ctx); err != nil {
+		logrus.WithError(err).Fatal("mcp: stopped")
+	}
+}
+
+func run(ctx context.Context) error {
+	handler, usage, addr, err := build()
+	if err != nil {
+		return err
+	}
+	srv := &http.Server{Addr: addr, Handler: handler, ReadHeaderTimeout: 5 * time.Second}
+	errc := make(chan error, 1)
+	go func() { errc <- srv.ListenAndServe() }()
+	go usage.Run(ctx, mcpserver.UsageFlushInterval)
+	logrus.WithField("addr", addr).Info("mcp: listening")
+
+	select {
+	case err = <-errc:
+	case <-ctx.Done():
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		err = srv.Shutdown(shutdownCtx)
+	}
+	flushUsage(usage)
+	return err
+}
+
+// flushUsage posts the counts not yet sent, so a restart loses none that the
+// control plane could still take.
+func flushUsage(usage *mcpserver.UsageReporter) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := usage.Flush(ctx); err != nil {
+		logrus.WithError(err).Warn("mcp: usage not posted on shutdown")
+	}
+}
+
+// build reads the environment and assembles the handler and the usage reporter.
+func build() (http.Handler, *mcpserver.UsageReporter, string, error) {
+	cfg, err := config.LoadMCP()
+	if err != nil {
+		return nil, nil, "", fmt.Errorf("load mcp settings: %w", err)
+	}
+	log := logrus.StandardLogger()
+	usage := mcpserver.NewUsageReporter(cfg.UsageURL, cfg.UsageToken, log)
+	// Data calls go to the project's gateway as the caller, through its Studio
+	// proxy, so hooks, field masks and audits apply.
+	paused := pausedChecker(cfg)
+	data := mcpserver.HTTPUpstream{Paused: paused}
+	verify := mcpserver.HTTPUpstream{Timeout: mcpserver.DefaultVerifyTimeout, MaxBody: mcpserver.DefaultVerifyMaxBody, Paused: paused}
+	h, err := mcpserver.Handler(mcpserver.Deps{
+		Tenancy:            tenancyOf(cfg),
+		Verifier:           mcpserver.GatewayVerifier{Upstream: verify},
+		Schema:             mcpserver.GatewaySchemaSource{Upstream: data, Cache: mcpserver.NewModelsCache(0, nil)},
+		Upstream:           data,
+		Audit:              mcpserver.LogAuditor{Log: log},
+		Usage:              usage,
+		MaxConcurrentCalls: cfg.MaxConcurrentCalls,
+	})
+	return h, usage, cfg.Listen, err
+}
+
+// pausedChecker is the control plane's status check, for Cloud (header tenancy)
+// where projects pause. Without it, or on self-host, a refused gateway is only
+// ever reported as unreachable. A nil interface, not a typed nil, so the
+// upstream can tell.
+func pausedChecker(cfg *config.MCP) mcpserver.PausedChecker {
+	if cfg.Tenancy != config.MCPTenancyHeader || cfg.StatusURLTemplate == "" {
+		return nil
+	}
+	return &mcpserver.ControlPlaneStatus{URLTemplate: cfg.StatusURLTemplate, Token: cfg.UsageToken}
+}
+
+func tenancyOf(cfg *config.MCP) mcpserver.Tenancy {
+	if cfg.Tenancy == config.MCPTenancyHeader {
+		return mcpserver.HeaderTenancy{OriginTemplate: cfg.OriginTemplate, GatewayTemplate: cfg.GatewayURLTemplate}
+	}
+	return mcpserver.FixedTenancy{
+		Tenant: mcpserver.Tenant(cfg.ProjectRef), Origin: cfg.PublicURL, Gateway: cfg.GatewayURL,
+	}
+}

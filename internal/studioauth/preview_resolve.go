@@ -97,9 +97,9 @@ func PreviewResolveAPI(c Config) http.Handler {
 // exists so that someone can see they shared something and take it back, not so they can recover a
 // credential they did not keep.
 func listPreviewLinksForRecord(w http.ResponseWriter, req *http.Request, c Config) {
-	settings, err := PublishingSettingsFromConfigFile(c.AdminConfigPath)
+	settings, err := c.publishingSettings(req.Context())
 	if err != nil {
-		WriteErrorBody(w, http.StatusNotImplemented,
+		refusePublishing(w, err,
 			"this project has no versioned models, so there are no preview links")
 		return
 	}
@@ -130,9 +130,9 @@ func listPreviewLinksForRecord(w http.ResponseWriter, req *http.Request, c Confi
 // rather than reserving it for an elevated role. Withdrawing access is the safe direction: the
 // failure mode of being too strict here is a link nobody can take back.
 func revokeOnePreviewLink(w http.ResponseWriter, req *http.Request, c Config, id string) {
-	settings, err := PublishingSettingsFromConfigFile(c.AdminConfigPath)
+	settings, err := c.publishingSettings(req.Context())
 	if err != nil {
-		WriteErrorBody(w, http.StatusNotImplemented,
+		refusePublishing(w, err,
 			"this project has no versioned models, so there are no preview links")
 		return
 	}

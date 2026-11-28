@@ -85,12 +85,13 @@ func TestAViewerCannotRunGraphQLWrites(t *testing.T) {
 	}
 }
 
-// An editor still runs mutations, recorded as writes; a query is not recorded.
-func TestAnEditorRunsGraphQLMutations(t *testing.T) {
+// An editor acting as Studio runs queries, which are not recorded, but not mutations: those are
+// refused before they reach the data plane (write_guard.go), and so are never recorded as writes.
+func TestAnEditorRunsGraphQLQueriesButNotMutations(t *testing.T) {
 	for _, c := range []struct {
 		query   string
-		records int
-	}{{`mutation { x }`, 1}, {`{ x }`, 0}} {
+		reached bool
+	}{{`mutation { x }`, false}, {`{ x }`, true}} {
 		auditor := &fakeAuditor{}
 		cfg := membershipConfig("editor")
 		cfg.Audit = auditor
@@ -98,9 +99,14 @@ func TestAnEditorRunsGraphQLMutations(t *testing.T) {
 		req := httptest.NewRequest(http.MethodPost, "/graphql/v1", strings.NewReader(graphQLBody(c.query, "")))
 		req.Header.Set("Authorization", "Bearer "+token)
 		next := &proxyUpstream{}
-		ProxyHandler(next, cfg).ServeHTTP(httptest.NewRecorder(), req)
-		if !next.reached || len(auditor.records) != c.records {
-			t.Errorf("editor %s: reached %v, audited %d", c.query, next.reached, len(auditor.records))
+		rec := httptest.NewRecorder()
+		ProxyHandler(next, cfg).ServeHTTP(rec, req)
+		wantCode := http.StatusOK
+		if !c.reached {
+			wantCode = http.StatusBadRequest
+		}
+		if next.reached != c.reached || rec.Code != wantCode || len(auditor.records) != 0 {
+			t.Errorf("editor %s: reached %v, status %d, audited %d", c.query, next.reached, rec.Code, len(auditor.records))
 		}
 	}
 }

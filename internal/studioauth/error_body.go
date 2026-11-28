@@ -49,10 +49,19 @@ func WriteErrorBody(w http.ResponseWriter, status int, message string) {
 	utilities.WriteJSON(w, status, errorBody(status, message))
 }
 
-// refusalStatus is 401 for a caller who has not signed in and 403 for one who
-// has and is still refused.
+// The refusals for a caller the token did not identify.
+const (
+	msgAuthRequired = "Authentication required"
+	msgInvalidToken = "Invalid or expired token"
+	msgNoSubject    = "Token missing subject claim"
+)
+
+// refusalStatus is 401 for a caller the token did not identify (no token, a bad
+// signature, an expired token, no subject), so the client signs in again, and 403
+// for one it did identify who is still refused.
 func refusalStatus(result Result) int {
-	if result.Message == "Authentication required" {
+	switch result.Message {
+	case msgAuthRequired, msgInvalidToken, msgNoSubject:
 		return http.StatusUnauthorized
 	}
 	return http.StatusForbidden

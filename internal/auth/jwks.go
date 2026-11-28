@@ -6,6 +6,7 @@ import (
 	"github.com/lestrrat-go/jwx/v2/jwa"
 	jwk "github.com/lestrrat-go/jwx/v2/jwk"
 	"github.com/supatype/server/internal/auth/models"
+	"github.com/supatype/server/internal/conf"
 )
 
 type JwksResponse struct {
@@ -51,7 +52,7 @@ type OpenIDConfigurationResponse struct {
 	ResponseModesSupported            []string `json:"response_modes_supported,omitempty"`
 	GrantTypesSupported               []string `json:"grant_types_supported"`
 	SubjectTypesSupported             []string `json:"subject_types_supported"`               // OIDC-specific
-	IDTokenSigningAlgValuesSupported  []string `json:"id_token_signing_alg_values_supported"` // OIDC-specific
+	IDTokenSigningAlgValuesSupported  []string `json:"id_token_signing_alg_values_supported"` // OIDC-specific, required
 	TokenEndpointAuthMethodsSupported []string `json:"token_endpoint_auth_methods_supported"`
 	ClaimsSupported                   []string `json:"claims_supported,omitempty"`       // OIDC-specific
 	CodeChallengeMethodsSupported     []string `json:"code_challenge_methods_supported"` // OAuth 2.1/PKCE
@@ -64,12 +65,42 @@ type OpenIDConfigurationResponse struct {
 //
 // Both endpoints return the same comprehensive metadata since OIDC Discovery is a superset of OAuth 2.0 metadata
 func (a *API) WellKnownOpenID(w http.ResponseWriter, r *http.Request) error {
-	config := a.config
+	w.Header().Set("Cache-Control", "public, max-age=600")
+
+	return sendJSON(w, http.StatusOK, buildOpenIDConfiguration(a.config))
+}
+
+// discoveryScopes lists the scopes the server will grant. openid is left out when ID tokens cannot
+// be signed, so a client reading the document is not invited to ask for it. The shared list is
+// copied, never edited in place.
+func discoveryScopes(canSignIDTokens bool) []string {
+	scopes := make([]string, 0, len(models.SupportedOAuthScopes))
+	for _, scope := range models.SupportedOAuthScopes {
+		if scope == models.ScopeOpenID && !canSignIDTokens {
+			continue
+		}
+		scopes = append(scopes, scope)
+	}
+	return scopes
+}
+
+// buildOpenIDConfiguration builds the discovery document for a configuration.
+func buildOpenIDConfiguration(config *conf.GlobalConfiguration) OpenIDConfigurationResponse {
 	issuer := config.JWT.Issuer
 
 	// Ensure issuer doesn't end with a slash to avoid double slashes in URLs
 	for len(issuer) > 0 && issuer[len(issuer)-1] == '/' {
 		issuer = issuer[:len(issuer)-1]
+	}
+
+	// An unreadable signing key is treated like a shared secret: no ID token can be signed.
+	// The list is then empty but still present. OIDC Discovery requires the field, and MCP
+	// clients reject a document that leaves it out.
+	shared, err := conf.SignsWithSharedSecret(&config.JWT)
+	canSignIDTokens := err == nil && !shared
+	idTokenAlgs := []string{}
+	if canSignIDTokens {
+		idTokenAlgs = []string{"RS256", "HS256", "ES256"} // TODO :: should create this based on signing key config?
 	}
 
 	response := OpenIDConfigurationResponse{
@@ -84,10 +115,10 @@ func (a *API) WellKnownOpenID(w http.ResponseWriter, r *http.Request) error {
 		ResponseModesSupported:            []string{"query"},
 		GrantTypesSupported:               []string{"authorization_code", "refresh_token"},
 		SubjectTypesSupported:             []string{"public"},
-		IDTokenSigningAlgValuesSupported:  []string{"RS256", "HS256", "ES256"}, // TODO :: should create this based on signing key config?
+		IDTokenSigningAlgValuesSupported:  idTokenAlgs,
 		TokenEndpointAuthMethodsSupported: []string{"client_secret_basic", "client_secret_post", "none"},
 		CodeChallengeMethodsSupported:     []string{"S256", "plain"},
-		ScopesSupported:                   models.SupportedOAuthScopes,
+		ScopesSupported:                   discoveryScopes(canSignIDTokens),
 
 		// OIDC Standard Claims
 		ClaimsSupported: []string{
@@ -114,7 +145,5 @@ func (a *API) WellKnownOpenID(w http.ResponseWriter, r *http.Request) error {
 		response.RegistrationEndpoint = issuer + "/oauth/clients/register"
 	}
 
-	w.Header().Set("Cache-Control", "public, max-age=600")
-
-	return sendJSON(w, http.StatusOK, response)
+	return response
 }

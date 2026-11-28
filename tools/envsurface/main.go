@@ -66,6 +66,12 @@ func Collect(root string) (string, error) {
 	}
 	vars = append(vars, server...)
 
+	mcp, err := StructNames("", &config.MCP{}, "internal/config.MCP")
+	if err != nil {
+		return "", fmt.Errorf("gather mcp config: %w", err)
+	}
+	vars = append(vars, mcp...)
+
 	calls, problems := CallNames(root)
 	if len(problems) > 0 {
 		return "", errors.Join(problems...)

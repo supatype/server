@@ -15,7 +15,9 @@ import (
 // the Service stays, so a call to it is refused at once. This service does not
 // wake a paused project: only a person's Resume in the dashboard does.
 var (
-	ErrProjectPaused      = errors.New("This project is paused. Resume it from the Supatype dashboard, then try again.")
+	//lint:ignore ST1005 an agent reads this text as it is, so it is written as sentences
+	ErrProjectPaused = errors.New("This project is paused. Resume it from the Supatype dashboard, then try again.")
+	//lint:ignore ST1005 an agent reads this text as it is, so it is written as sentences
 	ErrGatewayUnreachable = errors.New("Cannot reach the project's gateway. Check that the project is running, then try again.")
 )
 

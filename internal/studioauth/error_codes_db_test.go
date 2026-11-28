@@ -143,7 +143,9 @@ func gatewayFreeErrorCases() []errorCodeCase {
 		}, http.StatusMethodNotAllowed, "method_not_allowed"},
 		{"preview, a project with no versioned models", func(t *testing.T) *httptest.ResponseRecorder {
 			c := membershipConfig("admin")
-			c.AdminConfigPath = filepath.Join(t.TempDir(), "admin-config.json")
+			// Relative, as the config path must be: an absolute one is refused as unreadable
+			// (503) before the file is looked for, which is not the case this pins.
+			c.AdminConfigPath = filepath.Join("testdata", "no-such-dir", "admin-config.json")
 			rec := httptest.NewRecorder()
 			PreviewAPI(c).ServeHTTP(rec, studioRequest(http.MethodPost, "/admin/preview-links", ""))
 			return rec

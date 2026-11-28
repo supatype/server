@@ -17,7 +17,7 @@
 # in it. Renaming SUPATYPE_* to SUPATYPE_* should rewrite this file wholesale and
 # change nothing else about what the service reads.
 #
-# total: 615 names
+# total: 617 names
 
 DATABASE_URL
     struct internal/conf.GlobalConfiguration
@@ -28,6 +28,8 @@ LOG_LEVEL
     struct internal/config.Config
 MAU_EMAIL_SALT
     struct internal/config.Config
+OAUTH_EXP
+    struct internal/conf.GlobalConfiguration
 OTEL_EXPORTER_OTLP_PROTOCOL
     struct internal/conf.GlobalConfiguration
 OTEL_EXPORTER_PROMETHEUS_HOST
@@ -682,6 +684,8 @@ SUPATYPE_JWT_ISSUER
 SUPATYPE_JWT_KEYS
     struct internal/conf.GlobalConfiguration
 SUPATYPE_JWT_KEY_ID
+    struct internal/conf.GlobalConfiguration
+SUPATYPE_JWT_OAUTH_EXP
     struct internal/conf.GlobalConfiguration
 SUPATYPE_JWT_SECRET
     struct internal/conf.GlobalConfiguration

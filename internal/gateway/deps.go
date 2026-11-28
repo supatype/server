@@ -112,6 +112,13 @@ func WithAPIExternalURL(externalURL string) DepsOption {
 	return func(d *Deps) { d.APIExternalURL = externalURL }
 }
 
+// WithSessionCheck gives Studio the check that a token's session is still live, so signing out
+// or revoking a session cuts access at once rather than at the token's exp. The bootstrap holds
+// the auth database connection and the session rules; NewDeps does not.
+func WithSessionCheck(check studioauth.SessionCheck) DepsOption {
+	return func(d *Deps) { d.Studio.SessionCheck = check }
+}
+
 // WithManifestFor gives a router with no per-request manifest of its own the one to answer from. The
 // app listener has none: it is handed the live manifest, whatever the request says.
 func WithManifestFor(manifestFor func(*http.Request) *proxy.RouteManifest) DepsOption {

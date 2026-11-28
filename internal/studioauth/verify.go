@@ -103,6 +103,21 @@ func extractBearerToken(req *http.Request) string {
 	return strings.TrimSpace(token)
 }
 
+// identityRefusal refuses a verified token that is still not good for Studio: one
+// minted for another audience, or one whose session has ended. Signing out,
+// revoking a session or deleting the user must cut access at once, and the token
+// alone cannot say so: it stays valid until exp. Both are checked before the
+// role, so they answer 401 rather than 403.
+func identityRefusal(req *http.Request, c Config, res Result) *Result {
+	if res.Claims == nil {
+		return nil
+	}
+	if !callerAudienceAccepted(req, res.Claims, c.JWTAud) {
+		return &Result{Allowed: false, Message: msgInvalidToken}
+	}
+	return sessionRefusal(req, c, res.Claims, res.Sub)
+}
+
 // ResolveAccess decides Studio access for a request.
 //
 // The token establishes *identity* (signature, expiry, subject). Capability comes
@@ -111,8 +126,8 @@ func extractBearerToken(req *http.Request) string {
 // admitted without needing any claim at all.
 func ResolveAccess(req *http.Request, c Config) Result {
 	res := VerifyRequest(req, c.JWTSecret, c.adminRoles(req.Context()))
-	if res.Claims != nil && !callerAudienceAccepted(req, res.Claims, c.JWTAud) {
-		return Result{Allowed: false, Message: msgInvalidToken}
+	if refusal := identityRefusal(req, c, res); refusal != nil {
+		return *refusal
 	}
 	if c.StudioRole == nil {
 		return res

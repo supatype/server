@@ -43,6 +43,10 @@ type Config struct {
 	// UI access by accident. Nil keeps the legacy claim-based path, so a
 	// deployment that has not been migrated still works.
 	StudioRole StudioRoleLookup
+	// SessionCheck confirms the session the token was issued for is still live
+	// (session_check.go). Nil skips the check, which only a deployment with no auth
+	// database should do.
+	SessionCheck SessionCheck
 	// TargetRoles finds the Studio roles of the user a user administration
 	// request acts on (admin_target.go). Nil looks them up through Members.
 	TargetRoles TargetRoleLookup

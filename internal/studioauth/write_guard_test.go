@@ -94,10 +94,20 @@ func guardSendWith(t *testing.T, up *guardUpstream, method, path, body string, s
 
 func guardSendAs(t *testing.T, up *guardUpstream, role, mode, method, path, body string, set func(*http.Request)) *httptest.ResponseRecorder {
 	t.Helper()
+	return guardSendConfig(t, up, guardConfig(role), mode, method, path, body, set)
+}
+
+// guardConfig is a role's proxy config, protecting guardTables.
+func guardConfig(role string) Config {
 	cfg := membershipConfig(role)
 	cfg.WriteProtection = func(context.Context) (map[string]studiobootstrap.TableProtection, bool) {
 		return guardTables, true
 	}
+	return cfg
+}
+
+func guardSendConfig(t *testing.T, up *guardUpstream, cfg Config, mode, method, path, body string, set func(*http.Request)) *httptest.ResponseRecorder {
+	t.Helper()
 	req := httptest.NewRequest(method, path, strings.NewReader(body))
 	req.Header.Set("Authorization", "Bearer "+bearer(t, jwt.MapClaims{"sub": guardCaller, "role": "authenticated"}))
 	if mode != "" {
@@ -505,5 +515,55 @@ func TestUpdateReadsTheTableInTheRequestsOwnSchema(t *testing.T) {
 	guardSendWith(t, up, http.MethodPatch, "/rest/v1/todo?id=eq.1", `{"created_by":"u1"}`, set)
 	if up.calls[0].profile != "app" {
 		t.Errorf("read profile %q, want app", up.calls[0].profile)
+	}
+}
+
+// databaseGuarded is guardConfig for a project whose last push marked the database as enforcing
+// the protected columns itself, answering marked and ok as given.
+func databaseGuarded(marked, ok bool) Config {
+	cfg := guardConfig("editor")
+	cfg.DatabaseGuard = func(context.Context) (bool, bool) { return marked, ok }
+	return cfg
+}
+
+// Once the database enforces the protected columns, the proxy forwards Studio writes as sent:
+// no rewritten body, no read of the stored rows, and upserts and GraphQL mutations pass, because
+// the table's trigger answers them on every path.
+func TestADatabaseGuardedProjectIsForwardedAsSent(t *testing.T) {
+	cases := map[string]struct{ method, path, body string }{
+		"insert":   {http.MethodPost, "/rest/v1/todo", `{"title":"x","created_by":"someone-else","id":"1"}`},
+		"update":   {http.MethodPatch, "/rest/v1/todo?id=eq.1", `{"created_by":"someone-else"}`},
+		"upsert":   {http.MethodPost, "/rest/v1/todo?on_conflict=id", `{"id":"1","title":"x"}`},
+		"put":      {http.MethodPut, "/rest/v1/todo?id=eq.1", `{"id":"1","title":"x"}`},
+		"draft":    {http.MethodPost, "/rest/v1/rpc/create_draft", `{"model_table":"todo","record_id":"1","data":{"created_by":"x"}}`},
+		"mutation": {http.MethodPost, "/graphql/v1", gqlBody("mutation { updateTodoCollection(set: {created_by: \"x\"}) { affectedCount } }", "")},
+	}
+	for name, c := range cases {
+		up := &guardUpstream{}
+		rec := guardSendConfig(t, up, databaseGuarded(true, true), "", c.method, c.path, c.body, func(*http.Request) {})
+		if rec.Code != http.StatusOK {
+			t.Errorf("%s: got %d %s", name, rec.Code, rec.Body)
+			continue
+		}
+		if len(up.calls) != 1 || up.calls[0].body != c.body {
+			t.Errorf("%s: want the request forwarded once as sent, got %v", name, up.calls)
+		}
+	}
+}
+
+// Without the marker, or when it cannot be read, the proxy check stays exactly as it was.
+func TestTheProxyGuardStaysWithoutTheMarker(t *testing.T) {
+	mutation := gqlBody("mutation { x }", "")
+	for name, cfg := range map[string]Config{"unmarked": databaseGuarded(false, true), "unreadable": databaseGuarded(true, false)} {
+		up := &guardUpstream{}
+		rec := guardSendConfig(t, up, cfg, "", http.MethodPost, "/graphql/v1", mutation, func(*http.Request) {})
+		if rec.Code != http.StatusBadRequest || len(up.calls) != 0 {
+			t.Errorf("%s: a GraphQL mutation got %d, calls %v", name, rec.Code, up.calls)
+		}
+		up = &guardUpstream{}
+		rec = guardSendConfig(t, up, cfg, "", http.MethodPost, "/rest/v1/todo", `{"created_by":"someone-else"}`, func(*http.Request) {})
+		if rec.Code != http.StatusOK || forwardedRow(t, up)["created_by"] != guardCaller {
+			t.Errorf("%s: an insert got %d, calls %v", name, rec.Code, up.calls)
+		}
 	}
 }

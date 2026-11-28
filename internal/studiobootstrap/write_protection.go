@@ -38,6 +38,42 @@ func WriteProtection(ctx context.Context, resources *data.Resources) (map[string
 	return writeProtection.get(ctx, resources, writeProtectionFromAST)
 }
 
+// studioWriteGuardMarker is the key, at the snapshot's root, that an engine which enforces the
+// protected columns in the database writes, with studioWriteGuardDatabase as its value. That
+// engine puts a trigger on every model table that keeps owners, database-made keys and
+// timestamps for a request carrying the Studio write claim, whatever path the write takes.
+const (
+	studioWriteGuardMarker   = "studioWriteGuard"
+	studioWriteGuardDatabase = "database"
+)
+
+var databaseGuard = classification[bool]{ttl: writeProtectionTTL}
+
+// DatabaseGuardsStudioWrites reports whether the last push was made by an engine that enforces
+// the protected columns in the database, read from the snapshot's marker. The second result is
+// false when the snapshot could not be read.
+//
+// TODO(post-launch): once every supported engine writes the marker (one release after it
+// shipped), delete the proxy fallback this decides on: write_guard_update.go,
+// write_guard_drafts.go, the RPC list in write_guard.go and this marker read. See
+// plans/Post-Launch-Followups.md, item 32.
+func DatabaseGuardsStudioWrites(ctx context.Context, resources *data.Resources) (bool, bool) {
+	return databaseGuard.get(ctx, resources, databaseGuardFromAST)
+}
+
+// databaseGuardFromAST is the pure half: snapshot bytes in, whether the marker is set out.
+func databaseGuardFromAST(raw []byte) (bool, error) {
+	var root map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &root); err != nil {
+		return false, err
+	}
+	var marker string
+	if json.Unmarshal(root[studioWriteGuardMarker], &marker) != nil {
+		return false, nil
+	}
+	return marker == studioWriteGuardDatabase, nil
+}
+
 // protectionAst is the part of the snapshot this classification reads.
 type protectionAst struct {
 	Models []struct {

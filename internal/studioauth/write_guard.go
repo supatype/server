@@ -29,6 +29,16 @@ import (
 //
 // Elevated mode is the service role and self mode is the caller under the app's own rules, so
 // neither is touched.
+//
+// A project pushed with an engine that enforces these columns in the database (a trigger on each
+// model table, entered only by a request carrying the Studio write claim) says so in its schema
+// snapshot. For such a project this proxy check stands down entirely, upserts and GraphQL
+// mutations included, because the database sees every write path and this proxy does not. The
+// check stays only as the fallback for a project not yet pushed with that engine.
+//
+// TODO(post-launch): delete this fallback one release after the engine change ships:
+// write_guard_update.go, write_guard_drafts.go and the RPC list below. See
+// plans/Post-Launch-Followups.md, item 32.
 
 // writeGuardBodyLimit bounds the write body read to rewrite or check it.
 const writeGuardBodyLimit = 8 << 20
@@ -59,6 +69,23 @@ func (c Config) protectionLookup() protectionLookup {
 	return func(ctx context.Context) (map[string]studiobootstrap.TableProtection, bool) {
 		return studiobootstrap.WriteProtection(ctx, c.Resources)
 	}
+}
+
+// databaseGuardsWrites reports whether the database enforces the protected columns itself, so
+// the proxy's checks stand down. A marker that cannot be read counts as absent: the proxy check
+// then runs, and refuses what it cannot check, as it did before the marker existed.
+func (c Config) databaseGuardsWrites(ctx context.Context) bool {
+	lookup := c.DatabaseGuard
+	if lookup == nil {
+		if c.Resources == nil || !c.Resources.HasDatabase() {
+			return false
+		}
+		lookup = func(ctx context.Context) (bool, bool) {
+			return studiobootstrap.DatabaseGuardsStudioWrites(ctx, c.Resources)
+		}
+	}
+	guarded, ok := lookup(ctx)
+	return ok && guarded
 }
 
 // classifyWrite says which protected write a request is, and for a table path, its table. The
@@ -124,10 +151,16 @@ type writeGuard struct {
 // false, having written the response, when the request is refused or cannot be checked: a
 // request it could not check is never forwarded.
 func guardStudioWrite(w http.ResponseWriter, req2 *http.Request, inner http.Handler, c Config, adm admission, path string) bool {
+	kind, table := classifyWrite(req2, path)
+	if kind == writeNone && !under(path, "/graphql/v1") {
+		return true
+	}
+	if c.databaseGuardsWrites(req2.Context()) {
+		return true
+	}
 	if !refuseGraphQLMutation(w, req2, path) {
 		return false
 	}
-	kind, table := classifyWrite(req2, path)
 	lookup := c.protectionLookup()
 	if kind == writeNone || lookup == nil {
 		return true

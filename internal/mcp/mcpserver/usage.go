@@ -161,7 +161,8 @@ func (u *UsageReporter) send(ctx context.Context, b *usageBatch) error {
 	if err != nil {
 		return fmt.Errorf("post usage: %w", err)
 	}
-	resp.Body.Close()
+	// Only the status matters: a body that fails to close leaves nothing to undo.
+	_ = resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		return fmt.Errorf("post usage: the control plane answered %d", resp.StatusCode)
 	}

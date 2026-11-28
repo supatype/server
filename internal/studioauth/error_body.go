@@ -52,7 +52,7 @@ func WriteErrorBody(w http.ResponseWriter, status int, message string) {
 // The refusals for a caller the token did not identify.
 const (
 	msgAuthRequired = "Authentication required"
-	msgInvalidToken = "Invalid or expired token"
+	msgInvalidToken = "Invalid or expired token" // #nosec G101 -- a refusal message, not a credential
 	msgNoSubject    = "Token missing subject claim"
 )
 

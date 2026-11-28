@@ -111,6 +111,9 @@ func extractBearerToken(req *http.Request) string {
 // admitted without needing any claim at all.
 func ResolveAccess(req *http.Request, c Config) Result {
 	res := VerifyRequest(req, c.JWTSecret, c.adminRoles(req.Context()))
+	if res.Claims != nil && !callerAudienceAccepted(req, res.Claims, c.JWTAud) {
+		return Result{Allowed: false, Message: msgInvalidToken}
+	}
 	if c.StudioRole == nil {
 		return res
 	}

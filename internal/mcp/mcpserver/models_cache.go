@@ -2,7 +2,6 @@ package mcpserver
 
 import (
 	"crypto/sha256"
-	"sync"
 	"time"
 
 	"github.com/supatype/server/internal/proxy"
@@ -25,19 +24,11 @@ type modelsKey struct {
 	token   [sha256.Size]byte
 }
 
-type modelsEntry struct {
-	models  map[string]proxy.ModelMeta
-	expires time.Time
-}
-
 // ModelsCache keeps each caller's last /studio/models answer for a short time. Its entries are shared
 // between requests and are never changed. The zero value is not usable: use NewModelsCache.
 type ModelsCache struct {
-	ttl   time.Duration
-	clock func() time.Time
-
-	mu      sync.Mutex
-	entries map[modelsKey]modelsEntry
+	ttl     time.Duration
+	entries *ttlCache[modelsKey, map[string]proxy.ModelMeta]
 }
 
 // NewModelsCache returns a cache that keeps answers for ttl, DefaultModelsTTL when ttl is not
@@ -46,10 +37,7 @@ func NewModelsCache(ttl time.Duration, clock func() time.Time) *ModelsCache {
 	if ttl <= 0 {
 		ttl = DefaultModelsTTL
 	}
-	if clock == nil {
-		clock = time.Now
-	}
-	return &ModelsCache{ttl: ttl, clock: clock, entries: map[modelsKey]modelsEntry{}}
+	return &ModelsCache{ttl: ttl, entries: newTTLCache[modelsKey, map[string]proxy.ModelMeta](modelsCacheLimit, clock)}
 }
 
 func keyFor(c Caller) modelsKey {
@@ -57,36 +45,9 @@ func keyFor(c Caller) modelsKey {
 }
 
 func (m *ModelsCache) get(c Caller) (map[string]proxy.ModelMeta, bool) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	e, ok := m.entries[keyFor(c)]
-	if !ok || !m.clock().Before(e.expires) {
-		return nil, false
-	}
-	return e.models, true
+	return m.entries.get(keyFor(c))
 }
 
 func (m *ModelsCache) put(c Caller, models map[string]proxy.ModelMeta) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	now := m.clock()
-	if len(m.entries) >= modelsCacheLimit {
-		m.evictLocked(now)
-	}
-	m.entries[keyFor(c)] = modelsEntry{models: models, expires: now.Add(m.ttl)}
-}
-
-// evictLocked drops expired entries, and arbitrary ones if that still leaves the cache at its limit.
-func (m *ModelsCache) evictLocked(now time.Time) {
-	for k, e := range m.entries {
-		if !now.Before(e.expires) {
-			delete(m.entries, k)
-		}
-	}
-	for k := range m.entries {
-		if len(m.entries) < modelsCacheLimit {
-			return
-		}
-		delete(m.entries, k)
-	}
+	m.entries.put(keyFor(c), models, m.entries.now().Add(m.ttl))
 }

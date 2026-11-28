@@ -86,7 +86,7 @@ func TestModelsCacheStaysBounded(t *testing.T) {
 		c.Token = string(rune('a'+i%26)) + time.Duration(i).String()
 		cache.put(c, nil)
 	}
-	if n := len(cache.entries); n > modelsCacheLimit {
+	if n := cache.entries.size(); n > modelsCacheLimit {
 		t.Fatalf("%d entries, want at most %d", n, modelsCacheLimit)
 	}
 }

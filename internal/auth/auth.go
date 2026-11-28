@@ -12,6 +12,7 @@ import (
 	"github.com/supatype/server/internal/auth/models"
 	"github.com/supatype/server/internal/auth/shared"
 	"github.com/supatype/server/internal/auth/storage"
+	"github.com/supatype/server/internal/tokenaud"
 )
 
 // requireAuthentication checks incoming requests for tokens presented using the Authorization header
@@ -80,6 +81,10 @@ func (a *API) parseJWTClaims(bearer string, r *http.Request) (context.Context, e
 	token, err := p.ParseWithClaims(bearer, &AccessTokenClaims{}, config.JWT.KeyFunc())
 	if err != nil {
 		return nil, apierrors.NewForbiddenError(apierrors.ErrorCodeBadJWT, "invalid JWT: unable to parse or verify signature, %v", err).WithInternalError(err)
+	}
+	// A token issued for another resource (the project MCP) is not a session here.
+	if claims, ok := token.Claims.(*AccessTokenClaims); !ok || !tokenaud.Accepts(claims.Audience, tokenaud.Want(config.JWT.Aud)) {
+		return nil, apierrors.NewForbiddenError(apierrors.ErrorCodeBadJWT, "invalid JWT: the token's audience is not accepted here")
 	}
 
 	return withToken(ctx, token), nil

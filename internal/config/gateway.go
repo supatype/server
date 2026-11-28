@@ -301,6 +301,16 @@ type Config struct {
 	// would mean the gateway rejecting its own service's tokens.
 	JWTSecret string `envconfig:"SUPATYPE_JWT_SECRET"`
 
+	// JWTAud is the user audience the auth service issues tokens with, the same variable it reads.
+	// A token that names another audience and not this one (an MCP token) is refused everywhere
+	// but the MCP's own routes (tokenaud, audience_guard.go). Empty means "authenticated".
+	JWTAud string `envconfig:"SUPATYPE_JWT_AUD"`
+
+	// MCPGatewayKey is this project's MCP gateway key (internal/mcpproof). A call carrying an MCP
+	// token is admitted on the MCP's routes only with a proof made under it. Unset, MCP tokens are
+	// refused everywhere.
+	MCPGatewayKey Secret `envconfig:"SUPATYPE_MCP_GATEWAY_KEY"`
+
 	// ServiceRoleKey is the project's service role key. Callers present it to
 	// reach service-role-only routes, and the gateway uses it itself only where a
 	// request is explicitly elevated (Studio admins, the model-hook previous()

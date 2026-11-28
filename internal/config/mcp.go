@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/supatype/server/internal/envparse"
+	"github.com/supatype/server/internal/mcpproof"
 )
 
 // mcpDefaultListen is the address the service listens on when none is set. The Listen struct tag
@@ -59,6 +60,16 @@ type MCP struct {
 
 	// Listen is the address the service listens on.
 	Listen string `envconfig:"SUPATYPE_MCP_LISTEN" default:":8090"`
+	// GatewayKey is the fixed project's MCP gateway key (internal/mcpproof), the value its gateway
+	// holds as the same variable. Every call to the gateway is proved with it; without it the gateway
+	// refuses every MCP token, so fixed tenancy requires it.
+	GatewayKey Secret `envconfig:"SUPATYPE_MCP_GATEWAY_KEY"`
+	// GatewayMaster is the master each project's key is derived from, for header tenancy (Cloud):
+	// 32 bytes, base64url, as the control plane writes it.
+	GatewayMaster Secret `envconfig:"SUPATYPE_MCP_GATEWAY_MASTER"`
+	// GatewayMasterBytes is GatewayMaster decoded, set by LoadMCP.
+	GatewayMasterBytes []byte `ignored:"true"`
+
 	// MaxConcurrentCalls caps tool calls in flight per project. A call over the
 	// cap is refused at once rather than queued.
 	MaxConcurrentCalls int `envconfig:"SUPATYPE_MCP_MAX_CONCURRENT_CALLS" default:"8"`
@@ -127,14 +138,28 @@ func (c *MCP) validateFixed() error {
 	if err := validateHTTPURL("SUPATYPE_MCP_PUBLIC_URL", c.PublicURL); err != nil {
 		return err
 	}
-	return validateHTTPURL("SUPATYPE_MCP_GATEWAY_URL", c.GatewayURL)
+	if err := validateHTTPURL("SUPATYPE_MCP_GATEWAY_URL", c.GatewayURL); err != nil {
+		return err
+	}
+	if strings.TrimSpace(c.GatewayKey.Reveal()) == "" {
+		return errors.New("SUPATYPE_MCP_GATEWAY_KEY is required when SUPATYPE_MCP_TENANCY is fixed: the gateway accepts MCP tokens only on calls proved with it")
+	}
+	return nil
 }
 
 func (c *MCP) validateHeader() error {
 	if err := validateTemplate("SUPATYPE_MCP_ORIGIN_TEMPLATE", c.OriginTemplate); err != nil {
 		return err
 	}
-	return validateTemplate("SUPATYPE_MCP_GATEWAY_URL_TEMPLATE", c.GatewayURLTemplate)
+	if err := validateTemplate("SUPATYPE_MCP_GATEWAY_URL_TEMPLATE", c.GatewayURLTemplate); err != nil {
+		return err
+	}
+	master, err := mcpproof.DecodeMaster(c.GatewayMaster.Reveal())
+	if err != nil {
+		return fmt.Errorf("SUPATYPE_MCP_GATEWAY_MASTER is required when SUPATYPE_MCP_TENANCY is header: %w", err)
+	}
+	c.GatewayMasterBytes = master
+	return nil
 }
 
 func (c *MCP) validateUsage() error {

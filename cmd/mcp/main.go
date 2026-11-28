@@ -70,11 +70,12 @@ func build() (http.Handler, *mcpserver.UsageReporter, string, error) {
 	// Data calls go to the project's gateway as the caller, through its Studio
 	// proxy, so hooks, field masks and audits apply.
 	paused := pausedChecker(cfg)
-	data := mcpserver.HTTPUpstream{Paused: paused}
-	verify := mcpserver.HTTPUpstream{Timeout: mcpserver.DefaultVerifyTimeout, MaxBody: mcpserver.DefaultVerifyMaxBody, Paused: paused}
+	keys := gatewayKeys(cfg)
+	data := mcpserver.HTTPUpstream{Paused: paused, Keys: keys}
+	verify := mcpserver.HTTPUpstream{Timeout: mcpserver.DefaultVerifyTimeout, MaxBody: mcpserver.DefaultVerifyMaxBody, Paused: paused, Keys: keys}
 	h, err := mcpserver.Handler(mcpserver.Deps{
 		Tenancy:            tenancyOf(cfg),
-		Verifier:           mcpserver.GatewayVerifier{Upstream: verify},
+		Verifier:           mcpserver.NewCachingVerifier(mcpserver.GatewayVerifier{Upstream: verify}, 0, nil),
 		Schema:             mcpserver.GatewaySchemaSource{Upstream: data, Cache: mcpserver.NewModelsCache(0, nil)},
 		Upstream:           data,
 		Audit:              mcpserver.LogAuditor{Log: log},
@@ -93,6 +94,15 @@ func pausedChecker(cfg *config.MCP) mcpserver.PausedChecker {
 		return nil
 	}
 	return &mcpserver.ControlPlaneStatus{URLTemplate: cfg.StatusURLTemplate, Token: cfg.UsageToken}
+}
+
+// gatewayKeys is how every gateway call is proved: one key for a fixed project, or each tenant's
+// key derived from the master under header tenancy.
+func gatewayKeys(cfg *config.MCP) mcpserver.GatewayKeys {
+	if cfg.Tenancy == config.MCPTenancyHeader {
+		return mcpserver.DerivedGatewayKeys{Master: cfg.GatewayMasterBytes}
+	}
+	return mcpserver.FixedGatewayKey(cfg.GatewayKey.Reveal())
 }
 
 func tenancyOf(cfg *config.MCP) mcpserver.Tenancy {

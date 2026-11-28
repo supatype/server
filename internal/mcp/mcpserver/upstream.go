@@ -77,6 +77,9 @@ type HTTPUpstream struct {
 	// reports paused is told as paused. Set it where projects can be paused
 	// (Supatype Cloud). Nil, as on self-host, never says paused.
 	Paused PausedChecker
+	// Keys gives the MCP gateway key each call is proved with (gateway_proof.go). Nil sends no
+	// proof, and the gateway then refuses every MCP token.
+	Keys GatewayKeys
 }
 
 // Do sends the request and reads the whole response, up to the cap.
@@ -92,6 +95,7 @@ func (u HTTPUpstream) Do(ctx context.Context, req UpstreamRequest) (UpstreamResp
 	if err != nil {
 		return UpstreamResponse{}, err
 	}
+	proveGatewayRequest(hreq, u.Keys, req.Token, time.Now())
 	client := u.Client
 	if client == nil {
 		client = &http.Client{}

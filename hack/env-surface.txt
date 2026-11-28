@@ -17,7 +17,7 @@
 # in it. Renaming SUPATYPE_* to SUPATYPE_* should rewrite this file wholesale and
 # change nothing else about what the service reads.
 #
-# total: 613 names
+# total: 615 names
 
 DATABASE_URL
     struct internal/conf.GlobalConfiguration
@@ -672,6 +672,7 @@ SUPATYPE_JWT_ADMIN_ROLES
     struct internal/conf.GlobalConfiguration
 SUPATYPE_JWT_AUD
     struct internal/conf.GlobalConfiguration
+    struct internal/config.Config
 SUPATYPE_JWT_DEFAULT_GROUP_NAME
     struct internal/conf.GlobalConfiguration
 SUPATYPE_JWT_EXP
@@ -860,6 +861,11 @@ SUPATYPE_MANAGED_PROJECT_REF
 SUPATYPE_MANIFEST_PATH
     call internal/config/dotenv.go:77
     struct internal/config.Config
+SUPATYPE_MCP_GATEWAY_KEY
+    struct internal/config.Config
+    struct internal/config.MCP
+SUPATYPE_MCP_GATEWAY_MASTER
+    struct internal/config.MCP
 SUPATYPE_MCP_GATEWAY_URL
     struct internal/config.MCP
 SUPATYPE_MCP_GATEWAY_URL_TEMPLATE

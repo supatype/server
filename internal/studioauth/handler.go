@@ -16,7 +16,10 @@ import (
 
 // Config holds studio auth handler dependencies.
 type Config struct {
-	JWTSecret      string
+	JWTSecret string
+	// JWTAud is the user audience a caller's token must name, or carry none (tokenaud). Empty
+	// means "authenticated".
+	JWTAud         string
 	ServiceRoleKey string
 	// AnonKey is sent as `apikey` when a request acts as the caller rather than
 	// elevated, so gateways that require a key still see one that carries no
@@ -67,6 +70,7 @@ type StudioRoleLookup func(userID string) (string, bool)
 func ConfigFromServer(cfg *config.Config) Config {
 	return Config{
 		JWTSecret:       cfg.JWTSecret,
+		JWTAud:          cfg.JWTAud,
 		ServiceRoleKey:  cfg.ServiceRoleKey,
 		AnonKey:         cfg.AnonKey,
 		AdminRoles:      AdminRolesFromConfigFile(cfg.AdminConfigPath, cfg.StudioAdminRoles),

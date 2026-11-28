@@ -26,6 +26,8 @@ type Identity struct {
 	// TenantHeaders are the Kong tenant headers the request carried, forwarded
 	// with every call to the gateway.
 	TenantHeaders http.Header
+	// Expires is the token's exp. Nothing about the caller is cached past it.
+	Expires time.Time
 }
 
 // accessClaims are the parts of a supatype-auth access token this service reads.
@@ -56,7 +58,7 @@ func claimsVerifier(p Project, now func() time.Time) auth.TokenVerifier {
 		}
 		id := Identity{
 			Project: p, Sub: claims.Subject, ClientID: claims.ClientID,
-			Token: raw, TenantHeaders: tenantHeadersOf(req),
+			Token: raw, TenantHeaders: tenantHeadersOf(req), Expires: claims.ExpiresAt.Time,
 		}
 		return &auth.TokenInfo{
 			Expiration: claims.ExpiresAt.Time,

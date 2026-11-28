@@ -106,9 +106,11 @@ func TestRequestAud(ts *testing.T) {
 			expectedAud: "my_custom_aud",
 		},
 		{
+			// The token must also name the configured audience, or parseJWTClaims refuses it;
+			// requestAud still reads the first one.
 			desc: "Valid custom audience",
 			payload: map[string]interface{}{
-				"aud": "my_custom_aud",
+				"aud": []string{"my_custom_aud", "authenticated"},
 			},
 			expectedAud: "my_custom_aud",
 		},

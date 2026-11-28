@@ -32,18 +32,21 @@ func namesFor(prefix string, spec interface{}) map[string]bool {
 // a variable whose meaning depends on which struct you ask, and the two would
 // drift apart silently.
 //
-// Three overlaps are deliberate, and each is a case where a second value would
+// Four overlaps are deliberate, and each is a case where a second value would
 // be a bug rather than a feature:
 //
 //	DATABASE_URL         the auth service and the admin pool are pointed at the
 //	                     same database, and Config.SQLDSN states the precedence.
 //	SUPATYPE_JWT_SECRET  the gateway verifies tokens the auth service issues, so
 //	                     a second secret would mean rejecting its own tokens.
+//	SUPATYPE_JWT_AUD     the gateway refuses tokens that do not name the audience
+//	                     the auth service issues them with, so a second value
+//	                     would mean refusing every session.
 //	SUPATYPE_MODE        one process runs in one mode. Only the default differs:
 //	                     unset is dev to the gateway, and not dev to the auth
 //	                     service, whose console mailer logs sign-in links only
 //	                     when dev is asked for.
-var deliberateOverlap = []string{"DATABASE_URL", "SUPATYPE_JWT_SECRET", "SUPATYPE_MODE"}
+var deliberateOverlap = []string{"DATABASE_URL", "SUPATYPE_JWT_SECRET", "SUPATYPE_JWT_AUD", "SUPATYPE_MODE"}
 
 func TestTheTwoConfigStructsDoNotFightOverAName(t *testing.T) {
 	allowed := map[string]bool{}

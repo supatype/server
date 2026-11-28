@@ -14,6 +14,7 @@ func mcpEnv(t *testing.T, set map[string]string) {
 		"SUPATYPE_MCP_TENANCY", "SUPATYPE_MCP_PROJECT_REF", "SUPATYPE_MCP_PUBLIC_URL", "SUPATYPE_MCP_GATEWAY_URL",
 		"SUPATYPE_MCP_ORIGIN_TEMPLATE", "SUPATYPE_MCP_GATEWAY_URL_TEMPLATE", "SUPATYPE_MCP_USAGE_URL",
 		"SUPATYPE_MCP_USAGE_TOKEN", "SUPATYPE_MCP_STATUS_URL_TEMPLATE", "SUPATYPE_MCP_LISTEN", "SUPATYPE_MCP_MAX_CONCURRENT_CALLS",
+		"SUPATYPE_MCP_GATEWAY_KEY", "SUPATYPE_MCP_GATEWAY_MASTER",
 	} {
 		t.Setenv(name, set[name])
 	}
@@ -24,6 +25,7 @@ func fixedEnv() map[string]string {
 		"SUPATYPE_MCP_PROJECT_REF": " proj1 ",
 		"SUPATYPE_MCP_PUBLIC_URL":  " https://api.example.com/ ",
 		"SUPATYPE_MCP_GATEWAY_URL": " http://gateway:8080/ ",
+		"SUPATYPE_MCP_GATEWAY_KEY": "self-host-mcp-gateway-key",
 	}
 }
 
@@ -32,6 +34,8 @@ func headerEnv() map[string]string {
 		"SUPATYPE_MCP_TENANCY":              "header",
 		"SUPATYPE_MCP_ORIGIN_TEMPLATE":      "https://{tenant}.supatype.io",
 		"SUPATYPE_MCP_GATEWAY_URL_TEMPLATE": "http://supatype-server.project-{tenant}.svc.cluster.local:9999",
+		// 32 zero bytes, base64url: the shape the control plane writes.
+		"SUPATYPE_MCP_GATEWAY_MASTER": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
 	}
 }
 
@@ -62,7 +66,7 @@ func TestLoadMCPFixedDefaults(t *testing.T) {
 }
 
 func TestLoadMCPFixedRequiresItsSettings(t *testing.T) {
-	for _, name := range []string{"SUPATYPE_MCP_PROJECT_REF", "SUPATYPE_MCP_PUBLIC_URL", "SUPATYPE_MCP_GATEWAY_URL"} {
+	for _, name := range []string{"SUPATYPE_MCP_PROJECT_REF", "SUPATYPE_MCP_PUBLIC_URL", "SUPATYPE_MCP_GATEWAY_URL", "SUPATYPE_MCP_GATEWAY_KEY"} {
 		t.Run(name, func(t *testing.T) {
 			mcpEnv(t, with(fixedEnv(), name, "  "))
 			_, err := LoadMCP()
@@ -128,6 +132,24 @@ func TestLoadMCPHeaderTemplatesMustNameTheTenant(t *testing.T) {
 				t.Fatalf("%s that is not a URL must be refused", name)
 			}
 		})
+	}
+}
+
+// Header tenancy proves its gateway calls with keys derived from the master, which must be the
+// 32 bytes the control plane writes.
+func TestLoadMCPHeaderNeedsTheGatewayMaster(t *testing.T) {
+	for label, v := range map[string]string{"missing": "", "not base64url": "!!!", "too short": "AAAA"} {
+		t.Run(label, func(t *testing.T) {
+			mcpEnv(t, with(headerEnv(), "SUPATYPE_MCP_GATEWAY_MASTER", v))
+			if _, err := LoadMCP(); err == nil || !strings.Contains(err.Error(), "SUPATYPE_MCP_GATEWAY_MASTER") {
+				t.Fatalf("err = %v, want one naming SUPATYPE_MCP_GATEWAY_MASTER", err)
+			}
+		})
+	}
+	mcpEnv(t, headerEnv())
+	cfg, err := LoadMCP()
+	if err != nil || len(cfg.GatewayMasterBytes) != 32 {
+		t.Fatalf("cfg %+v, err %v", cfg, err)
 	}
 }
 

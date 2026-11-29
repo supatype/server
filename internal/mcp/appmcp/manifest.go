@@ -1,0 +1,121 @@
+// Package appmcp is the app MCP: a Streamable HTTP MCP server at /mcp/v1 that the app's own end
+// users connect to. Its tools are generated from the models the developer exposed in the schema,
+// and every data call goes to the project's gateway as the signed-in user, so the app's access
+// rules apply exactly as they do for the app's own client.
+//
+// It is a second handler of the cmd/mcp service and reuses the pieces of the Studio MCP
+// (internal/mcp/mcpserver): tenancy, the gateway proof, the verify cache, the limiter, usage and
+// audit. It is a pure resource server, holds no project secret and no signing key.
+package appmcp
+
+import (
+	"slices"
+	"strings"
+)
+
+// Operation names, as the route manifest spells them (contract section 2).
+const (
+	OpRead    = "read"
+	OpCreate  = "create"
+	OpUpdate  = "update"
+	OpDelete  = "delete"
+	OpPublish = "publish"
+)
+
+// Field is one exposed field of a model.
+type Field struct {
+	Name string `json:"name"`
+	// Type is the Postgres type name.
+	Type string `json:"type"`
+	// Readable is false only for a field with a field-level read rule: the value can come back null.
+	Readable bool `json:"readable"`
+	// Writable is false for owner columns, generated keys, server timestamps and computed fields.
+	Writable bool `json:"writable"`
+	// Required is true when an insert must supply it.
+	Required bool `json:"required"`
+	// Enum lists the allowed values of a union or enum field.
+	Enum        []any   `json:"enum"`
+	Description *string `json:"description"`
+}
+
+// Model is one model the developer exposed.
+type Model struct {
+	Model         string   `json:"model"`
+	Schema        string   `json:"schema"`
+	Table         string   `json:"table"`
+	Description   string   `json:"description"`
+	ToolPrefix    string   `json:"tool_prefix"`
+	Operations    []string `json:"operations"`
+	Key           []string `json:"key"`
+	Fields        []Field  `json:"fields"`
+	ConfirmDelete bool     `json:"confirm_delete"`
+	Versions      bool     `json:"versions"`
+}
+
+// Manifest is the gateway's /app-mcp/models answer: what the app MCP serves.
+type Manifest struct {
+	Name         string  `json:"name"`
+	Instructions string  `json:"instructions"`
+	Models       []Model `json:"models"`
+}
+
+// Prefix is what the model's tool names start with: the developer's, else the table name.
+func (m Model) Prefix() string {
+	if m.ToolPrefix != "" {
+		return m.ToolPrefix
+	}
+	return m.Table
+}
+
+// Has reports whether the model exposes the operation.
+func (m Model) Has(op string) bool { return slices.Contains(m.Operations, op) }
+
+// FieldNames are the exposed fields in schema order.
+func (m Model) FieldNames() []string {
+	names := make([]string, 0, len(m.Fields))
+	for _, f := range m.Fields {
+		names = append(names, f.Name)
+	}
+	return names
+}
+
+// Select is the explicit column list every data call asks for. The gateway refuses a select it
+// cannot check, so the app MCP never sends none and never sends *.
+func (m Model) Select() string { return strings.Join(m.FieldNames(), ",") }
+
+// Field finds an exposed field by name.
+func (m Model) Field(name string) (Field, bool) {
+	for _, f := range m.Fields {
+		if f.Name == name {
+			return f, true
+		}
+	}
+	return Field{}, false
+}
+
+// IsKey reports whether the field is part of the model's key.
+func (m Model) IsKey(name string) bool { return slices.Contains(m.Key, name) }
+
+// CreateFields are the fields a create may set.
+func (m Model) CreateFields() []Field {
+	return m.fieldsWhere(func(f Field) bool { return f.Writable })
+}
+
+// UpdateFields are the fields an update may set. A key column addresses the record, so it is left
+// out even when the model lets a client choose it on create.
+func (m Model) UpdateFields() []Field {
+	return m.fieldsWhere(func(f Field) bool { return f.Writable && !m.IsKey(f.Name) })
+}
+
+func (m Model) fieldsWhere(keep func(Field) bool) []Field {
+	var out []Field
+	for _, f := range m.Fields {
+		if keep(f) {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+// tool is the name of the model's tool for a kind: list, get, create, update, delete or publish.
+func (m Model) tool(kind string) string { return m.Prefix() + "_" + kind }

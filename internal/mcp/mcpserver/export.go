@@ -75,3 +75,6 @@ func BuildListQuery(model string, fields []string, filter map[string]string, ord
 
 // ParseTotal reads the row total from a PostgREST Content-Range header, nil when unknown.
 func ParseTotal(h http.Header) *int64 { return parseTotal(h) }
+
+// TenantHeadersOf copies the Kong tenant headers a request carries.
+func TenantHeadersOf(r *http.Request) http.Header { return tenantHeadersOf(r) }

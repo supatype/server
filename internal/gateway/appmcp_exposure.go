@@ -82,6 +82,9 @@ func restTable(r *http.Request) (string, bool) {
 
 // checkAppData judges one call. It returns what to change before forwarding it, or why not to.
 func checkAppData(r *http.Request, app *proxy.AppMCP, schema string, scopes []string) (*dataCall, *appRefusal) {
+	if isPublishPath(r) {
+		return checkAppPublish(r, app, schema, scopes)
+	}
 	table, ok := restTable(r)
 	if !ok {
 		return nil, notExposed(http.StatusForbidden, "")
@@ -119,6 +122,12 @@ func checkAppHeaders(r *http.Request, schema string) (returnsRows bool, ref *app
 			return false, notExposed(http.StatusBadRequest, "")
 		}
 	}
+	return checkPlanAndPrefer(r)
+}
+
+// checkPlanAndPrefer refuses a query plan and an upsert, and reports whether the caller asked for the
+// written row back.
+func checkPlanAndPrefer(r *http.Request) (returnsRows bool, ref *appRefusal) {
 	for _, accept := range r.Header.Values("Accept") {
 		if strings.Contains(strings.ToLower(accept), "vnd.pgrst.plan") {
 			return false, notExposed(http.StatusBadRequest, "")
@@ -286,15 +295,9 @@ func splitTop(s string) []string {
 // exposed but not writable (the owner column, a generated key, a server timestamp). It returns the
 // bytes to forward again.
 func checkAppBody(r *http.Request, model proxy.AppMCPModel, allowMany bool) ([]byte, *appRefusal) {
-	if ct := strings.ToLower(r.Header.Get("Content-Type")); ct != "" && !strings.HasPrefix(ct, "application/json") {
-		return nil, invalidBody()
-	}
-	if r.Body == nil {
-		return nil, invalidBody()
-	}
-	raw, err := io.ReadAll(io.LimitReader(r.Body, maxAppBody+1))
-	if err != nil || len(raw) == 0 || len(raw) > maxAppBody {
-		return nil, invalidBody()
+	raw, ref := readAppBody(r)
+	if ref != nil {
+		return nil, ref
 	}
 	rows, ok := bodyRows(raw, allowMany)
 	if !ok {
@@ -306,6 +309,21 @@ func checkAppBody(r *http.Request, model proxy.AppMCPModel, allowMany bool) ([]b
 				return nil, notExposed(http.StatusBadRequest, column)
 			}
 		}
+	}
+	return raw, nil
+}
+
+// readAppBody reads a JSON write body under the cap, so the call can be checked and sent on again.
+func readAppBody(r *http.Request) ([]byte, *appRefusal) {
+	if ct := strings.ToLower(r.Header.Get("Content-Type")); ct != "" && !strings.HasPrefix(ct, "application/json") {
+		return nil, invalidBody()
+	}
+	if r.Body == nil {
+		return nil, invalidBody()
+	}
+	raw, err := io.ReadAll(io.LimitReader(r.Body, maxAppBody+1))
+	if err != nil || len(raw) == 0 || len(raw) > maxAppBody {
+		return nil, invalidBody()
 	}
 	return raw, nil
 }

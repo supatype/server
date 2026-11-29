@@ -17,7 +17,7 @@
 # in it. Renaming SUPATYPE_* to SUPATYPE_* should rewrite this file wholesale and
 # change nothing else about what the service reads.
 #
-# total: 598 names
+# total: 617 names
 
 DATABASE_URL
     struct internal/conf.GlobalConfiguration
@@ -28,6 +28,8 @@ LOG_LEVEL
     struct internal/config.Config
 MAU_EMAIL_SALT
     struct internal/config.Config
+OAUTH_EXP
+    struct internal/conf.GlobalConfiguration
 OTEL_EXPORTER_OTLP_PROTOCOL
     struct internal/conf.GlobalConfiguration
 OTEL_EXPORTER_PROMETHEUS_HOST
@@ -672,6 +674,7 @@ SUPATYPE_JWT_ADMIN_ROLES
     struct internal/conf.GlobalConfiguration
 SUPATYPE_JWT_AUD
     struct internal/conf.GlobalConfiguration
+    struct internal/config.Config
 SUPATYPE_JWT_DEFAULT_GROUP_NAME
     struct internal/conf.GlobalConfiguration
 SUPATYPE_JWT_EXP
@@ -681,6 +684,8 @@ SUPATYPE_JWT_ISSUER
 SUPATYPE_JWT_KEYS
     struct internal/conf.GlobalConfiguration
 SUPATYPE_JWT_KEY_ID
+    struct internal/conf.GlobalConfiguration
+SUPATYPE_JWT_OAUTH_EXP
     struct internal/conf.GlobalConfiguration
 SUPATYPE_JWT_SECRET
     struct internal/conf.GlobalConfiguration
@@ -860,6 +865,33 @@ SUPATYPE_MANAGED_PROJECT_REF
 SUPATYPE_MANIFEST_PATH
     call internal/config/dotenv.go:77
     struct internal/config.Config
+SUPATYPE_MCP_GATEWAY_KEY
+    struct internal/config.Config
+    struct internal/config.MCP
+SUPATYPE_MCP_GATEWAY_MASTER
+    struct internal/config.MCP
+SUPATYPE_MCP_GATEWAY_URL
+    struct internal/config.MCP
+SUPATYPE_MCP_GATEWAY_URL_TEMPLATE
+    struct internal/config.MCP
+SUPATYPE_MCP_LISTEN
+    struct internal/config.MCP
+SUPATYPE_MCP_MAX_CONCURRENT_CALLS
+    struct internal/config.MCP
+SUPATYPE_MCP_ORIGIN_TEMPLATE
+    struct internal/config.MCP
+SUPATYPE_MCP_PROJECT_REF
+    struct internal/config.MCP
+SUPATYPE_MCP_PUBLIC_URL
+    struct internal/config.MCP
+SUPATYPE_MCP_STATUS_URL_TEMPLATE
+    struct internal/config.MCP
+SUPATYPE_MCP_TENANCY
+    struct internal/config.MCP
+SUPATYPE_MCP_USAGE_TOKEN
+    struct internal/config.MCP
+SUPATYPE_MCP_USAGE_URL
+    struct internal/config.MCP
 SUPATYPE_METRICS_ENABLED
     struct internal/conf.GlobalConfiguration
 SUPATYPE_METRICS_EXPORTER
@@ -915,6 +947,8 @@ SUPATYPE_MODE
     struct internal/config.Config
 SUPATYPE_NONPROD
     struct internal/config.Config
+SUPATYPE_OAUTH_SERVER_ALLOWED_RESOURCES
+    struct internal/conf.GlobalConfiguration
 SUPATYPE_OAUTH_SERVER_ALLOW_DYNAMIC_REGISTRATION
     struct internal/conf.GlobalConfiguration
 SUPATYPE_OAUTH_SERVER_AUTHORIZATION_PATH
@@ -924,6 +958,8 @@ SUPATYPE_OAUTH_SERVER_AUTHORIZATION_TTL
 SUPATYPE_OAUTH_SERVER_DEFAULT_SCOPE
     struct internal/conf.GlobalConfiguration
 SUPATYPE_OAUTH_SERVER_ENABLED
+    struct internal/conf.GlobalConfiguration
+SUPATYPE_OAUTH_SERVER_PLATFORM_CONSENT_TOKEN
     struct internal/conf.GlobalConfiguration
 SUPATYPE_OPERATOR_TOKEN
     struct internal/conf.GlobalConfiguration
@@ -1174,6 +1210,10 @@ SUPATYPE_STATIC_CACHE_PREFIXES_JSON
 SUPATYPE_STORAGE_DISABLED
     struct internal/config.Config
 SUPATYPE_STORAGE_URL
+    struct internal/config.Config
+SUPATYPE_STUDIO_ROLE_TOKEN
+    struct internal/config.Config
+SUPATYPE_STUDIO_ROLE_URL
     struct internal/config.Config
 SUPATYPE_TENANT_HMAC_SECRET
     struct internal/config.Config

@@ -1,6 +1,7 @@
 package studioauth
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -101,4 +102,23 @@ func AdminConfigWithSiteURL(body []byte, siteURL string) []byte {
 	config["siteUrl"], _ = json.Marshal(siteURL)
 	merged, _ := json.Marshal(config)
 	return merged
+}
+
+// adminRoles is the claim roles that count as Studio admin for this request. A push records them
+// in the admin config, and on a managed gateway the database is the only place that copy exists,
+// so it is read per request (the stored reader caches briefly) and wins over the roles resolved at
+// boot from the file, the environment and the defaults. Any failure to read or parse leaves those.
+func (c Config) adminRoles(ctx context.Context) []string {
+	if c.StoredAdminConfig == nil {
+		return c.AdminRoles
+	}
+	body, err := ResolveAdminConfig(ctx, c.StoredAdminConfig, c.AdminConfigPath)
+	if err != nil {
+		return c.AdminRoles
+	}
+	var cfg adminConfigRoles
+	if err := json.Unmarshal(body, &cfg); err != nil || len(cfg.AdminRoles) == 0 {
+		return c.AdminRoles
+	}
+	return cfg.AdminRoles
 }

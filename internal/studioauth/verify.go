@@ -28,7 +28,7 @@ type Result struct {
 func VerifyBearerToken(token string, jwtSecret string, adminRoles []string) Result {
 	token = strings.TrimSpace(token)
 	if token == "" {
-		return Result{Allowed: false, Message: "Authentication required"}
+		return Result{Allowed: false, Message: msgAuthRequired}
 	}
 	if strings.TrimSpace(jwtSecret) == "" {
 		return Result{Allowed: false, Message: "JWT secret not configured"}
@@ -42,12 +42,12 @@ func VerifyBearerToken(token string, jwtSecret string, adminRoles []string) Resu
 		return []byte(jwtSecret), nil
 	})
 	if err != nil {
-		return Result{Allowed: false, Message: "Invalid or expired token"}
+		return Result{Allowed: false, Message: msgInvalidToken}
 	}
 
 	sub, _ := claims["sub"].(string)
 	if strings.TrimSpace(sub) == "" {
-		return Result{Allowed: false, Message: "Token missing subject claim"}
+		return Result{Allowed: false, Message: msgNoSubject}
 	}
 
 	role, ok := resolveStudioAdminRole(claims, adminRoles)
@@ -103,6 +103,21 @@ func extractBearerToken(req *http.Request) string {
 	return strings.TrimSpace(token)
 }
 
+// identityRefusal refuses a verified token that is still not good for Studio: one
+// minted for another audience, or one whose session has ended. Signing out,
+// revoking a session or deleting the user must cut access at once, and the token
+// alone cannot say so: it stays valid until exp. Both are checked before the
+// role, so they answer 401 rather than 403.
+func identityRefusal(req *http.Request, c Config, res Result) *Result {
+	if res.Claims == nil {
+		return nil
+	}
+	if !callerAudienceAccepted(req, res.Claims, c.JWTAud) {
+		return &Result{Allowed: false, Message: msgInvalidToken}
+	}
+	return sessionRefusal(req, c, res.Claims, res.Sub)
+}
+
 // ResolveAccess decides Studio access for a request.
 //
 // The token establishes *identity* (signature, expiry, subject). Capability comes
@@ -110,7 +125,10 @@ func extractBearerToken(req *http.Request) string {
 // membership row is refused even if their claims say "admin", and a member is
 // admitted without needing any claim at all.
 func ResolveAccess(req *http.Request, c Config) Result {
-	res := VerifyRequest(req, c.JWTSecret, c.AdminRoles)
+	res := VerifyRequest(req, c.JWTSecret, c.adminRoles(req.Context()))
+	if refusal := identityRefusal(req, c, res); refusal != nil {
+		return *refusal
+	}
 	if c.StudioRole == nil {
 		return res
 	}

@@ -25,8 +25,9 @@ const defaultUpstreamHTTPTimeout = 2 * time.Minute
 // thing expressed here is that they are applied in order.
 func Build(d *Deps) http.Handler {
 	// The per-mode stack, outermost first. See ModeChainWithPolicy for why the managed
-	// order is load-bearing.
-	return ModeChainWithPolicy(d.Config, d.ManifestFor, d.CORS).Then(buildRouter(d))
+	// order is load-bearing. The audience guard is innermost, so it judges only requests the mode
+	// admitted, and in front of the router, so the Studio proxy's in-process calls skip it.
+	return ModeChainWithPolicy(d.Config, d.ManifestFor, d.CORS).Then(audienceGuard(d.Config)(buildRouter(d)))
 }
 
 // buildRouter is the mux with every route attached and no per-mode stack in front of it.

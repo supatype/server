@@ -127,7 +127,7 @@ func (s *Server) AdminOAuthServerClientRegister(w http.ResponseWriter, r *http.R
 	return shared.SendJSON(w, http.StatusCreated, response)
 }
 
-// OAuthServerClientDynamicRegister handles POST /oauth/register (OAuth 2.1 Dynamic Client Registration)
+// OAuthServerClientDynamicRegister handles POST /oauth/clients/register (OAuth 2.1 Dynamic Client Registration)
 func (s *Server) OAuthServerClientDynamicRegister(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
 
@@ -261,31 +261,36 @@ type OAuthTokenParams struct {
 	Resource     string `json:"resource" form:"resource"`
 }
 
+// readTokenParams reads a token request, JSON or form-encoded.
+func readTokenParams(r *http.Request) (OAuthTokenParams, error) {
+	var params OAuthTokenParams
+	if strings.Contains(r.Header.Get("Content-Type"), "application/json") {
+		if err := json.NewDecoder(r.Body).Decode(&params); err != nil {
+			return params, apierrors.NewOAuthError("invalid_request", "Invalid JSON body")
+		}
+		return params, nil
+	}
+	if err := r.ParseForm(); err != nil {
+		return params, apierrors.NewOAuthError("invalid_request", "Failed to parse form data")
+	}
+	params.GrantType = r.FormValue("grant_type")
+	params.Code = r.FormValue("code")
+	params.RefreshToken = r.FormValue("refresh_token")
+	params.RedirectURI = r.FormValue("redirect_uri")
+	params.ClientID = r.FormValue("client_id")
+	params.ClientSecret = r.FormValue("client_secret")
+	params.CodeVerifier = r.FormValue("code_verifier")
+	params.Resource = r.FormValue("resource")
+	return params, nil
+}
+
 // OAuthToken handles POST /oauth/token
 func (s *Server) OAuthToken(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
 
-	var params OAuthTokenParams
-
-	// Handle both JSON and form-encoded requests
-	contentType := r.Header.Get("Content-Type")
-	if strings.Contains(contentType, "application/json") {
-		if err := json.NewDecoder(r.Body).Decode(&params); err != nil {
-			return apierrors.NewOAuthError("invalid_request", "Invalid JSON body")
-		}
-	} else {
-		// Parse form data
-		if err := r.ParseForm(); err != nil {
-			return apierrors.NewOAuthError("invalid_request", "Failed to parse form data")
-		}
-
-		params.GrantType = r.FormValue("grant_type")
-		params.Code = r.FormValue("code")
-		params.RefreshToken = r.FormValue("refresh_token")
-		params.RedirectURI = r.FormValue("redirect_uri")
-		params.ClientID = r.FormValue("client_id")
-		params.ClientSecret = r.FormValue("client_secret")
-		params.CodeVerifier = r.FormValue("code_verifier")
+	params, err := readTokenParams(r)
+	if err != nil {
+		return err
 	}
 
 	// Validate grant_type
@@ -392,6 +397,9 @@ func (s *Server) handleAuthorizationCodeGrant(ctx context.Context, w http.Respon
 	// Store scopes from authorization in session
 	scopes := authorization.Scope
 	grantParams.Scopes = &scopes
+
+	// Keep the resource on the session so the access token, and every refresh of it, names it in aud.
+	grantParams.Resource = authorization.Resource
 
 	err = db.Transaction(func(tx *storage.Connection) error {
 		authMethod := models.OAuthProviderAuthorizationCode

@@ -51,7 +51,7 @@ const (
 const ActingModeHeader = "X-Supatype-Acting-Mode"
 
 // resolveActingMode decides how one proxied request should act: the mode asked
-// for when the caller's role holds it, else the role's default (defaultMode).
+// for when the caller's role holds it, else the role's default (DefaultMode).
 func resolveActingMode(req *http.Request, perms StudioPermissions) (mode string, ok bool) {
 	requested := strings.ToLower(strings.TrimSpace(req.Header.Get(ActingModeHeader)))
 	switch requested {
@@ -63,16 +63,16 @@ func resolveActingMode(req *http.Request, perms StudioPermissions) (mode string,
 	case ModeStudio:
 		return ModeStudio, perms.Read
 	case "":
-		return defaultMode(perms), true
+		return DefaultMode(perms), true
 	default:
 		return "", false
 	}
 }
 
-// defaultMode is the mode a request that asks for none acts in: elevated, with
+// DefaultMode is the mode a request that asks for none acts in: elevated, with
 // full access as before, for a role that may elevate; Studio for any other role
 // that reads content.
-func defaultMode(perms StudioPermissions) string {
+func DefaultMode(perms StudioPermissions) string {
 	if perms.ElevatedSQL {
 		return ModeElevated
 	}
@@ -89,5 +89,5 @@ func reportedMode(req *http.Request, perms StudioPermissions) string {
 	if mode, ok := resolveActingMode(req, perms); ok {
 		return mode
 	}
-	return defaultMode(perms)
+	return DefaultMode(perms)
 }

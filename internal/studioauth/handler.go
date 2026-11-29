@@ -1,12 +1,14 @@
 package studioauth
 
 import (
+	"context"
 	"net/http"
 	"strings"
 
 	jwt "github.com/golang-jwt/jwt/v5"
 	"github.com/supatype/server/internal/config"
 	"github.com/supatype/server/internal/data"
+	"github.com/supatype/server/internal/studiobootstrap"
 	"github.com/supatype/server/internal/studioctx"
 	"github.com/supatype/server/internal/studiomembers"
 	"github.com/supatype/server/internal/utilities"
@@ -14,7 +16,10 @@ import (
 
 // Config holds studio auth handler dependencies.
 type Config struct {
-	JWTSecret      string
+	JWTSecret string
+	// JWTAud is the user audience a caller's token must name, or carry none (tokenaud). Empty
+	// means "authenticated".
+	JWTAud         string
 	ServiceRoleKey string
 	// AnonKey is sent as `apikey` when a request acts as the caller rather than
 	// elevated, so gateways that require a key still see one that carries no
@@ -38,6 +43,10 @@ type Config struct {
 	// UI access by accident. Nil keeps the legacy claim-based path, so a
 	// deployment that has not been migrated still works.
 	StudioRole StudioRoleLookup
+	// SessionCheck confirms the session the token was issued for is still live
+	// (session_check.go). Nil skips the check, which only a deployment with no auth
+	// database should do.
+	SessionCheck SessionCheck
 	// TargetRoles finds the Studio roles of the user a user administration
 	// request acts on (admin_target.go). Nil looks them up through Members.
 	TargetRoles TargetRoleLookup
@@ -46,6 +55,19 @@ type Config struct {
 	// endpoints read the publishing block from the same file, so settings the
 	// engine writes reach this process by one route rather than two.
 	AdminConfigPath string
+	// StoredAdminConfig reads the admin config a push recorded in `_supatype.schema_state`.
+	// A managed gateway has no admin-config.json, so the publishing block (draft visibility and
+	// the preview link bounds) is read from here first and the file second, the order Studio's
+	// own config route uses. Nil means the file alone.
+	StoredAdminConfig StoredAdminConfig
+	// WriteProtection answers which columns a request acting as Studio may not write
+	// (write_guard.go). Nil reads them from the pushed schema through Resources, and with
+	// no database either, the guard has no schema to protect by and does nothing.
+	WriteProtection func(ctx context.Context) (map[string]studiobootstrap.TableProtection, bool)
+	// DatabaseGuard answers whether the database itself enforces the protected columns, so the
+	// proxy's own checks stand down (write_guard.go). Nil reads the pushed schema's marker
+	// through Resources; with no database either, the answer is no.
+	DatabaseGuard func(ctx context.Context) (bool, bool)
 }
 
 // StudioRoleLookup returns the Studio role recorded for a user id. The second
@@ -56,6 +78,7 @@ type StudioRoleLookup func(userID string) (string, bool)
 func ConfigFromServer(cfg *config.Config) Config {
 	return Config{
 		JWTSecret:       cfg.JWTSecret,
+		JWTAud:          cfg.JWTAud,
 		ServiceRoleKey:  cfg.ServiceRoleKey,
 		AnonKey:         cfg.AnonKey,
 		AdminRoles:      AdminRolesFromConfigFile(cfg.AdminConfigPath, cfg.StudioAdminRoles),
@@ -106,7 +129,7 @@ func verifyOKResponse(result Result, c Config, req *http.Request) map[string]int
 		"permissions": perms,
 		"mode":        reportedMode(req, *perms),
 		"canElevate":  perms.ElevatedSQL,
-		"seesDrafts":  roleSeesDrafts(result.Role, c),
+		"seesDrafts":  roleSeesDrafts(req.Context(), result.Role, c),
 	}
 }
 
@@ -127,8 +150,8 @@ func verifyOKResponse(result Result, c Config, req *http.Request) map[string]int
 //
 // A project with no versioned models has no publishing config, and nothing to
 // show, so the answer is false and Studio renders no draft affordances at all.
-func roleSeesDrafts(role string, c Config) bool {
-	settings, err := PublishingSettingsFromConfigFile(c.AdminConfigPath)
+func roleSeesDrafts(ctx context.Context, role string, c Config) bool {
+	settings, err := c.publishingSettings(ctx)
 	if err != nil {
 		return false
 	}
@@ -178,6 +201,9 @@ func ProxyHandler(inner http.Handler, c Config) http.Handler {
 		req2 := forwardedCopy(req)
 		mode, ok := forwardIdentity(w, req, req2, c, adm, path)
 		if !ok || !clampSignedURLExpiry(w, req2, path) {
+			return
+		}
+		if mode == ModeStudio && !guardStudioWrite(w, req2, inner, c, adm, path) {
 			return
 		}
 		audit, ok := auditForward(w, req2, c, adm, mode, path)

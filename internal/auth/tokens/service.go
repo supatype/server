@@ -628,7 +628,7 @@ func (s *Service) RefreshTokenGrant(ctx context.Context, db *storage.Connection,
 			newTokenResponse = &AccessTokenResponse{
 				Token:        tokenString,
 				TokenType:    "bearer",
-				ExpiresIn:    config.JWT.Exp,
+				ExpiresIn:    AccessTokenLifetime(&config.JWT, session.Resource),
 				ExpiresAt:    expiresAt,
 				RefreshToken: issuedToken,
 				User:         user,
@@ -654,6 +654,20 @@ func (s *Service) RefreshTokenGrant(ctx context.Context, db *storage.Connection,
 	return nil, apierrors.NewConflictError("Too many concurrent token refresh requests on the same session or refresh token")
 }
 
+// AccessTokenLifetime is the lifetime in seconds of an access token for a session. A session
+// authorised for a resource (an MCP sign-in) gets the shorter OAuthExp; every other session keeps
+// Exp. An unset OAuthExp falls back to the default, so a config built without LoadGlobal still
+// gets the short lifetime.
+func AccessTokenLifetime(jwtCfg *conf.JWTConfiguration, resource *string) int {
+	if resource == nil || *resource == "" {
+		return jwtCfg.Exp
+	}
+	if jwtCfg.OAuthExp > 0 {
+		return jwtCfg.OAuthExp
+	}
+	return conf.DefaultOAuthAccessTokenExp
+}
+
 // GenerateAccessToken generates an access token using shared logic
 func (s *Service) GenerateAccessToken(r *http.Request, tx *storage.Connection, params GenerateAccessTokenParams) (string, int64, error) {
 	config := s.config
@@ -671,7 +685,7 @@ func (s *Service) GenerateAccessToken(r *http.Request, tx *storage.Connection, p
 	}
 
 	issuedAt := s.now().UTC()
-	expiresAt := issuedAt.Add(time.Second * time.Duration(config.JWT.Exp))
+	expiresAt := issuedAt.Add(time.Second * time.Duration(AccessTokenLifetime(&config.JWT, session.Resource)))
 	role := strings.TrimSpace(params.User.Role)
 	if role == "" {
 		role = strings.TrimSpace(config.JWT.DefaultGroupName)
@@ -693,7 +707,7 @@ func (s *Service) GenerateAccessToken(r *http.Request, tx *storage.Connection, p
 	claims := &v0hooks.AccessTokenClaims{
 		RegisteredClaims: jwt.RegisteredClaims{
 			Subject:   params.User.ID.String(),
-			Audience:  jwt.ClaimStrings{params.User.Aud},
+			Audience:  AccessTokenAudience(params.User.Aud, session.Resource),
 			IssuedAt:  jwt.NewNumericDate(issuedAt),
 			ExpiresAt: jwt.NewNumericDate(expiresAt),
 			Issuer:    config.JWT.Issuer,
@@ -750,12 +764,11 @@ func (s *Service) GenerateAccessToken(r *http.Request, tx *storage.Connection, p
 func (s *Service) GenerateIDToken(params GenerateIDTokenParams) (string, error) {
 	config := s.config
 
-	signingJwk, err := conf.GetSigningJwk(&s.config.JWT)
+	shared, err := conf.SignsWithSharedSecret(&s.config.JWT)
 	if err != nil {
 		return "", fmt.Errorf("error getting signing JWK: %w", err)
 	}
-	signingMethod := conf.GetSigningAlg(signingJwk)
-	if signingMethod == jwt.SigningMethodHS256 {
+	if shared {
 		return "", fmt.Errorf("HS256 is not supported for ID token signing")
 	}
 
@@ -940,7 +953,7 @@ func (s *Service) IssueRefreshToken(r *http.Request, responseHeaders http.Header
 	return &AccessTokenResponse{
 		Token:        tokenString,
 		TokenType:    "bearer",
-		ExpiresIn:    config.JWT.Exp,
+		ExpiresIn:    AccessTokenLifetime(&config.JWT, grantParams.Resource),
 		ExpiresAt:    expiresAt,
 		RefreshToken: refreshToken,
 		User:         user,

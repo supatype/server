@@ -73,3 +73,27 @@ func TestTenantConfigWithoutValidatorsLeavesTheFileManifestAlone(t *testing.T) {
 		t.Fatal("an unrelated tenant config dropped the validators")
 	}
 }
+
+// A model dropped from the schema must stop being described to the MCP service, so the tenant's
+// models replace the base map instead of merging into it.
+func TestTenantConfigModelsReplaceTheBaseMap(t *testing.T) {
+	var tc TenantConfig
+	if err := json.Unmarshal([]byte(`{"models":{"Post":{"label":"Article"}}}`), &tc); err != nil {
+		t.Fatal(err)
+	}
+	base := &proxy.RouteManifest{Schema: "public", Models: map[string]proxy.ModelMeta{"Dropped": {Label: "Old"}}}
+	tc.mergeRoutingInto(base)
+
+	if _, stale := base.Models["Dropped"]; stale {
+		t.Fatalf("a model the push removed kept its entry: %+v", base.Models)
+	}
+	if got := base.Models["Post"].Label; got != "Article" {
+		t.Fatalf("models did not reach the manifest: %+v", base.Models)
+	}
+
+	untouched := &proxy.RouteManifest{Schema: "public", Models: map[string]proxy.ModelMeta{"Kept": {Label: "K"}}}
+	(&TenantConfig{}).mergeRoutingInto(untouched)
+	if _, ok := untouched.Models["Kept"]; !ok {
+		t.Fatalf("a tenant config with no models cleared the base models: %+v", untouched.Models)
+	}
+}

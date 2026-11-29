@@ -130,7 +130,12 @@ func (s *Server) OAuthServerAuthorize(w http.ResponseWriter, r *http.Request) er
 	// From this point on, we have valid client + redirect_uri + all params, so we can redirect errors
 	// validate all other parameters - now we can redirect errors
 	if err := s.validateRemainingAuthorizeParams(params); err != nil {
-		errorRedirectURL := s.buildErrorRedirectURL(params.RedirectURI, oAuth2ErrorInvalidRequest, err.Error(), params.State)
+		errorCode := oAuth2ErrorInvalidRequest
+		var authzErr *authorizeError
+		if errors.As(err, &authzErr) {
+			errorCode = authzErr.code
+		}
+		errorRedirectURL := s.buildErrorRedirectURL(params.RedirectURI, errorCode, err.Error(), params.State)
 		http.Redirect(w, r, errorRedirectURL, http.StatusFound)
 		return nil
 	}
@@ -166,10 +171,7 @@ func (s *Server) OAuthServerAuthorize(w http.ResponseWriter, r *http.Request) er
 		return nil
 	}
 
-	baseURL := s.buildAuthorizationURL(config.SiteURL, config.OAuthServer.AuthorizationPath)
-	redirectURL := fmt.Sprintf("%s?authorization_id=%s", baseURL, authorization.AuthorizationID)
-
-	http.Redirect(w, r, redirectURL, http.StatusFound)
+	http.Redirect(w, r, s.authorizationRedirectURL(authorization.AuthorizationID), http.StatusFound)
 	return nil
 }
 
@@ -383,6 +385,10 @@ func (s *Server) validateRequestOrigin(r *http.Request) error {
 		return nil
 	}
 
+	if s.isAuthorizationPageOrigin(origin) {
+		return nil
+	}
+
 	if !utilities.IsRedirectURLValid(s.config, origin) {
 		return apierrors.NewBadRequestError(apierrors.ErrorCodeValidationFailed, "unauthorized request origin")
 	}
@@ -465,14 +471,23 @@ func (s *Server) validateRemainingAuthorizeParams(params *AuthorizeParams) error
 	if err := s.validateScopes(params.Scope); err != nil {
 		return err
 	}
+	if err := checkOpenIDSigning(params.Scope, &s.config.JWT); err != nil {
+		return err
+	}
 
 	// Resource parameter validation (per RFC 8707)
 	if err := s.validateResourceParam(params.Resource); err != nil {
 		return err
 	}
+	if err := checkResourceAllowed(params.Resource, s.config.OAuthServer.AllowedResources); err != nil {
+		return err
+	}
 
 	// PKCE validation
 	if err := s.validatePKCEParams(params.CodeChallengeMethod, params.CodeChallenge); err != nil {
+		return err
+	}
+	if err := checkResourcePKCE(params.Resource, params.CodeChallengeMethod); err != nil {
 		return err
 	}
 
@@ -620,6 +635,39 @@ func (s *Server) buildErrorRedirectURL(redirectURI, errorCode, errorDescription,
 	}
 	u.RawQuery = q.Encode()
 	return u.String()
+}
+
+// absoluteAuthorizationPage returns the configured authorization path when it is an absolute
+// http(s) URL, which is how the sign-in and approval page is hosted on another origin than SITE_URL.
+func (s *Server) absoluteAuthorizationPage() (*url.URL, bool) {
+	u, err := url.Parse(strings.TrimSpace(s.config.OAuthServer.AuthorizationPath))
+	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+		return nil, false
+	}
+	return u, true
+}
+
+// authorizationRedirectURL is where the user is sent to sign in and approve an authorization. An
+// absolute authorization path is used as is, a relative one is joined onto SITE_URL.
+func (s *Server) authorizationRedirectURL(authorizationID string) string {
+	if u, ok := s.absoluteAuthorizationPage(); ok {
+		q := u.Query()
+		q.Set("authorization_id", authorizationID)
+		u.RawQuery = q.Encode()
+		return u.String()
+	}
+	baseURL := s.buildAuthorizationURL(s.config.SiteURL, s.config.OAuthServer.AuthorizationPath)
+	return fmt.Sprintf("%s?authorization_id=%s", baseURL, authorizationID)
+}
+
+// isAuthorizationPageOrigin reports whether origin is exactly the scheme, host and port of an
+// absolute authorization page, the one origin besides the site that the page's requests come from.
+func (s *Server) isAuthorizationPageOrigin(origin string) bool {
+	page, ok := s.absoluteAuthorizationPage()
+	if !ok {
+		return false
+	}
+	return strings.EqualFold(origin, page.Scheme+"://"+page.Host)
 }
 
 // buildAuthorizationURL safely joins a base URL with a path, handling slashes correctly

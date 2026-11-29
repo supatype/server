@@ -164,6 +164,8 @@ func Routes() []Route {
 			Strip:   true,
 			Build:   func(d *Deps) http.Handler { return d.Auth },
 		},
+		authDiscoveryRoute("oauth-authorization-server"),
+		authDiscoveryRoute("openid-configuration"),
 		{
 			// previous() reads the rows a write is about to change. A failure to
 			// build it is not fatal: hooks still run, and the context simply has
@@ -241,6 +243,8 @@ func Routes() []Route {
 		// request.
 		{Pattern: "/studio/schema", Verb: GET, Build: buildStudioSchema},
 		{Pattern: "/studio/session", Verb: GET, Build: buildStudioSession},
+		// The model summaries from the route manifest, read by the project MCP service.
+		{Pattern: "/studio/models", Verb: GET, Build: buildStudioModels},
 		{
 			Pattern: "/studio/proxy",
 			Verb:    MountAll,
@@ -279,6 +283,27 @@ func functionsInvocationRoute() Route {
 		Build:     buildFunctions,
 		DataPlane: true,
 		Log:       "mux: Functions invocation proxy mounted at /functions/v1",
+	}
+}
+
+// authDiscoveryRoute answers the sign-in server's metadata at the address RFC 8414
+// section 3.1 gives it: the well-known segment first, then the issuer's /auth/v1 path.
+// MCP clients look there first, and without this route the request falls through to the
+// app, whose answer decides whether the client carries on. The sign-in server sees the
+// path it already serves under /auth/v1.
+func authDiscoveryRoute(doc string) Route {
+	inner := "/.well-known/" + doc
+	return Route{
+		Pattern: inner + "/auth/v1",
+		Verb:    GET,
+		Build: func(d *Deps) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				rewritten := r.Clone(r.Context())
+				rewritten.URL.Path = inner
+				rewritten.URL.RawPath = ""
+				d.Auth.ServeHTTP(w, rewritten)
+			})
+		},
 	}
 }
 

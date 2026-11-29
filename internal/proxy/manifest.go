@@ -103,6 +103,12 @@ type RouteManifest struct {
 	// top-level key is ignored.
 	Tables map[string]TableMeta `json:"tables,omitempty"`
 
+	// Models maps model name → a summary of the model (label, versions, fields), written by
+	// `supatype push`. See ModelMeta. Its own map rather than more keys in Tables: Tables holds only
+	// hooked tables and is keyed by table. A manifest from before it has none, which means "no
+	// summary"; a server from before it ignores the unknown top-level key.
+	Models map[string]ModelMeta `json:"models,omitempty"`
+
 	// Site is the live static site deployment, written by the control plane when a deploy goes live
 	// or is rolled back. The site syncer follows it. Nil means no site.
 	Site *SiteRef `json:"site,omitempty"`
@@ -299,6 +305,7 @@ func CloneRouteManifest(m *RouteManifest) *RouteManifest {
 		}
 	}
 	cm.Tables = cloneTables(m.Tables)
+	cm.Models = cloneModels(m.Models)
 	// A copy, so one tenant's reload cannot write into another's.
 	cm.Services = maps.Clone(m.Services)
 	return &cm
@@ -396,6 +403,7 @@ func MergeRouteManifest(base, overlay *RouteManifest) {
 		base.Cache = overlay.Cache
 	}
 	mergeTables(base, overlay)
+	mergeModels(base, overlay)
 }
 
 // newWatcher is the fsnotify constructor, indirected so the failure to create

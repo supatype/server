@@ -117,7 +117,7 @@ func setStudioCredentials(w http.ResponseWriter, req2 *http.Request, c Config, a
 	if studioRouteFor(req2.Method, path) == studioFiles {
 		return setServiceRole(w, req2, c)
 	}
-	token, err := mintStudioToken(c.JWTSecret, adm.claims, adm.perms.Write, time.Now())
+	token, err := mintStudioToken(c.JWTSecret, claimsForUpstream(adm.claims, c.JWTAud), adm.perms.Write, time.Now())
 	if err != nil {
 		WriteErrorBody(w, http.StatusServiceUnavailable, "could not act as Studio: "+err.Error())
 		return false

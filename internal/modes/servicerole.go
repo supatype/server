@@ -1,6 +1,7 @@
 package modes
 
 import (
+	"crypto/subtle"
 	"net/http"
 	"strings"
 )
@@ -25,5 +26,5 @@ func ServiceRoleBearer(r *http.Request, key string) bool {
 	if !ok {
 		return false
 	}
-	return strings.TrimSpace(token) == key
+	return subtle.ConstantTimeCompare([]byte(strings.TrimSpace(token)), []byte(key)) == 1
 }

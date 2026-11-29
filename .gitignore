@@ -1,6 +1,7 @@
 .env*
 vendor/
 supatype-server
+supatype-mcp
 supatype-server.exe
 supatype-server.exe~
 supatype-server-linux

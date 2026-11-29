@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/sirupsen/logrus"
 	"github.com/supatype/server/internal/admin"
@@ -111,6 +112,13 @@ func WithAPIExternalURL(externalURL string) DepsOption {
 	return func(d *Deps) { d.APIExternalURL = externalURL }
 }
 
+// WithSessionCheck gives Studio the check that a token's session is still live, so signing out
+// or revoking a session cuts access at once rather than at the token's exp. The bootstrap holds
+// the auth database connection and the session rules; NewDeps does not.
+func WithSessionCheck(check studioauth.SessionCheck) DepsOption {
+	return func(d *Deps) { d.Studio.SessionCheck = check }
+}
+
 // WithManifestFor gives a router with no per-request manifest of its own the one to answer from. The
 // app listener has none: it is handed the live manifest, whatever the request says.
 func WithManifestFor(manifestFor func(*http.Request) *proxy.RouteManifest) DepsOption {
@@ -171,10 +179,16 @@ func newStudioConfig(cfg *config.Config, resources *data.Resources) studioauth.C
 	members := studiomembers.NewStore(resources)
 	studioCfg.Members = members
 	studioCfg.Resources = resources
-	if members.Available() {
+	studioCfg.StoredAdminConfig = studioauth.CachedAdminConfig(storedAdminConfigFor(resources), adminConfigCacheTTL)
+	remote := cloudRoleLookup(cfg)
+	switch {
+	case remote != nil:
+		studioCfg.StudioRole = studiomembers.WithFallback(members.Lookup, remote.Lookup)
+		logrus.Info("mux: Studio capability from _supatype.studio_members, then the control plane")
+	case members.Available():
 		studioCfg.StudioRole = members.Lookup
 		logrus.Info("mux: Studio capability resolved from _supatype.studio_members")
-	} else {
+	default:
 		logrus.Warn("mux: no database DSN, Studio capability falls back to JWT claims")
 	}
 	return studioCfg
@@ -225,11 +239,15 @@ func (d *Deps) MaskedFields(ctx context.Context) (map[string][]studiobootstrap.F
 // stored copy to read, so the file alone decides: asking would fail with data.ErrNoDatabase, which
 // reads as an unreachable database and turns "nothing pushed" into a 500.
 func (d *Deps) storedAdminConfig() studioauth.StoredAdminConfig {
-	if !d.Resources.HasDatabase() {
+	return storedAdminConfigFor(d.Resources)
+}
+
+func storedAdminConfigFor(resources *data.Resources) studioauth.StoredAdminConfig {
+	if !resources.HasDatabase() {
 		return nil
 	}
 	return studioauth.StoredAdminConfigFrom(func(ctx context.Context) (*studiobootstrap.Snapshot, error) {
-		return studiobootstrap.LoadSnapshot(ctx, d.Resources)
+		return studiobootstrap.LoadSnapshot(ctx, resources)
 	})
 }
 
@@ -327,3 +345,20 @@ func (d *Deps) FunctionLogs() functions.LogSource {
 	}
 	return d.Deno
 }
+
+// cloudRoleLookup is the control plane role lookup, or nil when this is not a managed
+// gateway or the URL and token are not both set (self-host is unchanged).
+func cloudRoleLookup(cfg *config.Config) *studiomembers.RemoteRoles {
+	if strings.TrimSpace(cfg.Mode) != "managed" {
+		return nil
+	}
+	endpoint, token := strings.TrimSpace(cfg.StudioRoleURL), cfg.StudioRoleToken.Reveal()
+	if endpoint == "" || strings.TrimSpace(token) == "" {
+		return nil
+	}
+	return studiomembers.NewRemoteRoles(endpoint, token)
+}
+
+// adminConfigCacheTTL is how long Studio admission reuses the stored admin config. It changes only
+// on a push.
+const adminConfigCacheTTL = 5 * time.Second

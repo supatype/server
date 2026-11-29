@@ -40,9 +40,12 @@ var keyExemptRoutes = map[string]string{
 	"/studio/schema":               "Studio bootstrap, authenticated as a Studio user by the handler",
 	"/studio/session":              "Studio bootstrap, authenticated as a Studio user by the handler",
 	"/studio/proxy":                "Studio proxy, authenticated as a Studio user by the handler",
-	"/supatype-env.json":           "public frontend values, public by design",
-	"/supatype-env.js":             "public frontend values, public by design",
-	"/":                            "the application catch-all, serves the project's own frontend",
+	"/studio/models":               "Studio model list, authenticated as a Studio user by the handler",
+	"/.well-known/oauth-authorization-server/auth/v1": "sign-in server metadata, public by design (RFC 8414)",
+	"/.well-known/openid-configuration/auth/v1":       "sign-in server metadata, public by design (OpenID discovery)",
+	"/supatype-env.json":                              "public frontend values, public by design",
+	"/supatype-env.js":                                "public frontend values, public by design",
+	"/":                                               "the application catch-all, serves the project's own frontend",
 }
 
 func gatedWithoutKey(pattern string) bool {

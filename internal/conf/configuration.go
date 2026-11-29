@@ -78,6 +78,13 @@ type OAuthServerConfiguration struct {
 	AllowDynamicRegistration bool          `json:"allow_dynamic_registration" split_words:"true"`
 	AuthorizationPath        string        `json:"authorization_path" split_words:"true"`
 	AuthorizationTTL         time.Duration `json:"authorization_ttl" split_words:"true" default:"10m"`
+	// AllowedResources lists the RFC 8707 resource URIs the authorize endpoint accepts. Empty accepts
+	// any absolute URI. Set via SUPATYPE_OAUTH_SERVER_ALLOWED_RESOURCES, comma separated.
+	AllowedResources []string `json:"allowed_resources" split_words:"true"`
+	// PlatformConsentToken lets a platform control plane approve or deny an authorization for a
+	// named project user, server to server (Cloud's consent page). Empty leaves those routes
+	// unmounted. Set via SUPATYPE_OAUTH_SERVER_PLATFORM_CONSENT_TOKEN; never serialised.
+	PlatformConsentToken string `json:"-" split_words:"true"`
 	// Placeholder for now, for (near) future extensibility
 	DefaultScope string `json:"default_scope" split_words:"true" default:"email"`
 }
@@ -162,10 +169,18 @@ func badNamespace(ns string) string {
 	return ""
 }
 
+// DefaultOAuthAccessTokenExp is the default lifetime, in seconds, of an access token issued
+// through the OAuth server for a resource.
+const DefaultOAuthAccessTokenExp = 600
+
 // JWTConfiguration holds all the JWT related configuration.
 type JWTConfiguration struct {
-	Secret           string         `json:"secret" required:"true"`
-	Exp              int            `json:"exp"`
+	Secret string `json:"secret" required:"true"`
+	Exp    int    `json:"exp"`
+	// OAuthExp is the lifetime in seconds of an access token issued through the OAuth
+	// server for a resource (an MCP sign-in). Such a token is also a valid user token
+	// on the project API, so it is kept short and refreshed. Zero means 600.
+	OAuthExp         int            `json:"oauth_exp" envconfig:"OAUTH_EXP"`
 	Aud              string         `json:"aud"`
 	AdminGroupName   string         `json:"admin_group_name" split_words:"true"`
 	AdminRoles       []string       `json:"admin_roles" split_words:"true"`
@@ -1272,6 +1287,15 @@ func (config *GlobalConfiguration) ApplyDefaults() error {
 
 	if config.JWT.Exp == 0 {
 		config.JWT.Exp = 3600
+	}
+	if config.JWT.OAuthExp == 0 {
+		config.JWT.OAuthExp = DefaultOAuthAccessTokenExp
+	}
+
+	// Discovery documents and the iss claim need an absolute issuer. Unset, it is the public
+	// API address the gateway serves auth under, so relative endpoints are never advertised.
+	if config.JWT.Issuer == "" && config.API.ExternalURL != "" {
+		config.JWT.Issuer = strings.TrimRight(config.API.ExternalURL, "/") + "/auth/v1"
 	}
 
 	if len(config.JWT.Keys) == 0 {

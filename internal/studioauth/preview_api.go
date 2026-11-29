@@ -108,9 +108,9 @@ func mintPreviewLink(w http.ResponseWriter, req *http.Request, c Config) {
 		return
 	}
 
-	settings, err := PublishingSettingsFromConfigFile(c.AdminConfigPath)
+	settings, err := c.publishingSettings(req.Context())
 	if err != nil {
-		WriteErrorBody(w, http.StatusNotImplemented,
+		refusePublishing(w, err,
 			"this project has no versioned models, so there are no drafts to preview")
 		return
 	}
@@ -330,9 +330,9 @@ func previewEpoch(ctx context.Context, c Config) (int, error) {
 // for. Outstanding links are short-lived by construction, so re-sharing after a
 // revocation costs a click.
 func revokePreviewLinks(w http.ResponseWriter, req *http.Request, c Config) {
-	settings, err := PublishingSettingsFromConfigFile(c.AdminConfigPath)
+	settings, err := c.publishingSettings(req.Context())
 	if err != nil {
-		WriteErrorBody(w, http.StatusNotImplemented,
+		refusePublishing(w, err,
 			"this project has no versioned models, so there are no preview links")
 		return
 	}

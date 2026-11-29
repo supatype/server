@@ -1,8 +1,11 @@
 package studioauth
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"io/fs"
+	"net/http"
 	"slices"
 	"strings"
 )
@@ -14,14 +17,19 @@ import (
 // rather than 404ing, which would read as a broken route.
 var errNoPublishing = errors.New("no publishing configuration")
 
+// errAdminConfigUnavailable is returned when the project's config could not be read, as opposed to
+// read and found to have no publishing block. The first is an outage and the second an answer, so
+// the endpoints say 503 for one and 501 for the other.
+var errAdminConfigUnavailable = errors.New("admin config unavailable")
+
 // errNoDatabase is returned when a deployment has no database configured.
 var errNoDatabase = errors.New("no database")
 
 // PublishingSettings is the draft and preview configuration, as the project
 // stated it in `supatype.config.ts`.
 //
-// It reaches this process through `admin-config.json`, which the engine writes on
-// every push and this package already reads for `adminRoles`. Settings that
+// It reaches this process through the admin config the engine writes on
+// every push, to `admin-config.json` and to `_supatype.schema_state`. Settings that
 // arrive the same way travel the same way: a second delivery path is a second
 // thing to forget to wire, and this repo has been bitten by exactly that before.
 type PublishingSettings struct {
@@ -69,7 +77,7 @@ const (
 	defaultMaxProjectTTL = 86400
 )
 
-// PublishingSettingsFromConfigFile reads the block the engine wrote.
+// PublishingSettingsFromConfigFile reads the block the engine wrote to the file.
 //
 // Returns errNoPublishing when the file is absent, unreadable, or carries no
 // `publishing` block, which is the ordinary state of a project with no versioned
@@ -80,7 +88,25 @@ func PublishingSettingsFromConfigFile(path string) (PublishingSettings, error) {
 	if err != nil {
 		return PublishingSettings{}, errNoPublishing
 	}
+	return parsePublishingSettings(data)
+}
 
+// publishingSettings reads the project's publishing block from the same place Studio reads its
+// admin config: the copy a push recorded in the database, then the file. A managed gateway has
+// no admin-config.json, so reading the file alone answered "no versioned models" for every
+// Cloud project.
+func (c Config) publishingSettings(ctx context.Context) (PublishingSettings, error) {
+	data, err := ResolveAdminConfig(ctx, c.StoredAdminConfig, c.AdminConfigPath)
+	if errors.Is(err, fs.ErrNotExist) {
+		return PublishingSettings{}, errNoPublishing
+	}
+	if err != nil {
+		return PublishingSettings{}, errAdminConfigUnavailable
+	}
+	return parsePublishingSettings(data)
+}
+
+func parsePublishingSettings(data []byte) (PublishingSettings, error) {
 	var cfg adminConfigPublishing
 	if err := json.Unmarshal(data, &cfg); err != nil || cfg.Publishing == nil {
 		return PublishingSettings{}, errNoPublishing
@@ -95,6 +121,18 @@ func PublishingSettingsFromConfigFile(path string) (PublishingSettings, error) {
 			*cfg.Publishing.PreviewAllowProjectScope,
 	}
 	return settings, nil
+}
+
+// refusePublishing answers a preview request that has no settings to work from. 503 when the
+// config could not be read, and 501 with the given message when it was read and the project has no
+// versioned models.
+func refusePublishing(w http.ResponseWriter, err error, noVersioned string) {
+	if errors.Is(err, errAdminConfigUnavailable) {
+		WriteErrorBody(w, http.StatusServiceUnavailable,
+			"could not read the project's configuration, try again shortly")
+		return
+	}
+	WriteErrorBody(w, http.StatusNotImplemented, noVersioned)
 }
 
 func positiveOr(value, fallback int) int {

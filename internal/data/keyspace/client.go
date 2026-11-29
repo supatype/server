@@ -73,6 +73,11 @@ type TenantConfig struct {
 	// tenant's after hooks could not strip restricted columns and previous() would have no key.
 	Tables map[string]proxy.TableMeta `json:"tables,omitempty"`
 
+	// Models is the per-model summary (label, versions, fields), as `supatype push` computes it.
+	// Same shape and key as the manifest's `models`. Cloud has no manifest file, so without it the
+	// project MCP service has nothing to describe a managed tenant's models from.
+	Models map[string]proxy.ModelMeta `json:"models,omitempty"`
+
 	// Validators is the per-field validator map, table then column, as `supatype push` computes
 	// it. Same shape and key as the manifest's `validators`. Without it a managed tenant's field
 	// validators never ran: the schema said the field was checked and every write went through.

@@ -24,7 +24,7 @@ func RefuseForgedClaim(next http.Handler) http.Handler {
 }
 
 func requestCarriesReservedClaim(req *http.Request) bool {
-	for _, token := range presentedTokens(req) {
+	for _, token := range PresentedTokens(req) {
 		if TokenCarriesReservedClaim(token) {
 			return true
 		}
@@ -32,8 +32,8 @@ func requestCarriesReservedClaim(req *http.Request) bool {
 	return false
 }
 
-// presentedTokens is every value in the request that could be a bearer token.
-func presentedTokens(req *http.Request) []string {
+// PresentedTokens is every value in the request that could be a bearer token.
+func PresentedTokens(req *http.Request) []string {
 	tokens := []string{strings.TrimSpace(req.Header.Get("apikey"))}
 	if auth := strings.TrimSpace(req.Header.Get("Authorization")); len(auth) > 7 && strings.EqualFold(auth[:7], "bearer ") {
 		tokens = append(tokens, strings.TrimSpace(auth[7:]))

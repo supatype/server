@@ -17,6 +17,7 @@ func permsFor(role string) (studioauth.StudioPermissions, bool) {
 
 func requestWithTenant(value string, set bool) *http.Request {
 	r := httptest.NewRequest(http.MethodPost, "/mcp", nil)
+	r.Host = "" // no host: the platform origin stands
 	if set {
 		r.Header.Set(modes.TenantHeader, value)
 	}
@@ -63,12 +64,12 @@ func TestHeaderTenancyFillsTheTemplates(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := Project{Tenant: "abc", Origin: "https://abc.supatype.io", Gateway: "http://supatype-server.project-abc.svc:9999"}
+	want := Project{Tenant: "abc", Origin: "https://abc.supatype.io", Issuer: "https://abc.supatype.io/auth/v1", Gateway: "http://supatype-server.project-abc.svc:9999"}
 	if p != want {
 		t.Fatalf("project = %+v, want %+v", p, want)
 	}
-	if p.Resource() != "https://abc.supatype.io/mcp" || p.Issuer() != "https://abc.supatype.io/auth/v1" {
-		t.Fatalf("resource %q issuer %q", p.Resource(), p.Issuer())
+	if p.Resource() != "https://abc.supatype.io/mcp" || p.Issuer != "https://abc.supatype.io/auth/v1" {
+		t.Fatalf("resource %q issuer %q", p.Resource(), p.Issuer)
 	}
 }
 

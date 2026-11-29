@@ -288,6 +288,13 @@ func NewAPIWithVersion(globalConfig *conf.GlobalConfiguration, db *storage.Conne
 				r.Delete("/{identity_id}", api.DeleteIdentity)
 			})
 
+			// Per-user API keys for the app MCP. Anonymous users do not get long lived keys.
+			r.Route("/mcp-keys", func(r *router) {
+				r.Get("/", api.MCPKeysList)
+				r.With(api.requireNotAnonymous).Post("/", api.MCPKeyCreate)
+				r.Delete("/{id}", api.MCPKeyRevoke)
+			})
+
 			// OAuth grant management endpoints (only if OAuth server is enabled)
 			if globalConfig.OAuthServer.Enabled {
 				r.Route("/oauth/grants", func(r *router) {

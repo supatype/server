@@ -819,6 +819,129 @@ paths:
                   value:
                     error_code: email_conflict_identity_not_deletable
 
+  /user/mcp-keys:
+    get:
+      summary: List app MCP API keys
+      description: >
+        Lists the authenticated user's active API keys for the app MCP. The key itself is never returned here.
+      tags:
+        - user
+      security:
+        - APIKeyAuth: []
+          UserAuth: []
+      responses:
+        200:
+          description: The user's active keys
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    id:
+                      type: string
+                      format: uuid
+                    name:
+                      type: string
+                    scopes:
+                      type: array
+                      items:
+                        type: string
+                        enum: [mcp:read, mcp:write]
+                    created_at:
+                      type: string
+                      format: date-time
+                    last_used_at:
+                      type: string
+                      format: date-time
+                      nullable: true
+        401:
+          $ref: "#/components/responses/UnauthorizedResponse"
+        403:
+          $ref: "#/components/responses/ForbiddenResponse"
+    post:
+      summary: Create an app MCP API key
+      description: >
+        Makes a key valid on the app MCP only, acting as the user with the given scopes (default mcp:read).
+        The key (stmcp_ and 40 base62 characters) is in this response once and is stored only as a hash.
+      tags:
+        - user
+      security:
+        - APIKeyAuth: []
+          UserAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name:
+                  type: string
+                  maxLength: 100
+                scopes:
+                  type: array
+                  items:
+                    type: string
+                    enum: [mcp:read, mcp:write]
+      responses:
+        201:
+          description: The new key
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id:
+                    type: string
+                    format: uuid
+                  key:
+                    type: string
+                  name:
+                    type: string
+                  scopes:
+                    type: array
+                    items:
+                      type: string
+                  created_at:
+                    type: string
+                    format: date-time
+        400:
+          $ref: "#/components/responses/BadRequestResponse"
+        401:
+          $ref: "#/components/responses/UnauthorizedResponse"
+        403:
+          $ref: "#/components/responses/ForbiddenResponse"
+
+  /user/mcp-keys/{id}:
+    delete:
+      summary: Revoke an app MCP API key
+      description: >
+        Revokes one of the user's keys. New exchanges stop at once. A key that is not the user's answers 404.
+      tags:
+        - user
+      security:
+        - APIKeyAuth: []
+          UserAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        204:
+          description: Key revoked
+        401:
+          $ref: "#/components/responses/UnauthorizedResponse"
+        403:
+          $ref: "#/components/responses/ForbiddenResponse"
+        404:
+          description: No such active key for this user
+
   /user/oauth/grants:
     get:
       summary: List OAuth grants

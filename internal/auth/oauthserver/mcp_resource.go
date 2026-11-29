@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/supatype/server/internal/auth/models"
+	"github.com/supatype/server/internal/origins"
 	"github.com/supatype/server/internal/utilities"
 )
 
@@ -64,13 +65,23 @@ func validateScopeList(scopeString string, supported func(string) bool) error {
 	return nil
 }
 
-// resourceListed reports whether resource is one of the configured resources, ignoring padding.
+// resourceListed reports whether resource is one of the configured resources. Both sides are
+// normalised (case, default port, trailing slash), so spelling a listed resource differently does not
+// walk around the switch. The app surface is judged as one: when any app MCP resource is listed, the
+// app MCP on every host of the project is.
 func resourceListed(resource string, listed []string) bool {
 	if resource == "" {
 		return false
 	}
+	want, wantOK := origins.Resource(resource)
 	for _, l := range listed {
 		if strings.TrimSpace(l) == resource {
+			return true
+		}
+		if got, ok := origins.Resource(l); ok && wantOK && got == want {
+			return true
+		}
+		if isAppMCPResource(resource) && isAppMCPResource(l) {
 			return true
 		}
 	}

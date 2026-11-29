@@ -18,6 +18,7 @@ const (
 
 func pagesServer() *Server {
 	cfg := &conf.GlobalConfiguration{SiteURL: "https://app.example.com"}
+	cfg.API.ExternalURL = "https://api.example.com"
 	cfg.OAuthServer.AuthorizationPath = "https://api.example.com/studio/oauth/consent"
 	cfg.OAuthServer.AuthorizationPages = conf.ResourcePages{
 		appResource: "https://tasks.acme.com/oauth/consent",
@@ -129,4 +130,39 @@ func TestCheckClientMayUseResource(t *testing.T) {
 func TestClientVerified(t *testing.T) {
 	require.True(t, clientVerified(&models.OAuthServerClient{RegistrationType: "manual"}))
 	require.False(t, clientVerified(&models.OAuthServerClient{RegistrationType: "dynamic"}))
+}
+
+func TestAppResourceIsIssuedOnlyForTheProjectsOwnHosts(t *testing.T) {
+	own := "https://api.example.com"
+	evil := "https://evil.example/mcp/v1"
+	require.Error(t, checkAppResourceHost(evil, nil, own), "empty list: only the own origin")
+	require.NoError(t, checkAppResourceHost(appResource, nil, own))
+	require.NoError(t, checkAppResourceHost("https://API.example.com:443/mcp/v1", nil, own), "normalised")
+	require.NoError(t, checkAppResourceHost(studioResource, nil, own), "not an app resource")
+	require.NoError(t, checkAppResourceHost("", nil, own))
+
+	listed := []string{studioResource, "https://api.acme.com/mcp/v1"}
+	require.NoError(t, checkAppResourceHost("https://api.acme.com/mcp/v1", listed, own), "a verified custom domain")
+	require.Error(t, checkAppResourceHost(evil, listed, own))
+	var ae *authorizeError
+	require.ErrorAs(t, checkAppResourceHost(evil, listed, own), &ae)
+	require.Equal(t, oAuth2ErrorInvalidTarget, ae.code)
+}
+
+func TestResourceListedNormalisesAndCoversEveryHostOfTheAppSurface(t *testing.T) {
+	listed := []string{appResource, "https://api.acme.com/mcp/v1"}
+	require.True(t, resourceListed("https://API.example.com:443/mcp/v1/", listed), "default port and case")
+	require.True(t, resourceListed("https://api.acme.com/mcp/v1", []string{appResource}), "one app entry covers every host")
+	require.True(t, resourceListed("https://unlisted.example/mcp/v1", listed))
+	require.False(t, resourceListed(studioResource, listed))
+	require.False(t, resourceListed("https://api.acme.com/mcp/v1", []string{studioResource}))
+}
+
+func TestAuthorizeRefusesAnAppResourceOnAnotherHost(t *testing.T) {
+	challenge := "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+	s := pagesServer()
+	params := &AuthorizeParams{Resource: "https://evil.example/mcp/v1", Scope: "mcp:read", CodeChallenge: challenge, CodeChallengeMethod: "S256"}
+	var ae *authorizeError
+	require.ErrorAs(t, s.validateRemainingAuthorizeParams(params), &ae)
+	require.Equal(t, oAuth2ErrorInvalidTarget, ae.code)
 }

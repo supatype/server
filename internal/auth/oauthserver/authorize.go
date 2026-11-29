@@ -489,6 +489,9 @@ func (s *Server) validateRemainingAuthorizeParams(params *AuthorizeParams) error
 	if err := checkResourceAllowed(params.Resource, s.config.OAuthServer.AllowedResources); err != nil {
 		return err
 	}
+	if err := checkAppResourceHost(params.Resource, s.config.OAuthServer.AllowedResources, s.config.API.ExternalURL); err != nil {
+		return err
+	}
 
 	// PKCE validation
 	if err := s.validatePKCEParams(params.CodeChallengeMethod, params.CodeChallenge); err != nil {

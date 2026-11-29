@@ -298,7 +298,7 @@ func TestPublishFiresTheAfterHookOnlyOnSuccess(t *testing.T) {
 
 func TestPublishLeavesOtherCallsAlone(t *testing.T) {
 	cases := []struct{ name, path, profile, body string }{
-		{"another rpc", "/rpc/unpublish", "supatype", publishBody},
+		{"another rpc", "/rpc/restore_version", "supatype", publishBody},
 		{"another profile", "/rpc/publish", "public", publishBody},
 		{"no profile", "/rpc/publish", "", publishBody},
 		{"a table with no hooks", "/rpc/publish", "supatype", `{"model_table":"comments","record_id":"c1"}`},
@@ -416,5 +416,131 @@ func TestPublishWithoutAKnownKeyGetsNoPrevious(t *testing.T) {
 	_, payloads := s.hooks()
 	if _, has := payloads[0]["previousPath"]; has {
 		t.Fatalf("previous() would have read the whole table: %s", payloads[0]["previousPath"])
+	}
+}
+
+const unpublishBody = `{"model_table":"posts","record_id":"p1","locales":["fr"]}`
+
+func TestUnpublishRunsBeforeChangeHookAndNothingElse(t *testing.T) {
+	validators := map[string]TableValidatorsView{"posts": {"title": HookConfigEntry{Function: "check_title"}}}
+	s := newPublishStack(t, publishOpts{
+		hooks: beforeHooks("moderate"), validators: validators,
+		hookFn: rejectingHook(409, `{"message":"keep it live"}`),
+	})
+
+	status, body := s.publish(t, "/rpc/unpublish", "supatype", unpublishBody)
+
+	if status != 409 || body != `{"message":"keep it live"}` {
+		t.Fatalf("got %d %q, want the hook's own 409", status, body)
+	}
+	if calls, _ := s.upstream(); calls != 0 {
+		t.Fatal("a refused unpublish still reached the database")
+	}
+	events, payloads := s.hooks()
+	if len(events) != 1 || events[0] != EventBeforeChange {
+		t.Fatalf("events = %v, want one beforeChange and no validator", events)
+	}
+	p := payloads[0]
+	if string(p["table"]) != `"posts"` || string(p["operation"]) != `"update"` {
+		t.Fatalf("payload table/operation = %s %s", p["table"], p["operation"])
+	}
+	if string(p["patch"]) != `{"locales":["fr"]}` {
+		t.Fatalf("patch = %s, want the locales being taken offline", p["patch"])
+	}
+	if s.drafts.called() != 0 {
+		t.Fatal("an unpublish read a draft it does not need")
+	}
+}
+
+func TestUnpublishWithNoLocalesNamesNullMeaningAll(t *testing.T) {
+	s := newPublishStack(t, publishOpts{hooks: beforeHooks("moderate")})
+
+	s.publish(t, "/rpc/unpublish", "supatype", `{"model_table":"posts","record_id":"p1"}`)
+
+	_, payloads := s.hooks()
+	if len(payloads) != 1 || string(payloads[0]["patch"]) != `{"locales":null}` {
+		t.Fatalf("payloads = %v", payloads)
+	}
+}
+
+func TestUnpublishForwardsTheOriginalBodyWhenTheHookAccepts(t *testing.T) {
+	s := newPublishStack(t, publishOpts{hooks: beforeHooks("moderate")})
+
+	status, _ := s.publish(t, "/rpc/unpublish", "supatype", unpublishBody)
+
+	if calls, body := s.upstream(); status != 200 || calls != 1 || body != unpublishBody {
+		t.Fatalf("status %d upstream calls=%d body=%q", status, calls, body)
+	}
+}
+
+func TestUnpublishRefusesAHookThatChangesTheData(t *testing.T) {
+	s := newPublishStack(t, publishOpts{
+		hooks: beforeHooks("moderate"),
+		hookFn: func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(`{"patch":{"locales":["en"]}}`))
+		},
+	})
+
+	status, body := s.publish(t, "/rpc/unpublish", "supatype", unpublishBody)
+
+	if status != http.StatusUnprocessableEntity || !strings.Contains(body, "change the data") {
+		t.Fatalf("got %d %q", status, body)
+	}
+	if calls, _ := s.upstream(); calls != 0 {
+		t.Fatal("an unpublish whose hook wanted changes still went ahead")
+	}
+}
+
+func TestUnpublishFiresTheAfterHookOnlyOnSuccess(t *testing.T) {
+	hooks := map[string]TableHooksView{"posts": {EventAfterChange: HookConfigEntry{Function: "notify"}}}
+
+	ok := newPublishStack(t, publishOpts{hooks: hooks})
+	ok.publish(t, "/rpc/unpublish", "supatype", unpublishBody)
+	ok.waitForHooks(t, 1)
+	events, payloads := ok.hooks()
+	if events[0] != EventAfterChange || string(payloads[0]["operation"]) != `"update"` {
+		t.Fatalf("after hook got %v", events)
+	}
+
+	failed := newPublishStack(t, publishOpts{hooks: hooks, upstream: http.StatusForbidden})
+	failed.publish(t, "/rpc/unpublish", "supatype", unpublishBody)
+	time.Sleep(100 * time.Millisecond)
+	if events, _ := failed.hooks(); len(events) != 0 {
+		t.Fatalf("after hook fired for an unpublish that failed: %v", events)
+	}
+}
+
+func TestUnpublishFailsClosedWhenItCannotBeChecked(t *testing.T) {
+	// Arguments that cannot be read.
+	s := newPublishStack(t, publishOpts{hooks: beforeHooks("moderate")})
+	if status, _ := s.publish(t, "/rpc/unpublish", "supatype", `model_table=posts`); status != http.StatusBadRequest {
+		t.Fatalf("unreadable arguments: status = %d, want 400", status)
+	}
+	if calls, _ := s.upstream(); calls != 0 {
+		t.Fatal("an unreadable unpublish reached the database")
+	}
+
+	// A hook that cannot be reached.
+	down := newPublishStack(t, publishOpts{hooks: beforeHooks("moderate", HookConfigEntry{Function: "moderate", OnUnavailable: "reject"}), hookFn: rejectingHook(500, `x`)})
+	if status, _ := down.publish(t, "/rpc/unpublish", "supatype", unpublishBody); status != http.StatusServiceUnavailable {
+		t.Fatalf("unavailable hook: status = %d, want 503", status)
+	}
+	if calls, _ := down.upstream(); calls != 0 {
+		t.Fatal("an unchecked unpublish went ahead")
+	}
+}
+
+func TestUnpublishLeavesOtherCallsAlone(t *testing.T) {
+	for name, c := range map[string]struct{ profile, body string }{
+		"another profile":       {"public", unpublishBody},
+		"a table with no hooks": {"supatype", `{"model_table":"comments","record_id":"c1"}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newPublishStack(t, publishOpts{hooks: beforeHooks("moderate"), hookFn: rejectingHook(409, `{}`)})
+			status, _ := s.publish(t, "/rpc/unpublish", c.profile, c.body)
+			if events, _ := s.hooks(); status != 200 || len(events) != 0 {
+				t.Fatalf("status %d hooks %v", status, events)
+			}
+		})
 	}
 }

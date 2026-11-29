@@ -25,16 +25,34 @@ import (
 const (
 	// publishPath is the call, relative to the REST mount.
 	publishPath = "/rpc/publish"
+	// unpublishPath is the call that takes locales offline, which is also an update of the live row.
+	unpublishPath = "/rpc/unpublish"
 	// publishProfile is the schema the publish function lives in. A function of the same name in
 	// any other schema is somebody else's and is left alone.
 	publishProfile = "supatype"
 )
 
-// isPublishCall reports whether the request is a call to the managed publish function.
-func isPublishCall(req *http.Request) bool {
-	return req.Method == http.MethodPost &&
-		req.URL.Path == publishPath &&
-		strings.EqualFold(strings.TrimSpace(req.Header.Get("Content-Profile")), publishProfile)
+// lifecycleKind is which of the managed functions a call is.
+type lifecycleKind int
+
+const (
+	kindPublish lifecycleKind = iota
+	kindUnpublish
+)
+
+// lifecycleCall reports whether the request is a call to the managed publish or unpublish function.
+func lifecycleCall(req *http.Request) (lifecycleKind, bool) {
+	if req.Method != http.MethodPost ||
+		!strings.EqualFold(strings.TrimSpace(req.Header.Get("Content-Profile")), publishProfile) {
+		return 0, false
+	}
+	switch req.URL.Path {
+	case publishPath:
+		return kindPublish, true
+	case unpublishPath:
+		return kindUnpublish, true
+	}
+	return 0, false
 }
 
 // publishArgs is the part of a publish call the hooks need.
@@ -42,12 +60,14 @@ type publishArgs struct {
 	table    string
 	recordID string
 	version  *int
+	// locales is the argument as sent, nil when absent: what an unpublish tells its hook.
+	locales json.RawMessage
 }
 
 // parsePublishArgs reads the call's arguments. Names are matched exactly, as PostgREST matches them,
 // and values the way PostgREST coerces them, so a version sent as "3" is read as 3: a reading
 // stricter than the database's would let a call the function accepts slip past the hooks.
-func parsePublishArgs(body []byte) (publishArgs, error) {
+func parsePublishArgs(body []byte, kind lifecycleKind) (publishArgs, error) {
 	var raw map[string]json.RawMessage
 	if err := json.Unmarshal(body, &raw); err != nil || raw == nil {
 		return publishArgs{}, errors.New("publish arguments must be a JSON object")
@@ -56,11 +76,11 @@ func parsePublishArgs(body []byte) (publishArgs, error) {
 	if !ok {
 		return publishArgs{}, errors.New("model_table is missing")
 	}
-	args := publishArgs{table: table}
+	args := publishArgs{table: table, locales: raw["locales"]}
 	if args.recordID, ok = keyText(raw["record_id"]); !ok {
 		return publishArgs{}, errors.New("record_id is missing")
 	}
-	if v, present := raw["version"]; present && !bytes.Equal(bytes.TrimSpace(v), []byte("null")) {
+	if v, present := raw["version"]; present && kind == kindPublish && !bytes.Equal(bytes.TrimSpace(v), []byte("null")) {
 		text, ok := keyText(v)
 		n, err := strconv.Atoi(text)
 		if !ok || err != nil {
@@ -71,21 +91,21 @@ func parsePublishArgs(body []byte) (publishArgs, error) {
 	return args, nil
 }
 
-// servePublish runs the hooks a publish owes before letting it through.
-func (h *hookHandler) servePublish(w http.ResponseWriter, req *http.Request) {
+// serveLifecycle runs the hooks a publish or unpublish owes before letting it through.
+func (h *hookHandler) serveLifecycle(w http.ResponseWriter, req *http.Request, kind lifecycleKind) {
 	declared, fields := declaredFor(req, h.opts.Hooks, h.opts.Validators)
 	if len(declared) == 0 && len(fields) == 0 {
 		h.next.ServeHTTP(w, req)
 		return
 	}
-	log := logrus.WithFields(logrus.Fields{"component": "model_hook", "operation": string(OpUpdate), "via": "rpc/publish"})
+	log := logrus.WithFields(logrus.Fields{"component": "model_hook", "operation": string(OpUpdate), "via": viaOf(kind)})
 	body, ok := readBody(w, req, h.maxBody, log)
 	if !ok {
 		return
 	}
 	// A body this server cannot read is a call it cannot check, and the database may still read it
 	// (PostgREST also takes form-encoded arguments), so it is refused rather than passed on.
-	args, err := parsePublishArgs(body)
+	args, err := parsePublishArgs(body, kind)
 	if err != nil {
 		log.WithError(err).Info("publish arguments unreadable; refusing the publish")
 		utilities.WriteJSON(w, http.StatusBadRequest, map[string]string{"message": "Could not read the publish arguments: " + err.Error()})
@@ -99,7 +119,15 @@ func (h *hookHandler) servePublish(w http.ResponseWriter, req *http.Request) {
 	}
 	target.publish = true
 	target.filter = h.publishFilter(req, args)
-	log = hookLog(target).WithField("via", "rpc/publish")
+	if kind == kindUnpublish {
+		// No new data goes live, so there is nothing for a field rule to judge.
+		target.unpublish, target.Validators, target.ValidatorFields = true, nil, nil
+		if target.Before == nil && target.After == nil {
+			h.next.ServeHTTP(w, req)
+			return
+		}
+	}
+	log = hookLog(target).WithField("via", viaOf(kind))
 	if !h.checkPublish(w, req, target, args, log) {
 		return
 	}
@@ -109,12 +137,32 @@ func (h *hookHandler) servePublish(w http.ResponseWriter, req *http.Request) {
 	h.forwardAs(w, req, described, target, nil, log, hookDepth(req))
 }
 
+// viaOf names the call for the log.
+func viaOf(kind lifecycleKind) string {
+	if kind == kindUnpublish {
+		return "rpc/unpublish"
+	}
+	return "rpc/publish"
+}
+
+// unpublishPatch describes an unpublish to a hook: the locales being taken offline, null for all.
+func unpublishPatch(args publishArgs) []byte {
+	locales := bytes.TrimSpace(args.locales)
+	if len(locales) == 0 {
+		locales = []byte("null")
+	}
+	return append(append([]byte(`{"locales":`), locales...), '}')
+}
+
 // checkPublish runs what the table owes a publish against the draft, reporting whether the publish
 // may go on. When it may not, the answer has been written.
 func (h *hookHandler) checkPublish(w http.ResponseWriter, req *http.Request, target Target, args publishArgs, log *logrus.Entry) bool {
 	depth := hookDepth(req)
 	if refuseTooDeep(w, target, depth) {
 		return false
+	}
+	if target.unpublish {
+		return h.beforePublish(w, req, target, unpublishPatch(args), log, depth)
 	}
 	data, found, ok := h.loadDraft(w, req, args, log)
 	if !ok {
@@ -172,9 +220,7 @@ func (h *hookHandler) beforePublish(w http.ResponseWriter, req *http.Request, ta
 	if outcome.Kind == OutcomeReplace {
 		// A publish copies the saved snapshot as it is, so there is nowhere to put a change.
 		log.Info("before hook asked to change the data of a publish; refusing it")
-		utilities.WriteJSON(w, http.StatusUnprocessableEntity, map[string]string{
-			"message": "A before-change hook asked to change the data, which a publish cannot do because it puts the saved draft live as it is. The publish was not applied",
-		})
+		utilities.WriteJSON(w, http.StatusUnprocessableEntity, map[string]string{"message": changedDataMessage(target)})
 		return false
 	}
 	return true
@@ -204,4 +250,12 @@ func (h *hookHandler) keyColumn(req *http.Request, table string) string {
 		}
 	}
 	return ""
+}
+
+// changedDataMessage says why a hook's changed data cannot be used.
+func changedDataMessage(target Target) string {
+	if target.unpublish {
+		return "A before-change hook asked to change the data, which an unpublish cannot do because it only takes content offline. The unpublish was not applied"
+	}
+	return "A before-change hook asked to change the data, which a publish cannot do because it puts the saved draft live as it is. The publish was not applied"
 }

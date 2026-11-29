@@ -62,7 +62,9 @@ type Target struct {
 	// publish marks the work as a publish of a saved draft rather than a write the request carries.
 	// filter then names the one record being published, since the request has no query of its own.
 	publish bool
-	filter  string
+	// unpublish marks a publish-family call that takes content offline instead of putting a draft live.
+	unpublish bool
+	filter    string
 }
 
 // HasWork reports whether anything needs calling.

@@ -102,7 +102,7 @@ func sha256Of(s string) [32]byte { return sha256.Sum256([]byte(s)) }
 func appResource(p mcpserver.Project) string { return p.Origin + Path }
 
 // issuerOf is the project's own supatype-auth, the only issuer accepted.
-func issuerOf(p mcpserver.Project) string { return p.Issuer() }
+func issuerOf(p mcpserver.Project) string { return p.Issuer }
 
 // metadataURL is the Protected Resource Metadata URL of the app resource, as RFC 9728 section 3.1
 // builds it: the well-known segment goes between the host and the resource's own path.

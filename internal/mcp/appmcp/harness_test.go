@@ -220,7 +220,14 @@ func newRig(t *testing.T, mutate func(*Deps)) *rig {
 	if err != nil {
 		t.Fatalf("handler: %v", err)
 	}
-	r.srv = httptest.NewServer(h)
+	// The origin comes from the Host the client used, so the rig presents the project's host whatever
+	// loopback address the test server listens on, as the gateway in front of the MCP does.
+	// The SDK's DNS rebinding guard rejects a non-localhost Host on a loopback listener, which only the
+	// test server is, so the rig hides its local address from it as a real, non-loopback listener would.
+	r.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		req.Host = strings.TrimPrefix(testOrigin, "https://")
+		h.ServeHTTP(w, req.WithContext(context.WithValue(req.Context(), http.LocalAddrContextKey, nil)))
+	}))
 	t.Cleanup(r.srv.Close)
 	return r
 }

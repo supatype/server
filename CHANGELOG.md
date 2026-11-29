@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.7.0](https://github.com/supatype/server/compare/v2.6.1...v2.7.0) (2026-11-29)
+
+
+### Features
+
+* **mcp:** project MCP service, token confinement and session-ended access ([#145](https://github.com/supatype/server/issues/145)) ([d91a517](https://github.com/supatype/server/commit/d91a51709c21e5feaa16f9e18dd08e2b6766f296))
+
 ## [2.6.1](https://github.com/supatype/server/compare/v2.6.0...v2.6.1) (2026-11-26)
 
 

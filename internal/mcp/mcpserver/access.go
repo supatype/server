@@ -29,6 +29,9 @@ type Caller struct {
 	Identity
 	Role  string
 	Perms studioauth.StudioPermissions
+	// Email and Scopes are what the app MCP's gateway verify answered with. Empty on the Studio MCP.
+	Email  string
+	Scopes []string
 }
 
 // ResolveActingMode decides whose authority one tool call runs with, by the same

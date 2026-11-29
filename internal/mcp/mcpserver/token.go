@@ -26,6 +26,9 @@ type Identity struct {
 	// TenantHeaders are the Kong tenant headers the request carried, forwarded
 	// with every call to the gateway.
 	TenantHeaders http.Header
+	// Surface is the MCP the request is for, so a verified answer is never reused across surfaces.
+	// Empty is the Studio MCP.
+	Surface Surface
 	// Expires is the token's exp. Nothing about the caller is cached past it.
 	Expires time.Time
 }

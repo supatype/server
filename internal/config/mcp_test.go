@@ -14,7 +14,8 @@ func mcpEnv(t *testing.T, set map[string]string) {
 		"SUPATYPE_MCP_TENANCY", "SUPATYPE_MCP_PROJECT_REF", "SUPATYPE_MCP_PUBLIC_URL", "SUPATYPE_MCP_GATEWAY_URL",
 		"SUPATYPE_MCP_ORIGIN_TEMPLATE", "SUPATYPE_MCP_GATEWAY_URL_TEMPLATE", "SUPATYPE_MCP_USAGE_URL",
 		"SUPATYPE_MCP_USAGE_TOKEN", "SUPATYPE_MCP_STATUS_URL_TEMPLATE", "SUPATYPE_MCP_LISTEN", "SUPATYPE_MCP_MAX_CONCURRENT_CALLS",
-		"SUPATYPE_MCP_GATEWAY_KEY", "SUPATYPE_MCP_GATEWAY_MASTER",
+		"SUPATYPE_MCP_GATEWAY_KEY", "SUPATYPE_MCP_GATEWAY_MASTER", "SUPATYPE_MCP_APP_MAX_CALLS_PER_USER",
+		"SUPATYPE_MCP_APP_CALLS_PER_USER_PER_MINUTE", "SUPATYPE_MCP_APP_MAX_CALLS_PER_PROJECT",
 	} {
 		t.Setenv(name, set[name])
 	}
@@ -222,5 +223,36 @@ func TestLoadMCPRefusesAnUnreadableNumber(t *testing.T) {
 	_, err := LoadMCP()
 	if err == nil || !strings.Contains(err.Error(), "SUPATYPE_MCP_MAX_CONCURRENT_CALLS") {
 		t.Fatalf("err = %v, want one naming SUPATYPE_MCP_MAX_CONCURRENT_CALLS", err)
+	}
+}
+
+func TestLoadMCPAppLimitDefaults(t *testing.T) {
+	mcpEnv(t, fixedEnv())
+	cfg, err := LoadMCP()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.AppMaxCallsPerUser != 2 || cfg.AppCallsPerUserPerMinute != 60 || cfg.AppMaxCallsPerProject != 64 {
+		t.Fatalf("app limits = %d in flight and %d a minute per user, %d per project; want 2, 60 and 64",
+			cfg.AppMaxCallsPerUser, cfg.AppCallsPerUserPerMinute, cfg.AppMaxCallsPerProject)
+	}
+}
+
+func TestLoadMCPAppLimitsAreConfigurableAndCheckedAtLeastOne(t *testing.T) {
+	names := []string{
+		"SUPATYPE_MCP_APP_MAX_CALLS_PER_USER", "SUPATYPE_MCP_APP_CALLS_PER_USER_PER_MINUTE", "SUPATYPE_MCP_APP_MAX_CALLS_PER_PROJECT",
+	}
+	env := fixedEnv()
+	env[names[0]], env[names[1]], env[names[2]] = "3", "10", "5"
+	mcpEnv(t, env)
+	cfg, err := LoadMCP()
+	if err != nil || cfg.AppMaxCallsPerUser != 3 || cfg.AppCallsPerUserPerMinute != 10 || cfg.AppMaxCallsPerProject != 5 {
+		t.Fatalf("cfg = %+v, err %v", cfg, err)
+	}
+	for _, name := range names {
+		mcpEnv(t, with(fixedEnv(), name, "0"))
+		if _, err := LoadMCP(); err == nil || !strings.Contains(err.Error(), name) {
+			t.Errorf("%s=0: err = %v, want it named", name, err)
+		}
 	}
 }

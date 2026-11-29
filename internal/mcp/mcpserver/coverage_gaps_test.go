@@ -206,12 +206,12 @@ func TestDerivedGatewayKeysGiveNoTenantNoKey(t *testing.T) {
 func TestNoProofIsAddedWithoutAKey(t *testing.T) {
 	keys := DerivedGatewayKeys{Master: []byte("master")}
 	req := httptest.NewRequest(http.MethodGet, "/x", nil) // no tenant header
-	proveGatewayRequest(req, keys, testToken, time.Now())
+	proveGatewayRequest(req, keys, testToken, false, time.Now())
 	if got := req.Header.Get(mcpproof.Header); got != "" {
 		t.Fatalf("proof %q was added with no tenant", got)
 	}
 	req.Header.Set(modes.TenantHeader, "proj1")
-	proveGatewayRequest(req, keys, testToken, time.Now())
+	proveGatewayRequest(req, keys, testToken, false, time.Now())
 	if req.Header.Get(mcpproof.Header) == "" {
 		t.Fatal("no proof was added for a call with a tenant")
 	}

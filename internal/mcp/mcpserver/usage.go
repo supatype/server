@@ -31,6 +31,27 @@ type UsageCounter interface {
 	Count(t Tenant)
 }
 
+// Surface is which MCP a call was made on: the Studio MCP at /mcp or the app MCP at /mcp/v1. Usage
+// and audit carry it, so a developer sees what their users' agents cost apart from their own.
+type Surface string
+
+// The two surfaces.
+const (
+	SurfaceStudio Surface = "studio"
+	SurfaceApp    Surface = "app"
+)
+
+// SurfaceCounter counts a call on a named surface. UsageCounter.Count is the Studio surface.
+type SurfaceCounter interface {
+	CountSurface(t Tenant, s Surface)
+}
+
+// usageKey is one counted series: a project's calls on one surface.
+type usageKey struct {
+	tenant  Tenant
+	surface Surface
+}
+
 // usageBatch is the body of one post, as the control plane takes it. A batch
 // keeps its id across retries, and the control plane treats a repeated id as
 // already counted, so a post whose answer was lost is never counted twice.
@@ -40,8 +61,9 @@ type usageBatch struct {
 }
 
 type usageCount struct {
-	Tenant string `json:"tenant"`
-	Calls  int64  `json:"calls"`
+	Tenant  string `json:"tenant"`
+	Surface string `json:"surface"`
+	Calls   int64  `json:"calls"`
 }
 
 // UsageReporter counts tool calls in memory and posts them to the control
@@ -55,7 +77,7 @@ type UsageReporter struct {
 
 	flushMu sync.Mutex // one flush at a time
 	mu      sync.Mutex
-	counts  map[Tenant]int64
+	counts  map[usageKey]int64
 	pending *usageBatch
 }
 
@@ -64,15 +86,18 @@ func NewUsageReporter(url, token string, log logrus.FieldLogger) *UsageReporter 
 	return &UsageReporter{
 		url: url, token: token, log: log,
 		client: &http.Client{Timeout: usagePostTimeout},
-		counts: map[Tenant]int64{},
+		counts: map[usageKey]int64{},
 	}
 }
 
-// Count adds one call for the project.
-func (u *UsageReporter) Count(t Tenant) {
+// Count adds one Studio call for the project.
+func (u *UsageReporter) Count(t Tenant) { u.CountSurface(t, SurfaceStudio) }
+
+// CountSurface adds one call for the project on the surface.
+func (u *UsageReporter) CountSurface(t Tenant, s Surface) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	u.counts[t]++
+	u.counts[usageKey{tenant: t, surface: s}]++
 }
 
 // Run flushes every interval until ctx ends. The caller flushes once more on
@@ -128,7 +153,7 @@ func (u *UsageReporter) nextBatch() (*usageBatch, error) {
 		return nil, fmt.Errorf("make a usage batch id: %w", err)
 	}
 	u.pending = &usageBatch{BatchID: id.String(), Counts: drain(u.counts)}
-	u.counts = map[Tenant]int64{}
+	u.counts = map[usageKey]int64{}
 	return u.pending, nil
 }
 
@@ -136,12 +161,17 @@ func (u *UsageReporter) nextBatch() (*usageBatch, error) {
 // variable so a test can make the random source fail.
 var newBatchID = uuid.NewV4
 
-func drain(counts map[Tenant]int64) []usageCount {
+func drain(counts map[usageKey]int64) []usageCount {
 	out := make([]usageCount, 0, len(counts))
-	for t, n := range counts {
-		out = append(out, usageCount{Tenant: string(t), Calls: n})
+	for k, n := range counts {
+		out = append(out, usageCount{Tenant: string(k.tenant), Surface: string(k.surface), Calls: n})
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Tenant < out[j].Tenant })
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Tenant != out[j].Tenant {
+			return out[i].Tenant < out[j].Tenant
+		}
+		return out[i].Surface < out[j].Surface
+	})
 	return out
 }
 

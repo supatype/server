@@ -1,0 +1,251 @@
+package gateway
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"net/http"
+	"net/url"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	jwt "github.com/golang-jwt/jwt/v5"
+	"github.com/supatype/server/internal/mcpproof"
+	"github.com/supatype/server/internal/modes"
+	"github.com/supatype/server/internal/proxy"
+	"github.com/supatype/server/internal/studioauth"
+	"github.com/supatype/server/internal/utilities"
+)
+
+// The app MCP's side of the gateway (Phase-15.6-App-MCP-Contract section 4). The audience guard admits
+// an app-resource token only on the routes in isAppMCPRoute and only with the MCP's proof. What is
+// done with an admitted token is here: it is verified, its session is checked, and for a data call
+// the exposure is enforced and a short-lived user token is minted in its place.
+
+// The headers the gateway sets on a data call so app logic can tell it came through the MCP. A caller
+// cannot set them: they are overwritten.
+const (
+	viaHeader       = "X-Supatype-Via"
+	mcpClientHeader = "X-Supatype-Mcp-Client"
+	viaMCP          = "mcp"
+)
+
+// apiKeyClientPrefix starts the client_id of a token exchanged from a per-user API key.
+const apiKeyClientPrefix = "api-key:"
+
+// appMCP verifies and serves the calls an app-resource token makes.
+type appMCP struct {
+	secret      string
+	wantAud     string
+	issuer      string
+	anonKey     string
+	proofKey    string
+	manifestFor func(*http.Request) *proxy.RouteManifest
+	restSchema  func(*http.Request) string
+	sessions    studioauth.SessionCheck
+	keys        MCPKeyStore
+	now         func() time.Time
+}
+
+func newAppMCP(d *Deps) *appMCP {
+	return &appMCP{
+		secret:      d.Config.JWTSecret,
+		wantAud:     d.Config.JWTAud,
+		issuer:      d.MCPIssuer,
+		anonKey:     strings.TrimSpace(d.Config.AnonKey),
+		proofKey:    d.Config.MCPGatewayKey.Reveal(),
+		manifestFor: d.ManifestFor,
+		restSchema:  d.RestSchema,
+		sessions:    d.Studio.SessionCheck,
+		keys:        d.MCPKeys,
+		now:         time.Now,
+	}
+}
+
+// appCaller is a verified app-resource token.
+type appCaller struct {
+	claims   jwt.MapClaims
+	sub      string
+	email    string
+	clientID string
+	scopes   []string
+	exp      time.Time
+}
+
+// app is the manifest's app MCP section when it is on.
+func (a *appMCP) app(r *http.Request) (*proxy.AppMCP, bool) {
+	m := a.manifestFor(r)
+	if m == nil || m.MCPApp == nil || !m.MCPApp.Enabled {
+		return nil, false
+	}
+	return m.MCPApp, true
+}
+
+// authenticate verifies the bearer: signature, expiry, issuer, audience and subject, then the session
+// it was issued for. A token with no session must be one exchanged from an API key, which has none
+// to check; a user token with its session_id stripped is not.
+func (a *appMCP) authenticate(r *http.Request, bearer string) (appCaller, *appRefusal) {
+	claims := jwt.MapClaims{}
+	opts := []jwt.ParserOption{
+		jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()}),
+		jwt.WithExpirationRequired(),
+		jwt.WithTimeFunc(a.now),
+	}
+	if a.issuer != "" {
+		opts = append(opts, jwt.WithIssuer(a.issuer))
+	}
+	_, err := jwt.NewParser(opts...).ParseWithClaims(bearer, claims, func(*jwt.Token) (any, error) { return []byte(a.secret), nil })
+	if err != nil || mcpResourceOf(bearer) != resourceApp {
+		return appCaller{}, unauthorized("The token is not valid for the app MCP")
+	}
+	sub, _ := claims["sub"].(string)
+	if strings.TrimSpace(sub) == "" {
+		return appCaller{}, unauthorized("The token has no subject")
+	}
+	if ref := a.checkSession(r.Context(), claims); ref != nil {
+		return appCaller{}, ref
+	}
+	exp, _ := claims.GetExpirationTime()
+	email, _ := claims["email"].(string)
+	clientID, _ := claims["client_id"].(string)
+	return appCaller{claims: claims, sub: sub, email: email, clientID: clientID, scopes: scopesOf(claims), exp: exp.Time}, nil
+}
+
+func (a *appMCP) checkSession(ctx context.Context, claims jwt.MapClaims) *appRefusal {
+	sessionID, _ := claims["session_id"].(string)
+	if strings.TrimSpace(sessionID) == "" {
+		clientID, _ := claims["client_id"].(string)
+		if id, ok := strings.CutPrefix(clientID, apiKeyClientPrefix); ok && id != "" {
+			return nil
+		}
+		return unauthorized("The token has no session")
+	}
+	if a.sessions == nil {
+		return nil
+	}
+	switch err := a.sessions(ctx, sessionID); {
+	case err == nil:
+		return nil
+	case errors.Is(err, studioauth.ErrSessionEnded):
+		return unauthorized("Session ended: sign in again")
+	default:
+		return &appRefusal{status: http.StatusServiceUnavailable, code: "session_unavailable"}
+	}
+}
+
+// scopesOf is the MCP scopes a token holds, in the order it lists them. A token with none is a read token.
+func scopesOf(claims jwt.MapClaims) []string {
+	raw, _ := claims["scope"].(string)
+	var scopes []string
+	for _, s := range strings.Fields(raw) {
+		if (s == scopeRead || s == scopeWrite) && !slices.Contains(scopes, s) {
+			scopes = append(scopes, s)
+		}
+	}
+	if len(scopes) == 0 {
+		return []string{scopeRead}
+	}
+	return scopes
+}
+
+func unauthorized(message string) *appRefusal {
+	return &appRefusal{status: http.StatusUnauthorized, code: "invalid_token", message: message}
+}
+
+// serveData is one app MCP call to /rest/v1: verified, checked against what the developer exposed, and
+// forwarded to the data API under a token minted for the end user alone.
+func (a *appMCP) serveData(w http.ResponseWriter, r *http.Request, bearer string, next http.Handler) {
+	app, on := a.app(r)
+	if !on {
+		writeAppOff(w)
+		return
+	}
+	caller, ref := a.authenticate(r, bearer)
+	if ref != nil {
+		writeAppRefusal(w, ref)
+		return
+	}
+	call, ref := checkAppData(r, app, a.restSchema(r), caller.scopes)
+	if ref != nil {
+		writeAppRefusal(w, ref)
+		return
+	}
+	forwarded, err := a.forward(r, caller, call)
+	if err != nil {
+		utilities.WriteJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "mint_failed"})
+		return
+	}
+	next.ServeHTTP(w, forwarded)
+}
+
+// forward is r as PostgREST is to receive it: the minted token in place of the caller's, the MCP
+// markers set, and nothing that identified the caller to the MCP left in the headers.
+func (a *appMCP) forward(r *http.Request, caller appCaller, call *dataCall) (*http.Request, error) {
+	token, err := studioauth.MintAppMCPUserToken(a.secret, a.wantAud, caller.claims, a.now())
+	if err != nil {
+		return nil, err
+	}
+	out := r.Clone(r.Context())
+	out.Header.Set("Authorization", "Bearer "+token)
+	if a.anonKey != "" {
+		out.Header.Set("apikey", a.anonKey)
+	} else {
+		out.Header.Del("apikey")
+	}
+	for _, h := range []string{mcpproof.Header, "X-Supatype-Acting-Mode"} {
+		out.Header.Del(h)
+	}
+	out.Header.Set(viaHeader, viaMCP)
+	out.Header.Set(mcpClientHeader, caller.clientID)
+	if call.addSelect != "" {
+		out.URL.RawQuery = joinQuery(out.URL.RawQuery, "select="+url.QueryEscape(call.addSelect))
+	}
+	if call.body != nil {
+		out.Body = io.NopCloser(bytes.NewReader(call.body))
+		out.ContentLength = int64(len(call.body))
+		out.Header.Set("Content-Length", strconv.Itoa(len(call.body)))
+	}
+	return out, nil
+}
+
+func joinQuery(existing, added string) string {
+	if existing == "" {
+		return added
+	}
+	return existing + "&" + added
+}
+
+// proofValid reports whether r carries the MCP's proof for exactly this call, for a route that takes no
+// bearer and so is not judged by the audience guard.
+func (a *appMCP) proofValid(r *http.Request) bool {
+	call := mcpproof.Call{
+		Method: r.Method, Target: r.URL.RequestURI(), Tenant: r.Header.Get(modes.TenantHeader), Token: bearerToken(r),
+	}
+	return mcpproof.Verify(a.proofKey, r.Header.Get(mcpproof.Header), call, a.now())
+}
+
+func writeAppOff(w http.ResponseWriter) {
+	utilities.WriteJSON(w, http.StatusNotFound, map[string]string{"error": "app_mcp_off"})
+}
+
+// writeAppRefusal answers a refused app MCP call. insufficient_scope carries the step-up challenge the
+// MCP specification gives a client (a 403 naming the scope it would need).
+func writeAppRefusal(w http.ResponseWriter, ref *appRefusal) {
+	switch ref.code {
+	case "insufficient_scope":
+		w.Header().Set("WWW-Authenticate", `Bearer error="insufficient_scope", scope="`+ref.scope+`"`)
+	case "invalid_token":
+		w.Header().Set("WWW-Authenticate", `Bearer error="invalid_token"`)
+	}
+	body := map[string]string{"error": ref.code}
+	if ref.column != "" {
+		body["column"] = ref.column
+	}
+	if ref.message != "" {
+		body["message"] = ref.message
+	}
+	utilities.WriteJSON(w, ref.status, body)
+}

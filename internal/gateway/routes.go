@@ -245,6 +245,12 @@ func Routes() []Route {
 		{Pattern: "/studio/session", Verb: GET, Build: buildStudioSession},
 		// The model summaries from the route manifest, read by the project MCP service.
 		{Pattern: "/studio/models", Verb: GET, Build: buildStudioModels},
+		// The app MCP's own routes, read from the manifest's mcp_app. The audience guard admits an
+		// app-resource token on them only with the MCP's proof; the key exchange takes no bearer, so it
+		// checks the proof itself. Exact patterns, so they win over the catch-all below.
+		{Pattern: "/app-mcp/auth/verify", Verb: GET, Build: buildAppMCPVerify},
+		{Pattern: "/app-mcp/models", Verb: GET, Build: buildAppMCPModels},
+		{Pattern: "/app-mcp/auth/key", Verb: POST, Build: buildAppMCPKey},
 		{
 			Pattern: "/studio/proxy",
 			Verb:    MountAll,

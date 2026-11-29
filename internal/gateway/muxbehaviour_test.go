@@ -78,6 +78,13 @@ func withCORSOrigins(origins string) rigOption {
 // records what it saw.
 func newRig(t *testing.T, mode string, opts ...rigOption) *rig {
 	t.Helper()
+	return newRigWith(t, mode, nil, nil, opts...)
+}
+
+// newRigWith is newRig with the manifest the gateway answers from, nil for the default, and the
+// options NewDeps takes.
+func newRigWith(t *testing.T, mode string, manifest *proxy.RouteManifest, depOpts []DepsOption, opts ...rigOption) *rig {
+	t.Helper()
 	clearAmbientEnv(t)
 	r := &rig{}
 
@@ -132,9 +139,11 @@ func newRig(t *testing.T, mode string, opts ...rigOption) *rig {
 	for _, opt := range opts {
 		opt(cfg)
 	}
-	manifest := &proxy.RouteManifest{
-		Schema:   "public",
-		Services: proxy.SwitchesOf(map[string]bool{proxy.ServiceFunctions: true, proxy.ServiceRealtime: true}),
+	if manifest == nil {
+		manifest = &proxy.RouteManifest{
+			Schema:   "public",
+			Services: proxy.SwitchesOf(map[string]bool{proxy.ServiceFunctions: true, proxy.ServiceRealtime: true}),
+		}
 	}
 
 	r.handler = buildOuterMux(
@@ -146,6 +155,7 @@ func newRig(t *testing.T, mode string, opts ...rigOption) *rig {
 		"behaviour-test",
 		nil,
 		nil,
+		depOpts...,
 	)
 	return r
 }

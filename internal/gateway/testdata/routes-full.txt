@@ -55,6 +55,8 @@ GET     /admin/v1/functions/list
 GET     /admin/v1/functions/logs/tail
 GET     /admin/v1/functions/{name}/env
 GET     /admin/v1/functions/{name}/logs
+GET     /app-mcp/auth/verify
+GET     /app-mcp/models
 GET     /auth/v1/*
 GET     /functions/v1/*
 GET     /functions/v1/admin/*
@@ -143,6 +145,7 @@ POST    /admin/studio-roles
 POST    /admin/v1/*
 POST    /admin/v1/functions/env
 POST    /admin/v1/functions/{name}/env
+POST    /app-mcp/auth/key
 POST    /auth/v1/*
 POST    /functions/v1/*
 POST    /functions/v1/admin/*

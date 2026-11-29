@@ -118,6 +118,9 @@ type RouteManifest struct {
 	// self-hosted deployment, and the control plane publishes them for a managed one. Every visitor
 	// can read them.
 	PublicEnv map[string]string `json:"public_env,omitempty"`
+
+	// MCPApp is what the app MCP exposes, written by `supatype push`. See AppMCP. Nil means off.
+	MCPApp *AppMCP `json:"mcp_app,omitempty"`
 }
 
 // SiteRef names the deployment a project's site is served from. Token is the bearer the gateway
@@ -306,6 +309,7 @@ func CloneRouteManifest(m *RouteManifest) *RouteManifest {
 	}
 	cm.Tables = cloneTables(m.Tables)
 	cm.Models = cloneModels(m.Models)
+	cm.MCPApp = cloneAppMCP(m.MCPApp)
 	// A copy, so one tenant's reload cannot write into another's.
 	cm.Services = maps.Clone(m.Services)
 	return &cm
@@ -404,6 +408,7 @@ func MergeRouteManifest(base, overlay *RouteManifest) {
 	}
 	mergeTables(base, overlay)
 	mergeModels(base, overlay)
+	mergeAppMCP(base, overlay)
 }
 
 // newWatcher is the fsnotify constructor, indirected so the failure to create

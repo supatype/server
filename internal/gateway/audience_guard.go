@@ -3,10 +3,11 @@ package gateway
 import (
 	"encoding/json"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
-	"github.com/supatype/server/internal/config"
+	jwt "github.com/golang-jwt/jwt/v5"
 	"github.com/supatype/server/internal/mcpproof"
 	"github.com/supatype/server/internal/modes"
 	"github.com/supatype/server/internal/studioctx"
@@ -15,20 +16,78 @@ import (
 
 // The audience guard (Decision-MCP-Token-Passthrough-2026-11-28, option A).
 //
-// A token issued for the project MCP names only the MCP resource. It is accepted on the gateway
-// routes the MCP calls, and only when the call carries a proof made with this project's MCP gateway
-// key (internal/mcpproof), which only the MCP holds. Everywhere else, and without the proof, it is
+// A token issued for an MCP resource names only that resource. It is accepted on the gateway routes
+// that MCP calls, and only when the call carries a proof made with this project's MCP gateway key
+// (internal/mcpproof), which only the MCP holds. Everywhere else, and without the proof, it is
 // refused before any route sees it, so holding an MCP token gives no way around the MCP's tools,
 // limits and audit. A token naming the project's user audience, or none, passes untouched, and so
 // does a token the project did not sign.
 //
+// There are two MCP surfaces, the Studio MCP and the app MCP, and each has its own resource and its
+// own routes. A token proven for one is refused on the other's routes.
+//
 // It sits in front of the router and not inside it. The Studio proxy forwards in process to the
 // router itself, with a token it minted, so the guard judges the caller's own request once.
 
-// mcpProxyPrefix is where the MCP's data calls go (mcpserver/data_gateway.go).
+// mcpProxyPrefix is where the Studio MCP's data calls go (mcpserver/data_gateway.go).
 const mcpProxyPrefix = "/studio/proxy/rest/v1/"
 
-// isMCPRoute reports whether method and path are a call the project MCP makes: verify.go,
+// mcpResource is the MCP surface a token was issued for. The project's address for a surface is its
+// resource (RFC 8707): the Studio MCP's `<origin>/mcp` or the app MCP's `<origin>/mcp/v1`.
+type mcpResource int
+
+const (
+	// resourceStudio is the Studio MCP. It is also how any other foreign audience is judged, which is how
+	// every token was judged before the app MCP existed.
+	resourceStudio mcpResource = iota
+	resourceApp
+	// resourceAmbiguous is a token naming both surfaces, which is admitted on neither.
+	resourceAmbiguous
+)
+
+// mcpRoutes is the routes a token for each surface may reach.
+var mcpRoutes = map[mcpResource]func(method, path string) bool{
+	resourceStudio: isMCPRoute,
+	resourceApp:    isAppMCPRoute,
+}
+
+// The paths that end each surface's resource.
+const (
+	appResourcePath    = "/mcp/v1"
+	studioResourcePath = "/mcp"
+)
+
+// mcpResourceOf reads which surface token was issued for from its audience. The signature is not
+// checked, so the answer is used only to refuse, or after the signature has been verified.
+func mcpResourceOf(token string) mcpResource {
+	claims := jwt.MapClaims{}
+	if _, _, err := jwt.NewParser().ParseUnverified(token, claims); err != nil {
+		return resourceStudio
+	}
+	aud, _ := claims.GetAudience()
+	var app, studio bool
+	for _, a := range aud {
+		u, err := url.Parse(a)
+		if err != nil || u.Host == "" {
+			continue
+		}
+		switch strings.TrimRight(u.Path, "/") {
+		case appResourcePath:
+			app = true
+		case studioResourcePath:
+			studio = true
+		}
+	}
+	switch {
+	case app && studio:
+		return resourceAmbiguous
+	case app:
+		return resourceApp
+	}
+	return resourceStudio
+}
+
+// isMCPRoute reports whether method and path are a call the Studio MCP makes: verify.go,
 // schema_gateway.go and data_gateway.go in internal/mcp/mcpserver.
 func isMCPRoute(method, path string) bool {
 	switch path {
@@ -40,9 +99,30 @@ func isMCPRoute(method, path string) bool {
 	return strings.HasPrefix(path, mcpProxyPrefix) && !strings.Contains(path, "..")
 }
 
-// audienceGuard is the guard for cfg.
-func audienceGuard(cfg *config.Config) Middleware {
-	g := tokenGuard{want: tokenaud.Want(cfg.JWTAud), secret: cfg.JWTSecret, mcpKey: cfg.MCPGatewayKey.Reveal(), now: time.Now}
+// isAppMCPRoute reports whether method and path are a call the app MCP makes: its three gateway routes
+// and the data API. What may be done on the data API is judged per call (appMCP.serveData).
+func isAppMCPRoute(method, path string) bool {
+	switch path {
+	case "/app-mcp/auth/verify", "/app-mcp/models":
+		return method == http.MethodGet
+	case "/app-mcp/auth/key":
+		return method == http.MethodPost
+	}
+	return isAppDataPath(path)
+}
+
+// isAppDataPath is the data API: /rest/v1 and everything under it, with no dot segment.
+func isAppDataPath(path string) bool {
+	return (path == "/rest/v1" || strings.HasPrefix(path, "/rest/v1/")) && !strings.Contains(path, "..")
+}
+
+// audienceGuard is the guard for the deployment d describes.
+func audienceGuard(d *Deps) Middleware {
+	cfg := d.Config
+	g := tokenGuard{
+		want: tokenaud.Want(cfg.JWTAud), secret: cfg.JWTSecret, mcpKey: cfg.MCPGatewayKey.Reveal(), now: time.Now,
+		app: d.appMCP(),
+	}
 	return g.middleware
 }
 
@@ -52,6 +132,7 @@ type tokenGuard struct {
 	secret string
 	mcpKey string
 	now    func() time.Time
+	app    *appMCP
 }
 
 func (g tokenGuard) middleware(next http.Handler) http.Handler {
@@ -60,11 +141,17 @@ func (g tokenGuard) middleware(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		if bearer, ok := g.provenMCPCall(r); ok {
-			next.ServeHTTP(w, r.WithContext(mcpproof.WithVerified(r.Context(), bearer)))
+		bearer, resource, ok := g.provenMCPCall(r)
+		if !ok {
+			refuseAudience(w)
 			return
 		}
-		refuseAudience(w)
+		r = r.WithContext(mcpproof.WithVerified(r.Context(), bearer))
+		if resource == resourceApp && isAppDataPath(r.URL.Path) {
+			g.app.serveData(w, r, bearer, next)
+			return
+		}
+		next.ServeHTTP(w, r)
 	})
 }
 
@@ -87,17 +174,23 @@ func (g tokenGuard) carriesForeignToken(r *http.Request, except string) bool {
 	return false
 }
 
-// provenMCPCall reports whether r is an MCP route carrying its foreign token as the bearer, and
-// nowhere else, with a valid proof for exactly this call. It returns that bearer.
-func (g tokenGuard) provenMCPCall(r *http.Request) (string, bool) {
+// provenMCPCall reports whether r is a route of the surface its foreign token was issued for, carrying
+// that token as the bearer and nowhere else, with a valid proof for exactly this call. It returns that
+// bearer and the surface.
+func (g tokenGuard) provenMCPCall(r *http.Request) (string, mcpResource, bool) {
 	bearer := bearerToken(r)
-	if bearer == "" || !isMCPRoute(r.Method, r.URL.Path) || g.carriesForeignToken(r, bearer) {
-		return "", false
+	if bearer == "" {
+		return "", 0, false
+	}
+	resource := mcpResourceOf(bearer)
+	routes, known := mcpRoutes[resource]
+	if !known || !routes(r.Method, r.URL.Path) || g.carriesForeignToken(r, bearer) {
+		return "", 0, false
 	}
 	call := mcpproof.Call{
 		Method: r.Method, Target: r.URL.RequestURI(), Tenant: r.Header.Get(modes.TenantHeader), Token: bearer,
 	}
-	return bearer, mcpproof.Verify(g.mcpKey, r.Header.Get(mcpproof.Header), call, g.now())
+	return bearer, resource, mcpproof.Verify(g.mcpKey, r.Header.Get(mcpproof.Header), call, g.now())
 }
 
 func bearerToken(r *http.Request) string {

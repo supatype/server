@@ -95,6 +95,13 @@ type Deps struct {
 	APIExternalURL string
 	// SiteURL is the auth service SITE_URL. Set by WithSiteURL.
 	SiteURL string
+
+	// MCPKeys is the per-user API key table, and MCPIssuer the issuer of the project's tokens. Set by
+	// WithAppMCP; without them the app MCP refuses key exchange and judges no issuer.
+	MCPKeys   MCPKeyStore
+	MCPIssuer string
+	// AppMCP verifies and serves app MCP calls. Built by Build, or on first use by a route.
+	AppMCP *appMCP
 }
 
 // DepsOption sets something NewDeps cannot derive from its arguments.

@@ -47,12 +47,7 @@ func platformAuthorizationResponse(auth *models.OAuthServerAuthorization) Platfo
 		ExpiresAt:       auth.ExpiresAt,
 	}
 	if auth.Client != nil {
-		out.Client = ClientDetailsResponse{
-			ID:      auth.Client.ID.String(),
-			Name:    utilities.StringValue(auth.Client.ClientName),
-			URI:     utilities.StringValue(auth.Client.ClientURI),
-			LogoURI: utilities.StringValue(auth.Client.LogoURI),
-		}
+		out.Client = newClientDetails(auth.Client)
 	}
 	return out
 }

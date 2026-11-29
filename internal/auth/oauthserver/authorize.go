@@ -40,6 +40,10 @@ type AuthorizationDetailsResponse struct {
 	Client          ClientDetailsResponse `json:"client,omitempty"`
 	User            UserDetailsResponse   `json:"user,omitempty"`
 	Scope           string                `json:"scope,omitempty"`
+	// Scopes is Scope split, so the approval page can list what is being asked for.
+	Scopes []string `json:"scopes,omitempty"`
+	// Resource is the RFC 8707 resource the token will be issued for, when the request named one.
+	Resource string `json:"resource,omitempty"`
 }
 
 // ClientDetailsResponse represents client details in authorization response
@@ -48,6 +52,9 @@ type ClientDetailsResponse struct {
 	Name    string `json:"name,omitempty"`
 	URI     string `json:"uri,omitempty"`
 	LogoURI string `json:"logo_uri,omitempty"`
+	// Verified is true for a client an administrator registered and false for one that registered
+	// itself, so the approval page can warn about the second kind.
+	Verified bool `json:"verified"`
 }
 
 // UserDetailsResponse represents user details in authorization response
@@ -139,6 +146,11 @@ func (s *Server) OAuthServerAuthorize(w http.ResponseWriter, r *http.Request) er
 		http.Redirect(w, r, errorRedirectURL, http.StatusFound)
 		return nil
 	}
+	if err := checkClientMayUseResource(client, params.Resource, config.OAuthServer.DynamicRegistrationResources); err != nil {
+		errorRedirectURL := s.buildErrorRedirectURL(params.RedirectURI, oAuth2ErrorUnauthorizedClient, err.Error(), params.State)
+		http.Redirect(w, r, errorRedirectURL, http.StatusFound)
+		return nil
+	}
 
 	// Store authorization request in database (without user initially)
 	authorization := models.NewOAuthServerAuthorization(models.NewOAuthServerAuthorizationParams{
@@ -164,14 +176,14 @@ func (s *Server) OAuthServerAuthorize(w http.ResponseWriter, r *http.Request) er
 	observability.LogEntrySetField(r, "client_id", client.ID.String())
 
 	// Redirect to authorization path with authorization_id
-	if config.OAuthServer.AuthorizationPath == "" {
+	if !s.hasAuthorizationPage(params.Resource) {
 		// OAuth authorization path not configured - redirect with server_error
 		errorRedirectURL := s.buildErrorRedirectURL(params.RedirectURI, oAuth2ErrorServerError, "oauth authorization path not configured", params.State)
 		http.Redirect(w, r, errorRedirectURL, http.StatusFound)
 		return nil
 	}
 
-	http.Redirect(w, r, s.authorizationRedirectURL(authorization.AuthorizationID), http.StatusFound)
+	http.Redirect(w, r, s.authorizationRedirectURL(authorization.AuthorizationID, params.Resource), http.StatusFound)
 	return nil
 }
 
@@ -242,17 +254,14 @@ func (s *Server) OAuthServerGetAuthorization(w http.ResponseWriter, r *http.Requ
 	response := AuthorizationDetailsResponse{
 		AuthorizationID: authorization.AuthorizationID,
 		RedirectURI:     authorization.RedirectURI,
-		Client: ClientDetailsResponse{
-			ID:      authorization.Client.ID.String(),
-			Name:    utilities.StringValue(authorization.Client.ClientName),
-			URI:     utilities.StringValue(authorization.Client.ClientURI),
-			LogoURI: utilities.StringValue(authorization.Client.LogoURI),
-		},
+		Client:          newClientDetails(authorization.Client),
 		User: UserDetailsResponse{
 			ID:    user.ID.String(),
 			Email: user.Email.String(),
 		},
-		Scope: authorization.Scope,
+		Scope:    authorization.Scope,
+		Scopes:   models.ParseScopeString(authorization.Scope),
+		Resource: utilities.StringValue(authorization.Resource),
 	}
 
 	observability.LogEntrySetField(r, "authorization_id", authorization.AuthorizationID)
@@ -458,9 +467,7 @@ func (s *Server) validateRemainingAuthorizeParams(params *AuthorizeParams) error
 	if params.ResponseType == "" {
 		params.ResponseType = models.OAuthServerResponseTypeCode.String()
 	}
-	if params.Scope == "" {
-		params.Scope = s.config.OAuthServer.DefaultScope
-	}
+	params.Scope = effectiveScope(params.Scope, params.Resource, s.config.OAuthServer.DefaultScope)
 
 	// OAuth 2.1 only supports "code" response type
 	if params.ResponseType != models.OAuthServerResponseTypeCode.String() {
@@ -468,7 +475,7 @@ func (s *Server) validateRemainingAuthorizeParams(params *AuthorizeParams) error
 	}
 
 	// Validate scopes
-	if err := s.validateScopes(params.Scope); err != nil {
+	if err := validateScopesForResource(params.Scope, params.Resource); err != nil {
 		return err
 	}
 	if err := checkOpenIDSigning(params.Scope, &s.config.JWT); err != nil {
@@ -545,27 +552,6 @@ func (s *Server) validateResourceParam(resource string) error {
 	return nil
 }
 
-// validateScopes validates the requested scopes
-func (s *Server) validateScopes(scopeString string) error {
-	if scopeString == "" {
-		return errors.New("scope parameter is required")
-	}
-
-	scopes := models.ParseScopeString(scopeString)
-	if len(scopes) == 0 {
-		return errors.New("scope parameter cannot be empty")
-	}
-
-	// Validate each scope against the centrally defined supported scopes
-	for _, scope := range scopes {
-		if !models.IsSupportedScope(scope) {
-			return fmt.Errorf("unsupported scope: %s", scope)
-		}
-	}
-
-	return nil
-}
-
 func (s *Server) isValidRedirectURI(client *models.OAuthServerClient, redirectURI string) bool {
 	registeredURIs := client.GetRedirectURIs()
 	for _, registeredURI := range registeredURIs {
@@ -637,37 +623,35 @@ func (s *Server) buildErrorRedirectURL(redirectURI, errorCode, errorDescription,
 	return u.String()
 }
 
-// absoluteAuthorizationPage returns the configured authorization path when it is an absolute
-// http(s) URL, which is how the sign-in and approval page is hosted on another origin than SITE_URL.
-func (s *Server) absoluteAuthorizationPage() (*url.URL, bool) {
-	u, err := url.Parse(strings.TrimSpace(s.config.OAuthServer.AuthorizationPath))
-	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
-		return nil, false
-	}
-	return u, true
-}
-
-// authorizationRedirectURL is where the user is sent to sign in and approve an authorization. An
-// absolute authorization path is used as is, a relative one is joined onto SITE_URL.
-func (s *Server) authorizationRedirectURL(authorizationID string) string {
-	if u, ok := s.absoluteAuthorizationPage(); ok {
+// authorizationRedirectURL is where the user is sent to sign in and approve an authorization for
+// resource. The resource's own page is used when one is configured, else AuthorizationPath. An
+// absolute page is used as is, a relative one is joined onto SITE_URL.
+func (s *Server) authorizationRedirectURL(authorizationID, resource string) string {
+	page, _ := s.authorizationPageFor(resource)
+	if u, ok := absoluteHTTPPage(page); ok {
 		q := u.Query()
 		q.Set("authorization_id", authorizationID)
 		u.RawQuery = q.Encode()
 		return u.String()
 	}
-	baseURL := s.buildAuthorizationURL(s.config.SiteURL, s.config.OAuthServer.AuthorizationPath)
+	baseURL := s.buildAuthorizationURL(s.config.SiteURL, page)
 	return fmt.Sprintf("%s?authorization_id=%s", baseURL, authorizationID)
 }
 
 // isAuthorizationPageOrigin reports whether origin is exactly the scheme, host and port of an
-// absolute authorization page, the one origin besides the site that the page's requests come from.
+// absolute authorization page, the fallback or any resource's own, which are the origins besides
+// the site that the pages' requests come from.
 func (s *Server) isAuthorizationPageOrigin(origin string) bool {
-	page, ok := s.absoluteAuthorizationPage()
-	if !ok {
-		return false
+	pages := []string{s.config.OAuthServer.AuthorizationPath}
+	for _, page := range s.config.OAuthServer.AuthorizationPages {
+		pages = append(pages, page)
 	}
-	return strings.EqualFold(origin, page.Scheme+"://"+page.Host)
+	for _, page := range pages {
+		if u, ok := absoluteHTTPPage(page); ok && strings.EqualFold(origin, u.Scheme+"://"+u.Host) {
+			return true
+		}
+	}
+	return false
 }
 
 // buildAuthorizationURL safely joins a base URL with a path, handling slashes correctly

@@ -113,6 +113,10 @@ type OAuthServerClientRegisterParams struct {
 	ClientURI  string   `json:"client_uri,omitempty"`
 	LogoURI    string   `json:"logo_uri,omitempty"`
 
+	// Resource names the resource the client means to use, so a switched-off resource can refuse
+	// it. It is not stored.
+	Resource string `json:"resource,omitempty"`
+
 	// Internal field
 	RegistrationType string `json:"-"`
 }

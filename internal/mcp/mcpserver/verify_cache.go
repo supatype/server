@@ -24,6 +24,7 @@ const (
 // the tenant headers. A hit needs the identical token bytes the gateway admitted, arriving with the
 // identical Kong headers. Only hashes are held.
 type verifyKey struct {
+	surface Surface
 	tenant  Tenant
 	gateway string
 	token   [sha256.Size]byte
@@ -32,7 +33,7 @@ type verifyKey struct {
 
 func verifyKeyFor(id Identity) verifyKey {
 	return verifyKey{
-		tenant: id.Tenant, gateway: id.Gateway,
+		surface: id.Surface, tenant: id.Tenant, gateway: id.Gateway,
 		token: sha256.Sum256([]byte(id.Token)), headers: headersHash(id),
 	}
 }
@@ -53,7 +54,7 @@ func headersHash(id Identity) [sha256.Size]byte {
 
 // flightKey names one key in the singleflight group.
 func (k verifyKey) flightKey() string {
-	return string(k.tenant) + "\n" + k.gateway + "\n" + hex.EncodeToString(k.token[:]) + "\n" + hex.EncodeToString(k.headers[:])
+	return string(k.surface) + "\n" + string(k.tenant) + "\n" + k.gateway + "\n" + hex.EncodeToString(k.token[:]) + "\n" + hex.EncodeToString(k.headers[:])
 }
 
 // CachingVerifier keeps the gateway's verified answers for a short time. Only a verified caller is

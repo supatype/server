@@ -40,6 +40,9 @@ type UpstreamRequest struct {
 	// no header, for a route that is not the Studio proxy.
 	ActingMode string
 	Method     string
+	// ProveWithoutToken signs the call although it carries no bearer token, for the one gateway route
+	// that takes none (the app MCP key exchange). The proof then binds an empty token.
+	ProveWithoutToken bool
 	// Path is the path on the gateway, with its query string if it has one.
 	Path string
 	Body []byte
@@ -95,7 +98,7 @@ func (u HTTPUpstream) Do(ctx context.Context, req UpstreamRequest) (UpstreamResp
 	if err != nil {
 		return UpstreamResponse{}, err
 	}
-	proveGatewayRequest(hreq, u.Keys, req.Token, time.Now())
+	proveGatewayRequest(hreq, u.Keys, req.Token, req.ProveWithoutToken, time.Now())
 	client := u.Client
 	if client == nil {
 		client = &http.Client{}

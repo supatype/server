@@ -1,0 +1,239 @@
+package appmcp
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"strings"
+
+	"github.com/supatype/server/internal/mcp/mcpserver"
+	"github.com/supatype/server/internal/studioauth"
+)
+
+// The gateway's app MCP routes (contract section 4) and where data goes.
+const (
+	verifyPath = "/app-mcp/auth/verify"
+	modelsPath = "/app-mcp/models"
+	keyPath    = "/app-mcp/auth/key"
+	restPrefix = "/rest/v1/"
+	// publishFn is the function a versioned model's publish tool calls, and publishProfile the schema it lives in.
+	publishFn      = "publish"
+	publishProfile = "supatype"
+)
+
+// Scopes (contract section 1). A token with neither is treated as mcp:read.
+const (
+	ScopeRead  = "mcp:read"
+	ScopeWrite = "mcp:write"
+)
+
+// What the gateway's answers can come to besides a verified caller.
+var (
+	// ErrAppMCPOff is the gateway saying the app MCP is not on for this project.
+	ErrAppMCPOff = errors.New("app_mcp_off: the app MCP is off for this project")
+)
+
+// gatewayError is a data call the gateway refused or failed.
+type gatewayError struct {
+	Status int
+	Msg    string
+}
+
+func (e *gatewayError) Error() string { return e.Msg }
+
+// verifyAnswer is the part of the gateway's /app-mcp/auth/verify answer this service reads.
+type verifyAnswer struct {
+	Sub      string   `json:"sub"`
+	Email    string   `json:"email"`
+	ClientID string   `json:"client_id"`
+	Scopes   []string `json:"scopes"`
+}
+
+// gatewayClient makes the app MCP's calls to a project's gateway. verify is for the short checks
+// that run before every request, data for everything a tool does. Both prove each call with the
+// gateway key (HTTPUpstream.Keys).
+type gatewayClient struct {
+	verify mcpserver.Upstream
+	data   mcpserver.Upstream
+}
+
+// Verify has the gateway check the token (signature, audience, issuer, expiry, live session) and
+// returns the caller it admitted. It is a mcpserver.CallerVerifier.
+func (g gatewayClient) Verify(ctx context.Context, id mcpserver.Identity) (mcpserver.Caller, error) {
+	resp, err := g.verify.Do(ctx, mcpserver.UpstreamRequest{
+		Gateway: id.Gateway, TenantHeaders: id.TenantHeaders, Token: id.Token, Method: http.MethodGet, Path: verifyPath,
+	})
+	if err := gatewayFailure(err, id.Token); err != nil {
+		return mcpserver.Caller{}, err
+	}
+	switch resp.Status {
+	case http.StatusOK:
+		return callerFrom(id, resp.Body)
+	case http.StatusUnauthorized:
+		return mcpserver.Caller{}, mcpserver.ErrTokenRefused
+	case http.StatusNotFound:
+		if isOff(resp.Body) {
+			return mcpserver.Caller{}, ErrAppMCPOff
+		}
+	}
+	return mcpserver.Caller{}, fmt.Errorf("%w: it answered %d", mcpserver.ErrGatewayUnavailable, resp.Status)
+}
+
+// gatewayFailure turns a failed call into the error the endpoint answers with: the bare paused or
+// unreachable error when it is one, else the gateway being unavailable. Nil when there was no error.
+func gatewayFailure(err error, token string) error {
+	if err == nil {
+		return nil
+	}
+	if down := mcpserver.GatewayDown(err); down != nil {
+		return down
+	}
+	return fmt.Errorf("%w: %s", mcpserver.ErrGatewayUnavailable, mcpserver.Redact(err.Error(), token))
+}
+
+func isOff(body []byte) bool {
+	var e struct {
+		Error string `json:"error"`
+	}
+	return json.Unmarshal(body, &e) == nil && e.Error == "app_mcp_off"
+}
+
+// callerFrom reads the gateway's 200. The scopes are taken as the gateway gave them.
+func callerFrom(id mcpserver.Identity, body []byte) (mcpserver.Caller, error) {
+	var a verifyAnswer
+	if err := json.Unmarshal(body, &a); err != nil {
+		return mcpserver.Caller{}, fmt.Errorf("%w: unreadable answer", mcpserver.ErrGatewayUnavailable)
+	}
+	if a.Sub != id.Sub {
+		return mcpserver.Caller{}, fmt.Errorf("%w: the gateway verified a different subject", mcpserver.ErrTokenRefused)
+	}
+	if a.ClientID != "" {
+		id.ClientID = a.ClientID
+	}
+	return mcpserver.Caller{
+		Identity: id, Role: "app_user", Perms: permsFor(a.Scopes), Email: a.Email, Scopes: a.Scopes,
+	}, nil
+}
+
+// permsFor reads the scopes: write tools need mcp:write, and a token with neither scope is
+// read only.
+func permsFor(scopes []string) studioauth.StudioPermissions {
+	var read, write bool
+	for _, s := range scopes {
+		read, write = read || s == ScopeRead, write || s == ScopeWrite
+	}
+	if !read && !write {
+		read = true
+	}
+	return studioauth.StudioPermissions{Read: read, Write: write}
+}
+
+// manifest reads what the app MCP serves, as the caller. It uses the data upstream, whose body cap
+// fits a project with many models, where the verify upstream is capped small.
+func (g gatewayClient) manifest(ctx context.Context, c mcpserver.Caller) (Manifest, error) {
+	resp, err := g.data.Do(ctx, mcpserver.UpstreamRequest{
+		Gateway: c.Gateway, TenantHeaders: c.TenantHeaders, Token: c.Token, Method: http.MethodGet, Path: modelsPath,
+	})
+	if err := gatewayFailure(err, c.Token); err != nil {
+		return Manifest{}, err
+	}
+	switch {
+	case resp.Status == http.StatusOK:
+		var mf Manifest
+		if err := json.Unmarshal(resp.Body, &mf); err != nil {
+			return Manifest{}, fmt.Errorf("%w: unreadable models", mcpserver.ErrGatewayUnavailable)
+		}
+		return mf, nil
+	case resp.Status == http.StatusNotFound && isOff(resp.Body):
+		return Manifest{}, ErrAppMCPOff
+	case resp.Status == http.StatusUnauthorized:
+		return Manifest{}, mcpserver.ErrTokenRefused
+	}
+	return Manifest{}, fmt.Errorf("%w: the models answered %d", mcpserver.ErrGatewayUnavailable, resp.Status)
+}
+
+// rest makes one data call on a table as the caller: their own bearer and the proof, never
+// anything broader. A schema other than public is named in the PostgREST profile headers.
+func (g gatewayClient) rest(ctx context.Context, c mcpserver.Caller, m Model, call restCall) (mcpserver.UpstreamResponse, error) {
+	path := restPrefix + url.PathEscape(m.Table)
+	if call.fn != "" {
+		path = restPrefix + "rpc/" + call.fn
+	}
+	if len(call.query) > 0 {
+		path += "?" + call.query.Encode()
+	}
+	h := call.header.Clone()
+	if h == nil {
+		h = http.Header{}
+	}
+	if call.fn == "" && m.Schema != "" && m.Schema != "public" {
+		h.Set(profileHeader(call.method), m.Schema)
+	}
+	return g.send(ctx, c, call.method, path, call.body, h)
+}
+
+func profileHeader(method string) string {
+	if method == http.MethodGet {
+		return "Accept-Profile"
+	}
+	return "Content-Profile"
+}
+
+// restCall is one data call: a table request, or a function when fn is set.
+type restCall struct {
+	method string
+	query  url.Values
+	body   []byte
+	header http.Header
+	fn     string
+}
+
+func (g gatewayClient) send(ctx context.Context, c mcpserver.Caller, method, path string, body []byte, h http.Header) (mcpserver.UpstreamResponse, error) {
+	resp, err := g.data.Do(ctx, mcpserver.UpstreamRequest{
+		Gateway: c.Gateway, TenantHeaders: c.TenantHeaders, Token: c.Token, Method: method, Path: path, Body: body, Header: h,
+	})
+	if err != nil {
+		if down := mcpserver.GatewayDown(err); down != nil {
+			return resp, down
+		}
+		return resp, errors.New(mcpserver.Redact(err.Error(), c.Token))
+	}
+	if resp.Status < 200 || resp.Status > 299 {
+		return resp, refusal(resp, c.Token)
+	}
+	return resp, nil
+}
+
+// refusalText says what each code of the gateway's refusals means, in words an agent can act on.
+// A code not listed falls back to the status and the gateway's own body.
+var refusalText = map[string]string{
+	"not_exposed":         "this is not exposed over the app MCP",
+	"invalid_body":        "the gateway did not accept the request body",
+	"invalid_query":       "the gateway did not accept the query",
+	"invalid_token":       "the connection is no longer valid: sign in again",
+	"session_unavailable": "the gateway could not check the session just now, try again shortly",
+}
+
+// refusal says what the gateway did not allow.
+func refusal(resp mcpserver.UpstreamResponse, token string) *gatewayError {
+	if resp.Status == http.StatusForbidden && strings.Contains(resp.Header.Get("WWW-Authenticate"), "insufficient_scope") {
+		return &gatewayError{Status: resp.Status, Msg: "this connection can only read: writing needs the mcp:write scope, so sign in again and approve write access"}
+	}
+	var e struct {
+		Error  string `json:"error"`
+		Column string `json:"column"`
+	}
+	if json.Unmarshal(resp.Body, &e) == nil {
+		if text, ok := refusalText[e.Error]; ok {
+			if e.Column != "" {
+				text += fmt.Sprintf(" (field %q)", e.Column)
+			}
+			return &gatewayError{Status: resp.Status, Msg: mcpserver.Redact(fmt.Sprintf("%s [%s]", text, e.Error), token)}
+		}
+	}
+	msg := fmt.Sprintf("the gateway answered %d %s: %s", resp.Status, http.StatusText(resp.Status), mcpserver.TrimBody(resp.Body))
+	return &gatewayError{Status: resp.Status, Msg: mcpserver.Redact(msg, token)}
+}

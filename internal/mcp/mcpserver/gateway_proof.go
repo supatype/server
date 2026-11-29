@@ -36,8 +36,8 @@ func (k DerivedGatewayKeys) KeyFor(tenant string) string {
 
 // proveGatewayRequest adds the proof for hreq, built from what goes on the wire: the method, the
 // request target as sent, the tenant header and the bearer token.
-func proveGatewayRequest(hreq *http.Request, keys GatewayKeys, token string, now time.Time) {
-	if keys == nil || token == "" {
+func proveGatewayRequest(hreq *http.Request, keys GatewayKeys, token string, withoutToken bool, now time.Time) {
+	if keys == nil || (token == "" && !withoutToken) {
 		return
 	}
 	tenant := hreq.Header.Get(modes.TenantHeader)

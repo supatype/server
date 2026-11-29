@@ -494,6 +494,11 @@ func newHookMiddleware(d *Deps) func(http.Handler) http.Handler {
 		RequestID: func(req *http.Request) string { return utilities.GetRequestID(req.Context()) },
 		Callback:  d.HookCallback,
 		AfterRows: newAfterRows(d),
+		Drafts: modelhooks.NewPostgRESTDrafts(
+			func(req *http.Request) string { return PostgRESTUpstream(d.ManifestFor(req), d.Config) },
+			d.RestSchema,
+			nil,
+		),
 	})
 }
 

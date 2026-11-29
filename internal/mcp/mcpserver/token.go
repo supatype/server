@@ -75,7 +75,7 @@ func checkClaims(raw string, p Project, now time.Time) (*accessClaims, error) {
 	}
 	v := jwt.NewValidator(
 		jwt.WithAudience(p.Resource()),
-		jwt.WithIssuer(p.Issuer()),
+		jwt.WithIssuer(p.Issuer),
 		jwt.WithExpirationRequired(),
 		jwt.WithLeeway(clockSkew),
 		jwt.WithTimeFunc(func() time.Time { return now }),

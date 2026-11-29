@@ -14,7 +14,7 @@ import (
 func (p Project) ProtectedResourceMetadata() *oauthex.ProtectedResourceMetadata {
 	return &oauthex.ProtectedResourceMetadata{
 		Resource:               p.Resource(),
-		AuthorizationServers:   []string{p.Issuer()},
+		AuthorizationServers:   []string{p.Issuer},
 		BearerMethodsSupported: []string{"header"},
 		ResourceName:           "Supatype project MCP",
 	}
@@ -29,6 +29,10 @@ func registerMetadata(mux *http.ServeMux, tenancy Tenancy) {
 		p, err := tenancy.Project(r)
 		if err != nil {
 			writeJSONError(w, http.StatusBadRequest, "bad_tenant", err.Error())
+			return
+		}
+		if !p.OnPlatformHost() {
+			http.NotFound(w, r)
 			return
 		}
 		auth.ProtectedResourceMetadataHandler(p.ProtectedResourceMetadata()).ServeHTTP(w, r)

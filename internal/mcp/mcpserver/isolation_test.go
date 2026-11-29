@@ -198,7 +198,7 @@ func TestUpstreamURLNeverComesFromHost(t *testing.T) {
 	h.Set("Authorization", "Bearer "+mintFor(t, testTenant, "u1"))
 	h.Set("X-Forwarded-Host", "proj2.example.test")
 	h.Set("Forwarded", "host=proj2.example.test")
-	cs := connectWithClient(t, offLoopbackServer(t, r.deps), &http.Client{Transport: hostTransport{headers: h, host: "proj2.example.test"}})
+	cs := connectWithClient(t, offLoopbackServer(t, r.deps), &http.Client{Transport: hostTransport{headers: h, host: "proj1.example.test"}})
 	if res, err := cs.CallTool(context.Background(), listPosts()); err != nil || res.IsError {
 		t.Fatalf("call: %v %s", err, resultText(res))
 	}
@@ -263,9 +263,7 @@ func offLoopbackServer(t *testing.T, d Deps) *httptest.Server {
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		h.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), http.LocalAddrContextKey, nil)))
-	}))
+	srv := httptest.NewServer(onPlatformHost(d, h))
 	t.Cleanup(srv.Close)
 	return srv
 }

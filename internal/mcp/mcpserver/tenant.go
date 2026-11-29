@@ -43,9 +43,15 @@ var forwardedHeaders = []string{modes.TenantHeader, modes.TenantSigHeader, proje
 // claim, so building it does nothing but string work: no lookup and no call.
 type Project struct {
 	Tenant Tenant
-	// Origin is the project's public API origin, for example
-	// https://abc.supatype.io, with no trailing slash.
+	// Origin is the origin the request arrived on, for example
+	// https://abc.supatype.io or a verified custom domain, with no trailing
+	// slash. The MCP resource is built from it.
 	Origin string
+	// Issuer is the project's own auth server, for example
+	// https://abc.supatype.io/auth/v1. It comes from the project's configuration,
+	// never from the request host, so a custom domain still names the one issuer
+	// the project's tokens carry.
+	Issuer string
 	// Gateway is the project's gateway, which verifies tokens and serves data.
 	Gateway string
 }
@@ -54,8 +60,38 @@ type Project struct {
 // when its audience holds it (RFC 8707).
 func (p Project) Resource() string { return p.Origin + MCPPath }
 
-// Issuer is the project's own supatype-auth, the only issuer accepted.
-func (p Project) Issuer() string { return p.Origin + "/auth/v1" }
+// OnPlatformHost reports whether the request arrived on the project's platform
+// host, the host its Issuer is on, and not on a custom domain. The Studio MCP
+// answers only there.
+func (p Project) OnPlatformHost() bool {
+	return hostOf(p.Origin) != "" && hostOf(p.Origin) == hostOf(p.Issuer)
+}
+
+func hostOf(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return ""
+	}
+	return strings.ToLower(u.Host)
+}
+
+// issuerOf is the issuer of the project whose platform origin is origin.
+func issuerOf(origin string) string { return origin + "/auth/v1" }
+
+// requestOrigin is the origin the request arrived on: the host the client used
+// with the scheme of the platform origin. A host that is not a bare host name
+// falls back to the platform origin.
+func requestOrigin(r *http.Request, platformOrigin string) string {
+	u, err := url.Parse(platformOrigin)
+	if err != nil || r.Host == "" {
+		return platformOrigin
+	}
+	o, err := url.Parse(u.Scheme + "://" + r.Host)
+	if err != nil || o.Host == "" || o.User != nil || o.Path != "" || o.RawQuery != "" {
+		return platformOrigin
+	}
+	return u.Scheme + "://" + strings.ToLower(o.Host)
+}
 
 // MetadataURL is the Protected Resource Metadata URL for Resource, built the way
 // RFC 9728 section 3.1 says: the well-known segment goes between the host and
@@ -79,7 +115,14 @@ type Tenancy interface {
 type FixedTenancy Project
 
 // Project always returns the configured project.
-func (f FixedTenancy) Project(*http.Request) (Project, error) { return Project(f), nil }
+func (f FixedTenancy) Project(r *http.Request) (Project, error) {
+	p := Project(f)
+	if p.Issuer == "" {
+		p.Issuer = issuerOf(p.Origin)
+	}
+	p.Origin = requestOrigin(r, p.Origin)
+	return p, nil
+}
 
 // HeaderTenancy reads the project from the tenant header Kong sets and fills
 // the URL templates with it. The header is only a claim until the project's
@@ -99,9 +142,11 @@ func (h HeaderTenancy) Project(r *http.Request) (Project, error) {
 	if !tenantRef.MatchString(ref) {
 		return Project{}, ErrBadTenant
 	}
+	platform := fillTemplate(h.OriginTemplate, ref)
 	return Project{
 		Tenant:  Tenant(ref),
-		Origin:  fillTemplate(h.OriginTemplate, ref),
+		Origin:  requestOrigin(r, platform),
+		Issuer:  issuerOf(platform),
 		Gateway: fillTemplate(h.GatewayTemplate, ref),
 	}, nil
 }

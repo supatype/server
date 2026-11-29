@@ -70,6 +70,9 @@ type Options struct {
 	// AfterRows decides whether an after hook fires here or from the change log, and where its rows
 	// come from when it fires here. Optional: without it the after path behaves as released.
 	AfterRows *AfterRows
+	// Drafts reads the snapshot a publish would put live, so its hooks and validators can judge it.
+	// Without one, a publish of a hooked table is refused rather than let through unchecked.
+	Drafts DraftLoader
 }
 
 type payload struct {
@@ -118,6 +121,10 @@ type hookHandler struct {
 func (h *hookHandler) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	// Only this middleware may say the request path fired an after hook.
 	req.Header.Del(RequestPathHeader)
+	if kind, ok := lifecycleCall(req); ok {
+		h.serveLifecycle(w, req, kind)
+		return
+	}
 	target := classifyFor(req, h.opts.Hooks, h.opts.Validators)
 	if !target.HasWork() {
 		h.next.ServeHTTP(w, req)
@@ -190,6 +197,13 @@ func (h *hookHandler) beforeWrite(w http.ResponseWriter, req *http.Request, targ
 
 // forward proxies the write, and fires the after hook here when the change-log listener does not.
 func (h *hookHandler) forward(w http.ResponseWriter, req *http.Request, target Target, body []byte, log *logrus.Entry, depth int) {
+	h.forwardAs(w, req, req, target, body, log, depth)
+}
+
+// forwardAs is forward with a separate request to describe the write to an after hook. A publish
+// forwards the caller's own RPC call but tells the hook about the update it performs, whose filter
+// the call does not carry.
+func (h *hookHandler) forwardAs(w http.ResponseWriter, req, described *http.Request, target Target, body []byte, log *logrus.Entry, depth int) {
 	shape, shaped, fireHere := h.opts.AfterRows.route(req, target.Table)
 	// A shaped table is one the listener handles too, so a write whose hook fires here is marked for
 	// the listener to skip.
@@ -202,11 +216,20 @@ func (h *hookHandler) forward(w http.ResponseWriter, req *http.Request, target T
 
 	rec := &recorder{ResponseWriter: w, captureBody: wantsRepresentation(req)}
 	h.next.ServeHTTP(rec, req)
-	runAfter(req, target, rec, h.opts, log, depth, afterInput{body: body, shape: shape, shaped: shaped})
+	runAfter(described, target, rec, h.opts, log, depth, afterInput{body: body, shape: shape, shaped: shaped})
 }
 
 // classifyFor adapts the caller-supplied hook map into what Classify needs.
 func classifyFor(req *http.Request, hooks HooksFunc, validators ValidatorsFunc) Target {
+	declared, fields := declaredFor(req, hooks, validators)
+	if declared == nil && fields == nil {
+		return Target{}
+	}
+	return classifyWith(req, declared, fields)
+}
+
+// declaredFor reads the hook and validator maps for a request.
+func declaredFor(req *http.Request, hooks HooksFunc, validators ValidatorsFunc) (map[string]TableHooksView, map[string]TableValidatorsView) {
 	var declared map[string]TableHooksView
 	if hooks != nil {
 		declared = hooks(req)
@@ -215,10 +238,7 @@ func classifyFor(req *http.Request, hooks HooksFunc, validators ValidatorsFunc) 
 	if validators != nil {
 		fields = validators(req)
 	}
-	if declared == nil && fields == nil {
-		return Target{}
-	}
-	return classifyWith(req, declared, fields)
+	return declared, fields
 }
 
 // readBody buffers the request body under the cap.
@@ -398,17 +418,23 @@ func buildPayload(req *http.Request, target Target, body []byte, opts Options) p
 		RequestID: requestID(req, opts),
 		User:      claimsFor(req, opts),
 	}
+	filter := req.URL.RawQuery
+	if target.publish {
+		filter = target.filter
+	}
 	switch target.Operation {
 	case OpInsert:
 		p.Rows = rowsPayload(body)
 	case OpUpdate:
 		p.Patch = json.RawMessage(body)
-		p.Filter = req.URL.RawQuery
+		p.Filter = filter
 	case OpDelete:
-		p.Filter = req.URL.RawQuery
+		p.Filter = filter
 	}
-	if opts.Callback != nil {
-		p.PreviousPath = opts.Callback.Path(req, target.Operation, target.Table, req.URL.RawQuery)
+	// A publish whose record cannot be named by key has no filter, and previous() with no filter
+	// would hand the hook the table rather than the record, so it gets none.
+	if opts.Callback != nil && !(target.publish && filter == "") {
+		p.PreviousPath = opts.Callback.Path(req, target.Operation, target.Table, filter)
 	}
 	return p
 }

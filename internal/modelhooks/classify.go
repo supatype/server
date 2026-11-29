@@ -8,7 +8,7 @@
 // and migrations bypass it. Invariants belong in RLS.
 //
 // Note what does *not* bypass it: `service_role`. That key changes what Postgres permits, not whether
-// this middleware runs, so a service-role write over HTTP fires hooks like any other — which is why a
+// this middleware runs, so a service-role write over HTTP fires hooks like any other, which is why a
 // hook writing to its own table would call itself forever without the depth guard.
 package modelhooks
 
@@ -59,6 +59,12 @@ type Target struct {
 	// row breaching two rules would otherwise be refused by a different one each time, which makes
 	// the error a coin toss and any test of it flaky.
 	ValidatorFields []string
+	// publish marks the work as a publish of a saved draft rather than a write the request carries.
+	// filter then names the one record being published, since the request has no query of its own.
+	publish bool
+	// unpublish marks a publish-family call that takes content offline instead of putting a draft live.
+	unpublish bool
+	filter    string
 }
 
 // HasWork reports whether anything needs calling.
@@ -94,7 +100,7 @@ func tableFromPath(path string) string {
 // operationForMethod maps an HTTP method to the write it performs, or false for a read.
 //
 // PUT is PostgREST's single-row upsert. It is treated as an insert because that is the shape of its
-// body — a complete row — and a hook typed for a patch would receive something it could not read.
+// body (a complete row), and a hook typed for a patch would receive something it could not read.
 func operationForMethod(method string) (Operation, bool) {
 	switch strings.ToUpper(method) {
 	case http.MethodPost, http.MethodPut:
@@ -144,6 +150,17 @@ func classifyWith(
 	if table == "" {
 		return Target{}
 	}
+	return targetFor(table, op, hooks, validators)
+}
+
+// targetFor is the hook work a write of kind op to table implies, given the declared hooks and
+// validators. Shared by the REST path and by a publish, which names its table in the body.
+func targetFor(
+	table string,
+	op Operation,
+	hooks map[string]TableHooksView,
+	validators map[string]TableValidatorsView,
+) Target {
 	declared := hooks[table]
 	tableValidators := validators[table]
 	if len(declared) == 0 && len(tableValidators) == 0 {
@@ -184,7 +201,7 @@ func classifyWith(
 // ViewsFromManifest adapts a manifest's hook map into the view types this package works in.
 //
 // Exported so the mount can build a HooksFunc without the middleware depending on how the map was
-// delivered — a manifest file today, possibly a control-plane push later.
+// delivered: a manifest file today, possibly a control-plane push later.
 func ViewsFromManifest(hooks map[string]proxy.TableHooks) map[string]TableHooksView {
 	if len(hooks) == 0 {
 		return nil

@@ -288,6 +288,13 @@ func NewAPIWithVersion(globalConfig *conf.GlobalConfiguration, db *storage.Conne
 				r.Delete("/{identity_id}", api.DeleteIdentity)
 			})
 
+			// Per-user API keys for the app MCP. Anonymous users do not get long lived keys.
+			r.Route("/mcp-keys", func(r *router) {
+				r.Get("/", api.MCPKeysList)
+				r.With(api.requireNotAnonymous).Post("/", api.MCPKeyCreate)
+				r.Delete("/{id}", api.MCPKeyRevoke)
+			})
+
 			// OAuth grant management endpoints (only if OAuth server is enabled)
 			if globalConfig.OAuthServer.Enabled {
 				r.Route("/oauth/grants", func(r *router) {
@@ -451,6 +458,12 @@ func NewAPIWithVersion(globalConfig *conf.GlobalConfiguration, db *storage.Conne
 				// OAuth 2.1 Authorization endpoints
 				// `/authorize` to initiate OAuth2 authorization code flow where Supatype Auth is the OAuth2 provider
 				r.Get("/authorize", api.oauthServer.OAuthServerAuthorize)
+
+				// The default approval page, a static bundle with its own strict CSP. A project
+				// points a resource at it, or at its own page, with AUTHORIZATION_PAGES.
+				consentPage := oauthserver.ConsentPageHandler()
+				r.chi.Get("/consent", consentPage.ServeHTTP)
+				r.chi.Get("/consent/*", consentPage.ServeHTTP)
 				r.With(api.requireAuthentication).Get("/authorizations/{authorization_id}", api.oauthServer.OAuthServerGetAuthorization)
 				r.With(api.requireAuthentication).Post("/authorizations/{authorization_id}/consent", api.oauthServer.OAuthServerConsent)
 

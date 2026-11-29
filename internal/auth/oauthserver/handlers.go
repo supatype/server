@@ -143,6 +143,12 @@ func (s *Server) OAuthServerClientDynamicRegister(w http.ResponseWriter, r *http
 
 	params.RegistrationType = "dynamic"
 
+	// RFC 7591 has no resource field; a client that names one anyway is refused when that
+	// resource has dynamic registration switched off. Authorize applies the same switch.
+	if err := checkDynamicRegistrationResource(params.Resource, s.config.OAuthServer.DynamicRegistrationResources); err != nil {
+		return apierrors.NewForbiddenError(apierrors.ErrorCodeOAuthDynamicClientRegistrationDisabled, "%s", err.Error())
+	}
+
 	client, plaintextSecret, err := s.registerOAuthServerClient(ctx, &params)
 	if err != nil {
 		return apierrors.NewBadRequestError(apierrors.ErrorCodeValidationFailed, "%s", err.Error())
@@ -556,12 +562,7 @@ func (s *Server) UserListOAuthGrants(w http.ResponseWriter, r *http.Request) err
 		}
 
 		response := UserOAuthGrantResponse{
-			Client: ClientDetailsResponse{
-				ID:      client.ID.String(),
-				Name:    utilities.StringValue(client.ClientName),
-				URI:     utilities.StringValue(client.ClientURI),
-				LogoURI: utilities.StringValue(client.LogoURI),
-			},
+			Client:    newClientDetails(client),
 			Scopes:    consent.GetScopeList(),
 			GrantedAt: consent.GrantedAt,
 		}

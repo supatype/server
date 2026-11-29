@@ -89,7 +89,7 @@ func TestAuthorizationRedirectURL(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			s := &Server{config: &conf.GlobalConfiguration{SiteURL: c.site}}
 			s.config.OAuthServer.AuthorizationPath = c.path
-			require.Equal(t, c.want, s.authorizationRedirectURL("abc"))
+			require.Equal(t, c.want, s.authorizationRedirectURL("abc", ""))
 		})
 	}
 }

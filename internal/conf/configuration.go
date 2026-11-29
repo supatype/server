@@ -81,6 +81,14 @@ type OAuthServerConfiguration struct {
 	// AllowedResources lists the RFC 8707 resource URIs the authorize endpoint accepts. Empty accepts
 	// any absolute URI. Set via SUPATYPE_OAUTH_SERVER_ALLOWED_RESOURCES, comma separated.
 	AllowedResources []string `json:"allowed_resources" split_words:"true"`
+	// AuthorizationPages sends each listed resource to its own approval page. A resource that is
+	// not listed uses AuthorizationPath. Set via SUPATYPE_OAUTH_SERVER_AUTHORIZATION_PAGES, comma
+	// separated resource=url pairs.
+	AuthorizationPages ResourcePages `json:"authorization_pages" split_words:"true"`
+	// DynamicRegistrationResources lists resources for which dynamic client registration is
+	// refused, and for which a self-registered client is refused at authorize. Set via
+	// SUPATYPE_OAUTH_SERVER_DYNAMIC_REGISTRATION_RESOURCES, comma separated.
+	DynamicRegistrationResources []string `json:"dynamic_registration_resources" split_words:"true"`
 	// PlatformConsentToken lets a platform control plane approve or deny an authorization for a
 	// named project user, server to server (Cloud's consent page). Empty leaves those routes
 	// unmounted. Set via SUPATYPE_OAUTH_SERVER_PLATFORM_CONSENT_TOKEN; never serialised.

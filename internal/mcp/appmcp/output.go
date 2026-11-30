@@ -51,13 +51,14 @@ func getOutputSchema(m Model) schema {
 
 func listOutputSchema(m Model) schema {
 	return schema{
-		"type": "object", "required": []string{"records", "nextCursor"},
+		"type": "object", "required": []string{"records"},
 		"properties": schema{
 			"records":    schema{"type": "array", "items": rowSchema(m)},
 			"count":      schema{"type": "integer", "description": "records matching the filter, ignoring limit and offset"},
-			"nextCursor": schema{"type": []string{"string", "null"}, "description": "pass as cursor for the next page, null when there is no more"},
+			"nextCursor": schema{"type": []string{"string", "null"}, "description": "pass as cursor for the next page, null when there is no more or the list cannot be continued with a cursor. Absent when the call used offset"},
+			"order":      schema{"type": "string", "description": "the order used, given when the call named none"},
 			"truncated":  schema{"type": "boolean", "description": "true when records were left off to fit the size cap"},
-			"note":       schema{"type": "string", "description": "present when the answer was cut"},
+			"note":       schema{"type": "string", "description": "present when the answer was cut or cannot be continued with a cursor"},
 		},
 	}
 }
@@ -166,4 +167,24 @@ func filterHint(f Field) string {
 		return *f.Description + " " + hint
 	}
 	return *f.Description + ". " + hint
+}
+
+// recordBytes is the summed size of records already compacted.
+func recordBytes(records []json.RawMessage) int {
+	total := 0
+	for _, r := range records {
+		total += len(r)
+	}
+	return total
+}
+
+// addNote adds a sentence to the answer's note, after what is there, once.
+func addNote(out map[string]any, sentence string) {
+	prev, _ := out["note"].(string)
+	switch {
+	case prev == "":
+		out["note"] = sentence
+	case !strings.Contains(prev, sentence):
+		out["note"] = prev + " " + sentence
+	}
 }

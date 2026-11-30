@@ -32,14 +32,15 @@ type listArgs struct {
 	order  string
 	limit  *int
 	offset *int
+	cursor string
 }
 
 func readListArgs(a toolArgs) (listArgs, error) {
 	var in listArgs
-	if err := a.only("filter", "order", "limit", "offset"); err != nil {
+	if err := a.only("filter", "order", "limit", "offset", "cursor"); err != nil {
 		return in, err
 	}
-	for name, dst := range map[string]any{"filter": &in.filter, "order": &in.order, "limit": &in.limit, "offset": &in.offset} {
+	for name, dst := range map[string]any{"filter": &in.filter, "order": &in.order, "limit": &in.limit, "offset": &in.offset, "cursor": &in.cursor} {
 		if err := a.decode(name, dst); err != nil {
 			return in, err
 		}
@@ -59,21 +60,17 @@ func runList(ctx context.Context, ts toolSet, c mcpserver.Caller, m Model, a too
 	if err != nil {
 		return nil, err
 	}
+	plan, err := planList(ts, c, m, in, q)
+	if err != nil {
+		return nil, err
+	}
+	plan.apply(q)
 	q.Set("select", m.Select())
 	resp, err := ts.gw.rest(ctx, c, m, restCall{method: http.MethodGet, query: q, header: http.Header{"Prefer": {"count=exact"}}})
 	if err != nil {
 		return nil, err
 	}
-	var records []json.RawMessage
-	if err := json.Unmarshal(resp.Body, &records); err != nil {
-		return nil, errors.New("the gateway's answer was not a list of rows")
-	}
-	// nextCursor is null until the keyset cursor lands (contract section 8.3).
-	out := map[string]any{"nextCursor": nil}
-	if total := mcpserver.ParseTotal(resp.Header); total != nil {
-		out["count"] = *total
-	}
-	return out, fitRecords(out, records)
+	return plan.answer(ts, c, resp)
 }
 
 // getSpec is <prefix>_get: one record by its key.

@@ -95,6 +95,7 @@ func build() (http.Handler, *mcpserver.UsageReporter, string, error) {
 func appHandler(cfg *config.MCP, verify, data mcpserver.Upstream, log logrus.FieldLogger, usage mcpserver.SurfaceCounter) (http.Handler, error) {
 	return appmcp.Handler(appmcp.Deps{
 		Tenancy: appTenancy(tenancyOf(cfg), verify), Verify: verify, Data: data, Audit: mcpserver.LogAuditor{Log: log}, Usage: usage,
+		Keys: gatewayKeys(cfg),
 		Limits: appmcp.Limits{
 			PerUserInFlight: cfg.AppMaxCallsPerUser, PerUserPerMinute: cfg.AppCallsPerUserPerMinute,
 			PerProjectInFlight: cfg.AppMaxCallsPerProject,

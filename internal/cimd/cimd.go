@@ -1,0 +1,104 @@
+// Package cimd resolves OAuth Client ID Metadata Documents
+// (draft-ietf-oauth-client-id-metadata-document): a client_id that is an https URL whose content is
+// the client's metadata. The package has no database or configuration dependency so its rules can
+// be tested on their own.
+package cimd
+
+import (
+	"errors"
+	"net/netip"
+	"net/url"
+	"strings"
+	"time"
+)
+
+// Limits from the app MCP contract, section 8.6.
+const (
+	MaxDocumentBytes = 5 * 1024
+	FetchTimeout     = 5 * time.Second
+	MinCacheTTL      = 5 * time.Minute
+	MaxCacheTTL      = 24 * time.Hour
+	MaxNameRunes     = 200
+	maxURLLength     = 2048
+)
+
+// Error is a failure to resolve a client_id URL. Transient failures (network, 5xx) say nothing about
+// the client itself, so a caller can answer them differently from a document that is wrong.
+type Error struct {
+	Message   string
+	Transient bool
+}
+
+func (e *Error) Error() string { return e.Message }
+
+func invalid(msg string) *Error   { return &Error{Message: msg} }
+func transient(msg string) *Error { return &Error{Message: msg, Transient: true} }
+
+// IsClientIDURL reports whether a client_id is shaped like a URL rather than a registered UUID.
+func IsClientIDURL(s string) bool { return strings.Contains(s, "://") }
+
+// ValidateURL checks a client_id URL against the draft's section 3 rules. The string is compared as
+// it was sent: nothing is normalized, so the scheme must already be lower case.
+func ValidateURL(raw string) (*url.URL, error) {
+	if len(raw) > maxURLLength {
+		return nil, errors.New("client_id URL is too long")
+	}
+	if !strings.HasPrefix(raw, "https://") {
+		return nil, errors.New("client_id URL must use the https scheme")
+	}
+	if strings.ContainsAny(raw, `\#`) {
+		return nil, errors.New("client_id URL must not contain a fragment or a backslash")
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return nil, errors.New("client_id is not a valid URL")
+	}
+	if u.User != nil {
+		return nil, errors.New("client_id URL must not contain credentials")
+	}
+	if u.Hostname() == "" {
+		return nil, errors.New("client_id URL must have a host")
+	}
+	if u.Path == "" || u.Path == "/" {
+		return nil, errors.New("client_id URL must have a path other than /")
+	}
+	for _, seg := range strings.Split(u.Path, "/") {
+		if seg == "." || seg == ".." {
+			return nil, errors.New("client_id URL must not contain dot segments")
+		}
+	}
+	return u, nil
+}
+
+// deniedPrefixes are the ranges a metadata fetch must never reach: loopback, private, link-local,
+// unique-local, and the other special-use blocks that are not globally routable.
+var deniedPrefixes = parsePrefixes(
+	"0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12",
+	"192.0.0.0/24", "192.0.2.0/24", "192.88.99.0/24", "192.168.0.0/16", "198.18.0.0/15",
+	"198.51.100.0/24", "203.0.113.0/24", "224.0.0.0/4", "240.0.0.0/4",
+	"::/128", "::1/128", "64:ff9b::/96", "64:ff9b:1::/48", "100::/64", "2001::/23", "2001:db8::/32",
+	"2002::/16", "fc00::/7", "fe80::/10", "fec0::/10", "ff00::/8",
+)
+
+func parsePrefixes(in ...string) []netip.Prefix {
+	out := make([]netip.Prefix, len(in))
+	for i, p := range in {
+		out[i] = netip.MustParsePrefix(p)
+	}
+	return out
+}
+
+// PublicIP reports whether addr is a globally routable unicast address. An IPv4 address carried in an
+// IPv6 one is judged as the IPv4 address.
+func PublicIP(addr netip.Addr) bool {
+	addr = addr.Unmap().WithZone("")
+	if !addr.IsValid() {
+		return false
+	}
+	for _, p := range deniedPrefixes {
+		if p.Contains(addr) {
+			return false
+		}
+	}
+	return true
+}

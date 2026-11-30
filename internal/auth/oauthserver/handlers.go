@@ -588,8 +588,8 @@ func (s *Server) UserRevokeOAuthGrant(w http.ResponseWriter, r *http.Request) er
 		return apierrors.NewBadRequestError(apierrors.ErrorCodeValidationFailed, "client_id query parameter is required")
 	}
 
-	// Parse client_id as UUID
-	clientID, err := uuid.FromString(clientIDStr)
+	// The client_id is a UUID, or the URL of a metadata document client.
+	clientID, err := ClientRowID(clientIDStr)
 	if err != nil {
 		return apierrors.NewBadRequestError(apierrors.ErrorCodeValidationFailed, "invalid client_id format")
 	}

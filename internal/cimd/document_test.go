@@ -1,0 +1,119 @@
+package cimd
+
+import (
+	"strings"
+	"testing"
+)
+
+const testURL = "https://app.example.com/client.json"
+
+func doc(extra string) []byte {
+	base := `"client_id":"` + testURL + `","client_name":"Acme","redirect_uris":["http://127.0.0.1:33418/cb","https://app.example.com/cb"]`
+	if extra != "" {
+		base += "," + extra
+	}
+	return []byte("{" + base + "}")
+}
+
+func TestParseDocumentAccepts(t *testing.T) {
+	d, err := ParseDocument(doc(`"client_uri":"https://app.example.com","token_endpoint_auth_method":"none","grant_types":["authorization_code","refresh_token"],"response_types":["code"],"logo_uri":"https://app.example.com/l.png"`), testURL)
+	if err != nil {
+		t.Fatalf("rejected a good document: %v", err)
+	}
+	if d.ClientID != testURL || d.ClientName != "Acme" || d.ClientURI != "https://app.example.com" {
+		t.Errorf("unexpected document %+v", d)
+	}
+	if !d.HasRedirectURI("https://app.example.com/cb") || d.HasRedirectURI("https://app.example.com/cb/") || d.HasRedirectURI("https://evil.example/cb") {
+		t.Errorf("redirect matching is not exact")
+	}
+	if strings.Join(d.GrantTypes, ",") != "authorization_code,refresh_token" {
+		t.Errorf("grant types = %v", d.GrantTypes)
+	}
+	if d.TokenEndpointAuthMethod != "none" {
+		t.Errorf("auth method = %q", d.TokenEndpointAuthMethod)
+	}
+}
+
+func TestParseDocumentDefaults(t *testing.T) {
+	d, err := ParseDocument(doc(""), testURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.TokenEndpointAuthMethod != "none" {
+		t.Errorf("absent auth method must be none, got %q", d.TokenEndpointAuthMethod)
+	}
+	if strings.Join(d.GrantTypes, ",") != "authorization_code" {
+		t.Errorf("absent grant_types must default to authorization_code, got %v", d.GrantTypes)
+	}
+}
+
+func TestParseDocumentFiltersUnsupportedGrantTypes(t *testing.T) {
+	d, err := ParseDocument(doc(`"grant_types":["authorization_code","urn:ietf:params:oauth:grant-type:device_code"]`), testURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(d.GrantTypes, ",") != "authorization_code" {
+		t.Errorf("grant types = %v", d.GrantTypes)
+	}
+}
+
+func TestParseDocumentRejects(t *testing.T) {
+	cases := map[string][]byte{
+		"client_id mismatch":      []byte(`{"client_id":"https://other.example/c.json","redirect_uris":["https://a.example/cb"]}`),
+		"client_id missing":       []byte(`{"redirect_uris":["https://a.example/cb"]}`),
+		"client_id differs by /":  []byte(`{"client_id":"` + testURL + `/","redirect_uris":["https://a.example/cb"]}`),
+		"no redirect_uris":        []byte(`{"client_id":"` + testURL + `"}`),
+		"empty redirect_uris":     []byte(`{"client_id":"` + testURL + `","redirect_uris":[]}`),
+		"redirect with fragment":  []byte(`{"client_id":"` + testURL + `","redirect_uris":["https://a.example/cb#x"]}`),
+		"redirect not absolute":   []byte(`{"client_id":"` + testURL + `","redirect_uris":["/cb"]}`),
+		"redirect with comma":     []byte(`{"client_id":"` + testURL + `","redirect_uris":["https://a.example/cb,x"]}`),
+		"redirect javascript":     []byte(`{"client_id":"` + testURL + `","redirect_uris":["javascript:alert(1)"]}`),
+		"client_secret":           doc(`"client_secret":"s3cret"`),
+		"client_secret null":      doc(`"client_secret":null`),
+		"client_secret_expires":   doc(`"client_secret_expires_at":0`),
+		"secret basic":            doc(`"token_endpoint_auth_method":"client_secret_basic"`),
+		"secret post":             doc(`"token_endpoint_auth_method":"client_secret_post"`),
+		"secret jwt":              doc(`"token_endpoint_auth_method":"client_secret_jwt"`),
+		"private_key_jwt":         doc(`"token_endpoint_auth_method":"private_key_jwt"`),
+		"methods lists secret":    doc(`"token_endpoint_auth_methods_supported":["client_secret_basic","none"]`),
+		"methods without none":    doc(`"token_endpoint_auth_methods_supported":["private_key_jwt"]`),
+		"jwks and jwks_uri":       doc(`"jwks":{"keys":[]},"jwks_uri":"https://a.example/jwks"`),
+		"private key in jwks":     doc(`"jwks":{"keys":[{"kty":"RSA","n":"x","e":"AQAB","d":"priv"}]}`),
+		"grant types none usable": doc(`"grant_types":["client_credentials"]`),
+		"response types none":     doc(`"response_types":["token"]`),
+		"not json":                []byte(`<html>`),
+		"array":                   []byte(`[]`),
+		"trailing data":           append(doc(""), []byte(` {}`)...),
+		"name not a string":       doc(`"client_name":5`),
+		"too many redirects":      []byte(`{"client_id":"` + testURL + `","redirect_uris":[` + strings.TrimSuffix(strings.Repeat(`"https://a.example/cb",`, 40), ",") + `]}`),
+	}
+	for name, body := range cases {
+		if _, err := ParseDocument(body, testURL); err == nil {
+			t.Errorf("%s: accepted, want rejection", name)
+		}
+	}
+}
+
+func TestParseDocumentCleansDisplayFields(t *testing.T) {
+	// The JSON escape for U+202E (a right-to-left override) is spelled with a placeholder so the
+	// source carries no invisible character.
+	extra := strings.ReplaceAll(`"client_name":"  Acme\u0000<BIDI> Corp\n  ","client_uri":"javascript:alert(1)"`, "<BIDI>", `\`+`u202e`)
+	d, err := ParseDocument(doc(extra), testURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.ClientName != "Acme Corp" {
+		t.Errorf("client_name = %q, want control and bidi characters removed", d.ClientName)
+	}
+	if d.ClientURI != "" {
+		t.Errorf("client_uri = %q, want a non-https URI dropped", d.ClientURI)
+	}
+	long := strings.Repeat("a", 500)
+	d, err = ParseDocument(doc(`"client_name":"`+long+`"`), testURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := len([]rune(d.ClientName)); n != MaxNameRunes {
+		t.Errorf("client_name length = %d, want %d", n, MaxNameRunes)
+	}
+}

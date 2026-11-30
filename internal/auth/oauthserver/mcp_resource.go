@@ -99,9 +99,12 @@ func checkDynamicRegistrationResource(resource string, listed []string) error {
 
 // checkClientMayUseResource keeps the registration switch from being walked around: a dynamic
 // registration request carries no resource in RFC 7591, so a self-registered client is also refused
-// when it asks to authorize against a resource that has dynamic registration switched off.
+// when it asks to authorize against a resource that has dynamic registration switched off. A
+// metadata document client never went through the registration endpoint, so the switch does not
+// apply to it.
 func checkClientMayUseResource(client *models.OAuthServerClient, resource string, listed []string) error {
-	if !resourceListed(resource, listed) || clientVerified(client) {
+	if !resourceListed(resource, listed) || clientVerified(client) ||
+		client.RegistrationType == models.OAuthServerRegistrationMetadataDocument {
 		return nil
 	}
 	return &authorizeError{
@@ -113,7 +116,7 @@ func checkClientMayUseResource(client *models.OAuthServerClient, resource string
 // clientVerified is true for a client an administrator registered, false for a self-registered one.
 // The approval page shows the second kind as unverified.
 func clientVerified(client *models.OAuthServerClient) bool {
-	return client.RegistrationType == "manual"
+	return client.RegistrationType == models.OAuthServerRegistrationManual
 }
 
 // authorizationPageFor is the approval page for a resource: its own entry, else the
@@ -144,10 +147,20 @@ func absoluteHTTPPage(page string) (*url.URL, bool) {
 // newClientDetails is the client as an approval page or grant list shows it.
 func newClientDetails(c *models.OAuthServerClient) ClientDetailsResponse {
 	return ClientDetailsResponse{
-		ID:       c.ID.String(),
-		Name:     utilities.StringValue(c.ClientName),
-		URI:      utilities.StringValue(c.ClientURI),
-		LogoURI:  utilities.StringValue(c.LogoURI),
-		Verified: clientVerified(c),
+		ID:               clientIDOf(c),
+		Name:             utilities.StringValue(c.ClientName),
+		URI:              utilities.StringValue(c.ClientURI),
+		LogoURI:          utilities.StringValue(c.LogoURI),
+		Verified:         clientVerified(c),
+		RegistrationType: c.RegistrationType,
 	}
+}
+
+// clientIDOf is the client_id the client itself uses: the metadata document URL for a metadata
+// document client, the row UUID for any other.
+func clientIDOf(c *models.OAuthServerClient) string {
+	if c.MetadataURL != nil && *c.MetadataURL != "" {
+		return *c.MetadataURL
+	}
+	return c.ID.String()
 }

@@ -9,7 +9,6 @@ import (
 	"strings"
 
 	"github.com/go-chi/chi/v5"
-	"github.com/gofrs/uuid"
 	"github.com/supatype/server/internal/auth/apierrors"
 	"github.com/supatype/server/internal/auth/models"
 	"github.com/supatype/server/internal/auth/shared"
@@ -48,6 +47,7 @@ type AuthorizationDetailsResponse struct {
 
 // ClientDetailsResponse represents client details in authorization response
 type ClientDetailsResponse struct {
+	// ID is the client_id the client uses: a UUID, or the metadata document URL.
 	ID      string `json:"id"`
 	Name    string `json:"name,omitempty"`
 	URI     string `json:"uri,omitempty"`
@@ -55,6 +55,11 @@ type ClientDetailsResponse struct {
 	// Verified is true for a client an administrator registered and false for one that registered
 	// itself, so the approval page can warn about the second kind.
 	Verified bool `json:"verified"`
+	// RegistrationType is how the client came to exist: "manual" (an administrator registered it),
+	// "dynamic" (it registered itself) or "metadata_document" (its client_id is a URL the server
+	// fetched). The approval page marks "dynamic" as unverified, and shows a "metadata_document"
+	// client by the host of its ID, which is that URL.
+	RegistrationType string `json:"registration_type"`
 }
 
 // UserDetailsResponse represents user details in authorization response
@@ -114,18 +119,9 @@ func (s *Server) OAuthServerAuthorize(w http.ResponseWriter, r *http.Request) er
 		return err
 	}
 
-	// Parse client_id as UUID
-	clientID, err := uuid.FromString(params.ClientID)
+	client, err := s.authorizeClient(ctx, params)
 	if err != nil {
-		return apierrors.NewBadRequestError(apierrors.ErrorCodeOAuthClientNotFound, "invalid client_id format")
-	}
-
-	client, err := s.getOAuthServerClient(ctx, clientID)
-	if err != nil {
-		if models.IsNotFoundError(err) {
-			return apierrors.NewBadRequestError(apierrors.ErrorCodeOAuthClientNotFound, "invalid client_id")
-		}
-		return apierrors.NewInternalServerError("error validating client").WithInternalError(err)
+		return err
 	}
 
 	// validate redirect_uri matches client's registered URIs

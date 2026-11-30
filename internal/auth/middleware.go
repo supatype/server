@@ -14,12 +14,12 @@ import (
 	"time"
 
 	chimiddleware "github.com/go-chi/chi/v5/middleware"
-	"github.com/gofrs/uuid"
 	"github.com/sirupsen/logrus"
 	"github.com/supatype/server/internal/auth/apierrors"
 	"github.com/supatype/server/internal/auth/models"
 	"github.com/supatype/server/internal/auth/oauthserver"
 	"github.com/supatype/server/internal/auth/shared"
+	"github.com/supatype/server/internal/cimd"
 	"github.com/supatype/server/internal/observability"
 	"github.com/supatype/server/internal/security"
 	"github.com/supatype/server/internal/stff"
@@ -124,8 +124,8 @@ func (a *API) requireOAuthClientAuth(w http.ResponseWriter, r *http.Request) (co
 		return ctx, nil
 	}
 
-	// Parse client_id as UUID
-	clientUUID, err := uuid.FromString(creds.ClientID)
+	// client_id is a UUID, or the URL of a metadata document client
+	clientUUID, err := oauthserver.ClientRowID(creds.ClientID)
 	if err != nil {
 		return nil, apierrors.NewBadRequestError(apierrors.ErrorCodeInvalidCredentials, "Invalid client_id format")
 	}
@@ -509,4 +509,13 @@ func timeoutMiddleware(timeout time.Duration) func(http.Handler) http.Handler {
 			}
 		})
 	}
+}
+
+// limitClientIDMetadataFetch rate limits an authorization request whose client_id is a URL, because
+// serving it makes this server fetch that URL. A registered client's request is not limited here.
+func (a *API) limitClientIDMetadataFetch(w http.ResponseWriter, r *http.Request) (context.Context, error) {
+	if !cimd.IsClientIDURL(r.URL.Query().Get("client_id")) {
+		return r.Context(), nil
+	}
+	return r.Context(), a.performRateLimiting(a.limiterOpts.OAuthClientMetadata, r)
 }

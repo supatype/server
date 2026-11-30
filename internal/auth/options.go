@@ -51,6 +51,9 @@ type LimiterOptions struct {
 	SAMLAssertion       *limiter.Limiter
 	Web3                *limiter.Limiter
 	OAuthClientRegister *limiter.Limiter
+	// OAuthClientMetadata limits the authorization requests that make the server fetch a client's
+	// metadata document, since the URL is the caller's to choose.
+	OAuthClientMetadata *limiter.Limiter
 }
 
 func (lo *LimiterOptions) apply(a *API) { a.limiterOpts = lo }
@@ -85,6 +88,7 @@ func NewLimiterOptions(gc *conf.GlobalConfiguration) *LimiterOptions {
 	o.User = newPerClientLimiter(gc.RateLimitOtp)
 	o.Signups = newPerClientLimiter(gc.RateLimitOtp)
 	o.OAuthClientRegister = newPerClientLimiter(gc.RateLimitOAuthDynamicClientRegister)
+	o.OAuthClientMetadata = newPerClientLimiter(gc.RateLimitOAuthDynamicClientRegister)
 
 	return o
 }

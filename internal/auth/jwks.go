@@ -56,6 +56,11 @@ type OpenIDConfigurationResponse struct {
 	TokenEndpointAuthMethodsSupported []string `json:"token_endpoint_auth_methods_supported"`
 	ClaimsSupported                   []string `json:"claims_supported,omitempty"`       // OIDC-specific
 	CodeChallengeMethodsSupported     []string `json:"code_challenge_methods_supported"` // OAuth 2.1/PKCE
+
+	// ClientIDMetadataDocumentSupported tells clients a client_id may be the https URL of a Client ID
+	// Metadata Document (draft-ietf-oauth-client-id-metadata-document), which is how MCP clients
+	// identify themselves without registering first.
+	ClientIDMetadataDocumentSupported bool `json:"client_id_metadata_document_supported"`
 }
 
 // WellKnownOpenID handles both OIDC Discovery and OAuth 2.0 Authorization Server Metadata endpoints
@@ -121,6 +126,7 @@ func buildOpenIDConfiguration(config *conf.GlobalConfiguration) OpenIDConfigurat
 		IDTokenSigningAlgValuesSupported:  idTokenAlgs,
 		TokenEndpointAuthMethodsSupported: []string{"client_secret_basic", "client_secret_post", "none"},
 		CodeChallengeMethodsSupported:     []string{"S256", "plain"},
+		ClientIDMetadataDocumentSupported: true,
 		ScopesSupported:                   discoveryScopes(canSignIDTokens),
 
 		// OIDC Standard Claims

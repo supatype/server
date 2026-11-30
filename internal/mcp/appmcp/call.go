@@ -24,6 +24,8 @@ type toolSet struct {
 	limits *callLimits
 	// keys is where the gateway key comes from, for signing list cursors. Nil leaves cursors off.
 	keys mcpserver.GatewayKeys
+	// caps are the limits this call is held to: the project's own, within the platform ceiling.
+	caps Limits
 }
 
 // toolSpec is one tool: how it is described to a client and what it does. model and op say what a
@@ -82,7 +84,7 @@ func (ts toolSet) invoke(ctx context.Context, c mcpserver.Caller, spec toolSpec,
 		ts.audit.Record(entry)
 	}()
 
-	release, refused := ts.limits.admit(c, start)
+	release, refused := ts.limits.admit(c, start, ts.caps)
 	if refused != "" {
 		entry.Result = mcpserver.ResultThrottled
 		return toolError(errors.New(refused))

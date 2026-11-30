@@ -94,11 +94,15 @@ func build() (http.Handler, *mcpserver.UsageReporter, string, error) {
 // MCP, with its own per-user and per-project caps.
 func appHandler(cfg *config.MCP, verify, data mcpserver.Upstream, log logrus.FieldLogger, usage mcpserver.SurfaceCounter) (http.Handler, error) {
 	return appmcp.Handler(appmcp.Deps{
-		Tenancy: appTenancy(tenancyOf(cfg), verify), Verify: verify, Data: data, Audit: mcpserver.LogAuditor{Log: log}, Usage: usage,
+		Tenancy: appTenancy(tenancyOf(cfg), verify), Verify: verify, Data: data, Audit: mcpserver.LogAuditor{Log: log}, Usage: usage, Log: log,
 		Keys: gatewayKeys(cfg),
 		Limits: appmcp.Limits{
 			PerUserInFlight: cfg.AppMaxCallsPerUser, PerUserPerMinute: cfg.AppCallsPerUserPerMinute,
 			PerProjectInFlight: cfg.AppMaxCallsPerProject,
+		},
+		Ceilings: appmcp.Limits{
+			PerUserInFlight: cfg.AppMaxCallsPerUserCeiling, PerUserPerMinute: cfg.AppCallsPerUserPerMinuteCeiling,
+			PerProjectInFlight: cfg.AppMaxCallsPerProjectCeiling,
 		},
 	})
 }

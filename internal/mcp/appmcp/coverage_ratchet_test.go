@@ -69,7 +69,7 @@ func modelNamed(t *testing.T, name string) Model {
 // toolsOver is a tool set whose data calls go to up.
 func toolsOver(up mcpserver.Upstream) toolSet {
 	return toolSet{
-		gw: gatewayClient{verify: up, data: up}, audit: &recordingAuditor{}, clock: time.Now, limits: newCallLimits(DefaultLimits()),
+		gw: gatewayClient{verify: up, data: up}, audit: &recordingAuditor{}, clock: time.Now, limits: newCallLimits(), caps: DefaultLimits(),
 	}
 }
 
@@ -570,13 +570,13 @@ func TestTheModelsAnswerFailingRefusesTheRequest(t *testing.T) {
 }
 
 func TestRateWindowSweepsKeysWithNoRecentCall(t *testing.T) {
-	w := newRateWindow(5)
+	w := newRateWindow()
 	now := time.Now()
 	for i := range sweepAt {
 		w.calls[strings.Repeat("x", i+1)] = []time.Time{now.Add(-2 * time.Minute)}
 	}
 	w.calls["live"] = []time.Time{now.Add(-10 * time.Second)}
-	if !w.allow("new", now) {
+	if !w.allow("new", now, 5) {
 		t.Fatal("a call within the rate was refused")
 	}
 	if len(w.calls) != 2 {
@@ -588,9 +588,9 @@ func TestRateWindowSweepsKeysWithNoRecentCall(t *testing.T) {
 }
 
 func TestRateWindowWithNoMaximumAllowsEverything(t *testing.T) {
-	w := newRateWindow(0)
+	w := newRateWindow()
 	for range 1000 {
-		if !w.allow("k", time.Now()) {
+		if !w.allow("k", time.Now(), 0) {
 			t.Fatal("refused with no limit set")
 		}
 	}
@@ -600,13 +600,13 @@ func TestRateWindowWithNoMaximumAllowsEverything(t *testing.T) {
 }
 
 func TestOnlyFreshCallsCountAgainstTheRate(t *testing.T) {
-	w := newRateWindow(2)
+	w := newRateWindow()
 	now := time.Now()
-	first, second, third := w.allow("k", now), w.allow("k", now), w.allow("k", now)
+	first, second, third := w.allow("k", now, 2), w.allow("k", now, 2), w.allow("k", now, 2)
 	if !first || !second || third {
 		t.Fatalf("calls 1 to 3 in a minute = %v %v %v, want the third refused", first, second, third)
 	}
-	if !w.allow("k", now.Add(2*time.Minute)) {
+	if !w.allow("k", now.Add(2*time.Minute), 2) {
 		t.Fatal("calls older than a minute must not count")
 	}
 }

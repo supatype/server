@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 )
 
@@ -136,5 +137,26 @@ func TestMCPAppRoundTrips(t *testing.T) {
 	}
 	if !back.MCPApp.Disabled("Note", "read") || back.MCPApp.Disabled("Task", "read") || !back.MCPApp.Disabled("Task", "delete") {
 		t.Errorf("the switch did not survive a round trip: %s", out)
+	}
+}
+
+func TestMCPAppLimitsAreReadAndAnsweredWithTheModels(t *testing.T) {
+	var m RouteManifest
+	src := `{"mcp_app":{"enabled":true,"models":[],"limits":{"per_user_in_flight":3,"per_project_in_flight":9}}}`
+	if err := json.Unmarshal([]byte(src), &m); err != nil {
+		t.Fatal(err)
+	}
+	l := m.MCPApp.Limits
+	if l == nil || l.PerUserInFlight != 3 || l.PerUserPerMinute != 0 || l.PerProjectInFlight != 9 {
+		t.Fatalf("limits = %+v", l)
+	}
+	out, _ := json.Marshal(m.MCPApp.ModelsAnswer())
+	if !strings.Contains(string(out), `"limits":{"per_user_in_flight":3,"per_project_in_flight":9}`) {
+		t.Errorf("the models answer does not carry the limits: %s", out)
+	}
+	m.MCPApp.Limits = nil
+	out, _ = json.Marshal(m.MCPApp.ModelsAnswer())
+	if strings.Contains(string(out), "limits") {
+		t.Errorf("an app with no limits answers a limits key: %s", out)
 	}
 }

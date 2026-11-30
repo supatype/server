@@ -57,6 +57,8 @@ type Manifest struct {
 	Name         string  `json:"name"`
 	Instructions string  `json:"instructions"`
 	Models       []Model `json:"models"`
+	// Limits are the caps the project asked for. Absent keys are the deployment default.
+	Limits ManifestLimits `json:"limits"`
 }
 
 // Prefix is what the model's tool names start with: the developer's, else the table name.

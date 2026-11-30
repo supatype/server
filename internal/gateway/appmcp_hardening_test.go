@@ -70,3 +70,32 @@ func TestAnAppTokenIsRefusedWhenThereIsNoSessionCheck(t *testing.T) {
 		t.Fatalf("status %d %s, want 503", rec.Code, rec.Body.String())
 	}
 }
+
+func TestKeyExchangesAreLimitedPerClientAddress(t *testing.T) {
+	a := newAppRig(t, appManifest())
+	from := func(ip string) func(*http.Request) {
+		return func(req *http.Request) { req.Header.Set("X-Supatype-Client-Ip", ip) }
+	}
+	bad := keyBody("stmcp_" + "x")
+	for i := 0; i < keyExchangeBurst; i++ {
+		if code, _ := postKey(a, bad, from("203.0.113.9")); code != http.StatusUnauthorized {
+			t.Fatalf("attempt %d: status %d, want 401 invalid_key", i, code)
+		}
+	}
+	if code, body := postKey(a, bad, from("203.0.113.9")); code != http.StatusTooManyRequests || body["error"] != "rate_limited" {
+		t.Fatalf("over the burst: status %d %v, want 429", code, body)
+	}
+	if code, _ := postKey(a, bad, from("203.0.113.10")); code != http.StatusUnauthorized {
+		t.Fatalf("another client must have its own allowance: status %d", code)
+	}
+}
+
+func TestAnUnprovenKeyExchangeDoesNotSpendAClientsAllowance(t *testing.T) {
+	a := newAppRig(t, appManifest())
+	for i := 0; i < keyExchangeBurst+5; i++ {
+		rec := a.do(http.MethodPost, "/app-mcp/auth/key", func(req *http.Request) { req.Header.Set("X-Supatype-Client-Ip", "203.0.113.9") })
+		if rec.Code == http.StatusTooManyRequests {
+			t.Fatal("an unproven call was counted against the client")
+		}
+	}
+}

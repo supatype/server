@@ -93,6 +93,11 @@ func (a *appMCP) exchangeKey(w http.ResponseWriter, r *http.Request) {
 		writeAppRefusal(w, unauthorized("The app MCP's proof is required"))
 		return
 	}
+	if !a.keyLimit.allow(keyClient(r), a.now()) {
+		w.Header().Set("Retry-After", "3")
+		utilities.WriteJSON(w, http.StatusTooManyRequests, map[string]string{"error": "rate_limited"})
+		return
+	}
 	if _, on := a.app(r); !on {
 		writeAppOff(w)
 		return

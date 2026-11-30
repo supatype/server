@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"strings"
 	"time"
@@ -165,7 +166,7 @@ func (e *endpoint) exchangeKey(w http.ResponseWriter, r *http.Request, p mcpserv
 	if !isAPIKey(bearer) {
 		return r, true
 	}
-	id := mcpserver.Identity{Project: p, TenantHeaders: mcpserver.TenantHeadersOf(r), Surface: mcpserver.SurfaceApp}
+	id := mcpserver.Identity{Project: p, TenantHeaders: mcpserver.TenantHeadersOf(r), Surface: mcpserver.SurfaceApp, ClientIP: clientIPOf(r)}
 	tok, err := e.keys.exchange(r.Context(), id, bearer)
 	if err != nil {
 		writeRefusal(w, p, err)
@@ -303,4 +304,24 @@ func writeRefusal(w http.ResponseWriter, p mcpserver.Project, err error) {
 	default:
 		mcpserver.WriteJSONError(w, http.StatusServiceUnavailable, "gateway_unavailable", mcpserver.ErrGatewayUnavailable.Error())
 	}
+}
+
+// clientIPOf is the address of the client, as the proxy in front of the MCP saw it: the last valid
+// entry of X-Forwarded-For, which is the one that proxy appended (the entries before it are whatever
+// the client sent), else the connection's own address.
+func clientIPOf(r *http.Request) string {
+	parts := strings.Split(r.Header.Get("X-Forwarded-For"), ",")
+	for i := len(parts) - 1; i >= 0; i-- {
+		if ip := net.ParseIP(strings.TrimSpace(parts[i])); ip != nil {
+			return ip.String()
+		}
+	}
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return ""
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		return ip.String()
+	}
+	return ""
 }

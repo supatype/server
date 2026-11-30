@@ -31,6 +31,9 @@ type Identity struct {
 	Surface Surface
 	// Expires is the token's exp. Nothing about the caller is cached past it.
 	Expires time.Time
+	// ClientIP is the address of the client that made the request, as the proxy in front saw it. Empty
+	// when unknown.
+	ClientIP string
 }
 
 // accessClaims are the parts of a supatype-auth access token this service reads.

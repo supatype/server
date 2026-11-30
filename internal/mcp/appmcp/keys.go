@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/supatype/server/internal/mcp/mcpserver"
+	"github.com/supatype/server/internal/mcpproof"
 )
 
 // keyPrefix starts every per-user API key (contract section 3).
@@ -91,8 +92,13 @@ type exchangeAnswer struct {
 // its own audience, and carries no bearer, so the proof is made over an empty token.
 func (k *keyExchanger) ask(ctx context.Context, id mcpserver.Identity, key string) (string, time.Duration, error) {
 	body, _ := json.Marshal(map[string]string{"key": key, "resource": appResource(id.Project)})
+	var header http.Header
+	if id.ClientIP != "" {
+		header = http.Header{mcpproof.ClientIPHeader: {id.ClientIP}}
+	}
 	resp, err := k.up.Do(ctx, mcpserver.UpstreamRequest{
 		Gateway: id.Gateway, TenantHeaders: id.TenantHeaders, Method: http.MethodPost, Path: keyPath, Body: body, ProveWithoutToken: true,
+		Header: header,
 	})
 	if err := gatewayFailure(err, key); err != nil {
 		return "", 0, err

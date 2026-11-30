@@ -51,6 +51,7 @@ type appMCP struct {
 	restSchema  func(*http.Request) string
 	sessions    studioauth.SessionCheck
 	keys        MCPKeyStore
+	keyLimit    *clientLimiter
 	now         func() time.Time
 }
 
@@ -66,6 +67,7 @@ func newAppMCP(d *Deps) *appMCP {
 		restSchema:  d.RestSchema,
 		sessions:    d.Studio.SessionCheck,
 		keys:        d.MCPKeys,
+		keyLimit:    newClientLimiter(keyExchangeBurst, keyExchangeRefill),
 		now:         time.Now,
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/supatype/server/internal/mcp/mcpserver"
@@ -36,27 +37,75 @@ func OriginsSource(up mcpserver.Upstream, clock func() time.Time) func(*http.Req
 		if hosts, ok := cache.Get(key); ok {
 			return hosts
 		}
-		hosts, ok := askOrigins(r.Context(), up, gateway, mcpserver.TenantHeadersOf(r))
+		answer, ok := askOrigins(r.Context(), up, gateway, mcpserver.TenantHeadersOf(r))
 		if !ok {
 			return ""
 		}
+		hosts := mcpserver.JoinHosts(answer.Origins...)
 		cache.Put(key, hosts, cache.Now().Add(originsTTL))
 		return hosts
 	}
 }
 
-func askOrigins(ctx context.Context, up mcpserver.Upstream, gateway string, headers http.Header) (string, bool) {
+// originsAnswer is the part of the gateway's /app-mcp/origins answer this service reads. Name is the
+// app's own name (mcp_app.name), present only while the app MCP is on and the app named itself.
+type originsAnswer struct {
+	Origins []string `json:"origins"`
+	Name    string   `json:"name"`
+}
+
+func askOrigins(ctx context.Context, up mcpserver.Upstream, gateway string, headers http.Header) (originsAnswer, bool) {
 	resp, err := up.Do(ctx, mcpserver.UpstreamRequest{
 		Gateway: gateway, TenantHeaders: headers, Method: http.MethodGet, Path: originsPath, ProveWithoutToken: true,
 	})
 	if err != nil || resp.Status != http.StatusOK {
-		return "", false
+		return originsAnswer{}, false
 	}
-	var answer struct {
-		Origins []string `json:"origins"`
-	}
+	var answer originsAnswer
 	if json.Unmarshal(resp.Body, &answer) != nil {
-		return "", false
+		return originsAnswer{}, false
 	}
-	return mcpserver.JoinHosts(answer.Origins...), true
+	return answer, true
+}
+
+// resourceNameFallback names the resource when the app has not named itself or the gateway cannot say.
+const resourceNameFallback = "Supatype app MCP"
+
+type nameKey struct {
+	tenant  mcpserver.Tenant
+	gateway string
+}
+
+// nameSource is the app's own name for the metadata document, which has no token and so cannot read
+// /app-mcp/models. It comes from the same unauthenticated gateway answer as the origins and is kept per
+// project for originsTTL. Only an answer is kept, so a failure is retried on the next request, and a
+// failure never delays or fails the document: the fallback is used.
+type nameSource struct {
+	up    mcpserver.Upstream
+	cache *mcpserver.TTLCache[nameKey, string]
+}
+
+func newNameSource(up mcpserver.Upstream, clock func() time.Time) *nameSource {
+	return &nameSource{up: up, cache: mcpserver.NewTTLCache[nameKey, string](originsLimit, clock)}
+}
+
+func (n *nameSource) name(r *http.Request, p mcpserver.Project) string {
+	key := nameKey{tenant: p.Tenant, gateway: p.Gateway}
+	if name, ok := n.cache.Get(key); ok {
+		return nameOrFallback(name)
+	}
+	answer, ok := askOrigins(r.Context(), n.up, p.Gateway, mcpserver.TenantHeadersOf(r))
+	if !ok {
+		return resourceNameFallback
+	}
+	name := strings.TrimSpace(answer.Name)
+	n.cache.Put(key, name, n.cache.Now().Add(originsTTL))
+	return nameOrFallback(name)
+}
+
+func nameOrFallback(name string) string {
+	if name == "" {
+		return resourceNameFallback
+	}
+	return name
 }

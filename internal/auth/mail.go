@@ -561,7 +561,8 @@ func (a *API) sendEmailChange(r *http.Request, tx *storage.Connection, u *models
 
 // sendEmailError is what a function that sends an email returns for the error
 // sendEmail gave it: nil when the email went out, a 429 when the email rate
-// limit was hit, an HTTPError as it is, and otherwise a 500 with message.
+// limit was hit, an HTTPError as it is, a 422 when the provider permanently refused the address, and
+// otherwise a 500 with message.
 func sendEmailError(err error, message string) error {
 	if err == nil {
 		return nil
@@ -570,6 +571,10 @@ func sendEmailError(err error, message string) error {
 		return apierrors.NewTooManyRequestsError(apierrors.ErrorCodeOverEmailSendRateLimit, "%s", EmailRateLimitExceeded.Error())
 	} else if herr, ok := err.(*HTTPError); ok {
 		return herr
+	}
+	if refusedRecipient(err) {
+		return apierrors.NewUnprocessableEntityError(apierrors.ErrorCodeEmailAddressNotDeliverable,
+			"The email address was refused by the email provider. Check the address and try again.").WithInternalError(err)
 	}
 	return apierrors.NewInternalServerError("%s", message).WithInternalError(err)
 }

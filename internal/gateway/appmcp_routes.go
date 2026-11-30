@@ -225,13 +225,19 @@ func buildAppMCPOrigins(d *Deps) http.Handler { return http.HandlerFunc(d.appMCP
 // listOrigins answers GET /app-mcp/origins: the origins of the project's allowed app resources
 // (the platform host's is not repeated), so the MCP can tell which host a request arrived on is the
 // project's own before any token exists. It takes no bearer, so it checks the proof itself, over an
-// empty token. It answers whether or not the app MCP is on: the origins say nothing about the app.
+// empty token. It answers whether or not the app MCP is on: the origins say nothing about the app. The
+// app's own name rides along while it is on, for the MCP's public metadata, which has no token to read
+// /app-mcp/models with.
 func (a *appMCP) listOrigins(w http.ResponseWriter, r *http.Request) {
 	if !a.proofValid(r) {
 		writeAppRefusal(w, unauthorized("The app MCP's proof is required"))
 		return
 	}
-	utilities.WriteJSON(w, http.StatusOK, map[string][]string{"origins": a.appOrigins})
+	answer := map[string]any{"origins": a.appOrigins}
+	if app, on := a.app(r); on && app.Name != "" {
+		answer["name"] = app.Name
+	}
+	utilities.WriteJSON(w, http.StatusOK, answer)
 }
 
 // appOriginsOf is the normalised, distinct origins of the app resources (path /mcp/v1) in resources.

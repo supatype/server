@@ -66,3 +66,21 @@ func TestOriginsRouteRefusesACallWithoutTheProof(t *testing.T) {
 		t.Fatalf("wrong key: status %d, want 401", rec.Code)
 	}
 }
+
+// The origins answer also carries the app's own name, for the MCP's public metadata document, which
+// has no token to read /app-mcp/models with. Only an app that is on has one.
+func TestOriginsRouteCarriesTheAppName(t *testing.T) {
+	code, body := getOrigins(newAppRig(t, appManifest()))
+	if code != http.StatusOK || body["name"] != "Acme Tasks" {
+		t.Fatalf("status %d name %v, want the app's name", code, body["name"])
+	}
+}
+
+func TestOriginsRouteHasNoNameWhenTheAppIsOff(t *testing.T) {
+	m := appManifest()
+	m.MCPApp.Enabled = false
+	code, body := getOrigins(newAppRig(t, m))
+	if _, has := body["name"]; code != http.StatusOK || has {
+		t.Fatalf("status %d body %v, want no name for an app that is off", code, body)
+	}
+}

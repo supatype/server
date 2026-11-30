@@ -62,12 +62,12 @@ func TestMetadataOnACustomDomainNamesItWhenTheGatewayListsIt(t *testing.T) {
 		t.Fatalf("resource = %q, want the custom domain's", got)
 	}
 	reqs := g.seen("/app-mcp/origins")
-	if len(reqs) != 1 || !reqs[0].Proved || reqs[0].Auth != "" {
-		t.Fatalf("origins calls %+v, want one proven call with no token", reqs)
+	if len(reqs) != 2 || !reqs[0].Proved || reqs[0].Auth != "" || !reqs[1].Proved || reqs[1].Auth != "" {
+		t.Fatalf("origins calls %+v, want two proven calls with no token (the hosts, and the app name)", reqs)
 	}
 	// A second request is served from the cache.
 	resourceOf(t, h, customDomain)
-	if n := len(g.seen("/app-mcp/origins")); n != 1 {
+	if n := len(g.seen("/app-mcp/origins")); n != 2 {
 		t.Fatalf("origins asked %d times, want it cached", n)
 	}
 }
@@ -107,12 +107,13 @@ func TestTheFirstChallengeOnACustomDomainNamesItsMetadata(t *testing.T) {
 	}
 }
 
-func TestAPlatformHostRequestNeverAsksForOrigins(t *testing.T) {
+func TestAPlatformHostRequestNeverAsksForHosts(t *testing.T) {
 	g, h := headerRig(t)
 	if got := resourceOf(t, h, "proj1.example.test"); got != testOrigin+"/mcp/v1" {
 		t.Fatalf("resource = %q", got)
 	}
-	if n := len(g.seen("/app-mcp/origins")); n != 0 {
-		t.Fatalf("origins asked %d times on the platform host", n)
+	// The one call is the app name, which the metadata reads. The hosts are not asked for.
+	if n := len(g.seen("/app-mcp/origins")); n != 1 {
+		t.Fatalf("origins asked %d times on the platform host, want only the name read", n)
 	}
 }

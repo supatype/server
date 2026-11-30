@@ -104,6 +104,7 @@ const (
 	ErrorCodeInvalidCredentials                     ErrorCode = "invalid_credentials"
 	ErrorCodeEmailAddressNotAuthorized              ErrorCode = "email_address_not_authorized"
 	ErrorCodeEmailAddressInvalid                    ErrorCode = "email_address_invalid"
+	ErrorCodeEmailAddressNotDeliverable             ErrorCode = "email_address_not_deliverable"
 	ErrorCodeWeb3ProviderDisabled                   ErrorCode = "web3_provider_disabled"
 	ErrorCodeWeb3UnsupportedChain                   ErrorCode = "web3_unsupported_chain"
 	ErrorCodeOAuthDynamicClientRegistrationDisabled ErrorCode = "oauth_dynamic_client_registration_disabled"

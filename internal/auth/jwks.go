@@ -74,13 +74,16 @@ func (a *API) WellKnownOpenID(w http.ResponseWriter, r *http.Request) error {
 // be signed, so a client reading the document is not invited to ask for it. The shared list is
 // copied, never edited in place.
 func discoveryScopes(canSignIDTokens bool) []string {
-	scopes := make([]string, 0, len(models.SupportedOAuthScopes))
+	scopes := make([]string, 0, len(models.SupportedOAuthScopes)+2)
 	for _, scope := range models.SupportedOAuthScopes {
 		if scope == models.ScopeOpenID && !canSignIDTokens {
 			continue
 		}
 		scopes = append(scopes, scope)
 	}
+	// The server grants the app MCP scopes for any app MCP resource, so a client reading this
+	// document is told about them.
+	scopes = append(scopes, models.ScopeMCPRead, models.ScopeMCPWrite)
 	return scopes
 }
 

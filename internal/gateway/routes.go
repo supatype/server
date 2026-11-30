@@ -255,7 +255,6 @@ func Routes() []Route {
 		{Pattern: "/app-mcp/models", Verb: GET, Build: buildAppMCPModels},
 		{Pattern: "/app-mcp/auth/key", Verb: POST, Build: buildAppMCPKey},
 		{Pattern: "/app-mcp/origins", Verb: GET, Build: buildAppMCPOrigins},
-		{Pattern: "/app-mcp/origins", Verb: GET, Build: buildAppMCPOrigins},
 		{
 			Pattern: "/studio/proxy",
 			Verb:    MountAll,

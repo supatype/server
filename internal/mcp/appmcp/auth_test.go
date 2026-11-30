@@ -57,8 +57,9 @@ func TestMetadataNamesTheAppResourceTheIssuerAndTheScopes(t *testing.T) {
 	if strings.Join(doc.ScopesSupported, " ") != "mcp:read mcp:write" {
 		t.Errorf("scopes_supported = %v", doc.ScopesSupported)
 	}
-	if n := r.gw.total(); n != 0 {
-		t.Errorf("metadata is public and must not call the gateway, made %d calls", n)
+	// Public and tokenless: the only call it may make is the cached, proven read of the app's name.
+	if n := r.gw.total() - len(r.gw.seen("/app-mcp/origins")); n != 0 {
+		t.Errorf("metadata is public and may only read /app-mcp/origins, made %d other calls", n)
 	}
 }
 

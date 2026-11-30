@@ -3,6 +3,8 @@ package apiconfig
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"testing"
 
@@ -116,5 +118,25 @@ func TestKeyspaceMCPSwitchStoreNeverExpires(t *testing.T) {
 	}
 	if _, ok := kv.data["tenant:a:mcp_switch"]; !ok {
 		t.Errorf("keys = %v", kv.data)
+	}
+}
+
+func TestSwitchTenant(t *testing.T) {
+	with := func(h string) *http.Request {
+		r := httptest.NewRequest(http.MethodGet, "/", nil)
+		if h != "" {
+			r.Header.Set("X-Supatype-Tenant", h)
+		}
+		return r
+	}
+	for name, c := range map[string]struct{ ref, header, want string }{
+		"project gateway ignores the header": {"acme", "globex", "acme"},
+		"platform server reads the header":   {"", "globex", "globex"},
+		"neither":                            {"", "", "local"},
+		"blank project ref":                  {"  ", "globex", "globex"},
+	} {
+		if got := SwitchTenant(with(c.header), c.ref); got != c.want {
+			t.Errorf("%s: got %q, want %q", name, got, c.want)
+		}
 	}
 }

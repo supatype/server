@@ -17,8 +17,9 @@ import (
 )
 
 func mcpApp() *proxy.AppMCP {
-	return &proxy.AppMCP{Enabled: true, Models: []proxy.AppMCPModel{
-		{Model: "Task", Table: "task", Operations: []string{"read", "create", "delete"}},
+	return &proxy.AppMCP{Enabled: true, ConsentURL: "https://app.example/consent", Models: []proxy.AppMCPModel{
+		{Model: "Task", Schema: "public", Table: "task", Description: "A to-do", ToolPrefix: "task", Operations: []string{"read", "create", "delete"},
+			Key: []string{"id"}, Fields: []proxy.AppMCPField{{Name: "id", Type: "uuid", Readable: true}}, Versions: true},
 		{Model: "Note", Table: "note", Operations: []string{"read"}},
 	}}
 }
@@ -221,4 +222,53 @@ func mcpHandler(t *testing.T, cfg *config.Config, store apiconfig.MCPSwitchStore
 		Store: apiconfig.NewFileStore(filepath.Join(t.TempDir(), "api.json")), Config: cfg,
 		Cache: ks, Platform: ks, MCPSwitch: store, MCPApp: app,
 	})
+}
+
+// Studio draws its switch from this one answer, so each model is the manifest's own entry and the
+// consent URL rides along, null when the project has none.
+func TestMCPConfigAnswersWithFullModelsAndConsentURL(t *testing.T) {
+	r := newMCPRig(t)
+	for _, method := range []string{http.MethodGet, http.MethodPatch} {
+		_, body := r.call(method, `{"disabled_operations":{}}`)
+		task := body["models"].([]any)[0].(map[string]any)
+		for _, k := range []string{"model", "schema", "table", "description", "tool_prefix", "operations", "key", "fields", "confirm_delete", "versions"} {
+			if _, ok := task[k]; k != "confirm_delete" && !ok {
+				t.Errorf("%s: model entry lacks %q: %v", method, k, task)
+			}
+		}
+		if task["tool_prefix"] != "task" || task["versions"] != true || len(task["fields"].([]any)) != 1 {
+			t.Errorf("%s: model = %v", method, task)
+		}
+		if body["consent_url"] != "https://app.example/consent" {
+			t.Errorf("%s: consent_url = %v", method, body["consent_url"])
+		}
+	}
+	r.app.ConsentURL = ""
+	if _, body := r.call(http.MethodGet, ""); body["consent_url"] != nil {
+		t.Errorf("consent_url = %v, want null", body["consent_url"])
+	}
+	r.app = nil
+	if _, body := r.call(http.MethodGet, ""); body["consent_url"] != nil {
+		t.Errorf("no section: consent_url = %v, want null", body["consent_url"])
+	}
+}
+
+// A per-project gateway answers for its own project whatever tenant header the caller sends, so a
+// forged header cannot name a project with an empty switch.
+func TestMCPConfigOnAProjectGatewayIgnoresTheTenantHeader(t *testing.T) {
+	store := apiconfig.NewFileMCPSwitchStore(filepath.Join(t.TempDir(), "sw.json"))
+	h := mcpHandler(t, &config.Config{Mode: "dev", ManagedProjectRef: "acme"}, store, func(*http.Request) *proxy.AppMCP { return mcpApp() })
+	patch := httptest.NewRequest(http.MethodPatch, "/config/mcp", strings.NewReader(`{"disabled_operations":{"Note":"all"}}`))
+	h.ServeHTTP(httptest.NewRecorder(), patch)
+
+	get := httptest.NewRequest(http.MethodGet, "/config/mcp", nil)
+	get.Header.Set("X-Supatype-Tenant", "globex")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, get)
+	if !strings.Contains(rec.Body.String(), `"Note":"all"`) {
+		t.Errorf("a forged tenant header reached another switch: %s", rec.Body.String())
+	}
+	if sw, _ := store.Get(context.Background(), "acme"); !sw["Note"].All {
+		t.Errorf("the switch was not stored under the project: %v", sw)
+	}
 }

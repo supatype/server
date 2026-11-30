@@ -11,7 +11,6 @@ import (
 
 	"github.com/supatype/server/internal/apiconfig"
 	"github.com/supatype/server/internal/proxy"
-	"github.com/supatype/server/internal/restcache"
 	"github.com/supatype/server/internal/utilities"
 )
 
@@ -19,16 +18,12 @@ import (
 // A function for the same reason as Deps.Declared: a multi-tenant pod resolves its manifest per request.
 type appMCPFor func(*http.Request) *proxy.AppMCP
 
-// mcpModelView is one model the schema exposes, with the operations it declares.
-type mcpModelView struct {
-	Model      string   `json:"model"`
-	Operations []string `json:"operations"`
-}
-
 // mcpConfigResponse is what GET and PATCH /config/mcp answer.
 type mcpConfigResponse struct {
-	Enabled            bool                         `json:"enabled"`
-	Models             []mcpModelView               `json:"models"`
+	Enabled bool                `json:"enabled"`
+	Models  []proxy.AppMCPModel `json:"models"`
+	// ConsentURL is mcp.app.consentUrl, null when none is configured.
+	ConsentURL         *string                      `json:"consent_url"`
 	DisabledOperations map[string]proxy.DisabledOps `json:"disabled_operations"`
 }
 
@@ -75,14 +70,15 @@ func writeMCPStoreErr(w http.ResponseWriter, err error) {
 // mcpView is what the schema declares and what is switched off of it. Entries for models or operations
 // the schema no longer declares are left out, so what Studio shows is only what it can act on.
 func mcpView(app *proxy.AppMCP, stored apiconfig.MCPSwitch) mcpConfigResponse {
-	out := mcpConfigResponse{Models: []mcpModelView{}, DisabledOperations: map[string]proxy.DisabledOps{}}
+	out := mcpConfigResponse{Models: []proxy.AppMCPModel{}, DisabledOperations: map[string]proxy.DisabledOps{}}
 	if app == nil {
 		return out
 	}
 	out.Enabled = app.Enabled
 	declared := declaredOps(app)
-	for _, m := range app.Models {
-		out.Models = append(out.Models, mcpModelView{Model: m.Model, Operations: slices.Clone(m.Operations)})
+	out.Models = append(out.Models, cloneModels(app.Models)...)
+	if app.ConsentURL != "" {
+		out.ConsentURL = &app.ConsentURL
 	}
 	for model, d := range stored {
 		ops, ok := declared[model]
@@ -243,8 +239,18 @@ func listOrNone(items []string) string {
 	return strings.Join(items, ", ")
 }
 
-// mcpTenant is the tenant a request's switch belongs to: the same resolution as the response cache,
-// so a request is never given another project's switch.
+// mcpTenant is the tenant a request.s switch belongs to; see apiconfig.SwitchTenant.
 func mcpTenant(managedRef string) func(*http.Request) string {
-	return func(r *http.Request) string { return restcache.TenantRef(r, managedRef) }
+	return func(r *http.Request) string { return apiconfig.SwitchTenant(r, managedRef) }
+}
+
+// cloneModels copies the declared models so a response never aliases the manifest.
+func cloneModels(models []proxy.AppMCPModel) []proxy.AppMCPModel {
+	out := slices.Clone(models)
+	for i := range out {
+		out[i].Operations = slices.Clone(out[i].Operations)
+		out[i].Key = slices.Clone(out[i].Key)
+		out[i].Fields = slices.Clone(out[i].Fields)
+	}
+	return out
 }

@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"os"
+	"strings"
 	"sync"
 
 	"github.com/supatype/server/internal/proxy"
@@ -134,4 +136,19 @@ func Overlay(ctx context.Context, store MCPSwitchStore, tenant string, app *prox
 		return app.Narrowed(map[string]proxy.DisabledOps{"*": {All: true}}), err
 	}
 	return app.Narrowed(sw), nil
+}
+
+// SwitchTenant is whose switch a request is under. A gateway that serves one project (managedRef set)
+// always answers for that project: the X-Supatype-Tenant header is signed by Kong only on a managed
+// deployment, and on any other mode a caller could set it to name a tenant with an empty switch and
+// walk round their own. Only a server that serves many projects (managedRef empty) reads the header,
+// where the tenant signature middleware has already proven it.
+func SwitchTenant(r *http.Request, managedRef string) string {
+	if ref := strings.TrimSpace(managedRef); ref != "" {
+		return ref
+	}
+	if t := strings.TrimSpace(r.Header.Get("X-Supatype-Tenant")); t != "" {
+		return t
+	}
+	return "local"
 }

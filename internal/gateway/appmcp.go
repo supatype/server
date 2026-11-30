@@ -19,7 +19,6 @@ import (
 	"github.com/supatype/server/internal/modes"
 	"github.com/supatype/server/internal/origins"
 	"github.com/supatype/server/internal/proxy"
-	"github.com/supatype/server/internal/restcache"
 	"github.com/supatype/server/internal/studioauth"
 	"github.com/supatype/server/internal/utilities"
 )
@@ -79,7 +78,7 @@ func newAppMCP(d *Deps) *appMCP {
 		sessions:    d.Studio.SessionCheck,
 		keys:        d.MCPKeys,
 		switches:    d.MCPSwitch,
-		tenantOf:    func(r *http.Request) string { return restcache.TenantRef(r, d.Config.ManagedProjectRef) },
+		tenantOf:    func(r *http.Request) string { return apiconfig.SwitchTenant(r, d.Config.ManagedProjectRef) },
 		keyLimit:    newClientLimiter(keyExchangeBurst, keyExchangeRefill),
 		now:         time.Now,
 	}

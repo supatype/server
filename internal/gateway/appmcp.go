@@ -185,15 +185,21 @@ func (a *appMCP) serveData(w http.ResponseWriter, r *http.Request, bearer string
 		return
 	}
 	forwarded, err := a.forward(r, caller, call)
+	if err != nil {
+		writeMintFailure(w, err)
+		return
+	}
+	next.ServeHTTP(w, forwarded)
+}
+
+// writeMintFailure answers a call whose token could not be minted: a caller whose role may not use the
+// app MCP is refused, and anything else is the gateway failing to sign, which no caller can fix.
+func writeMintFailure(w http.ResponseWriter, err error) {
 	if errors.Is(err, studioauth.ErrAppMCPRole) {
 		writeAppRefusal(w, &appRefusal{status: http.StatusForbidden, code: "role_not_allowed"})
 		return
 	}
-	if err != nil {
-		utilities.WriteJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "mint_failed"})
-		return
-	}
-	next.ServeHTTP(w, forwarded)
+	utilities.WriteJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "mint_failed"})
 }
 
 // forward is r as PostgREST is to receive it: the minted token in place of the caller's, the MCP

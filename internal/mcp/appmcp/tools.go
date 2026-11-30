@@ -234,10 +234,8 @@ func publishSpec(ts toolSet, c mcpserver.Caller, m Model) toolSpec {
 }
 
 func publishRecord(ctx context.Context, ts toolSet, c mcpserver.Caller, m Model, p publishParams) (any, error) {
-	body, err := json.Marshal(p)
-	if err != nil {
-		return nil, fmt.Errorf("encode the publish request: %w", err)
-	}
+	// publishParams holds only strings, so it always encodes.
+	body, _ := json.Marshal(p)
 	resp, err := ts.gw.rest(ctx, c, m, restCall{
 		method: http.MethodPost, fn: publishFn, body: body, header: http.Header{"Content-Profile": {publishProfile}},
 	})

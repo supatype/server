@@ -94,11 +94,7 @@ func requestOrigin(r *http.Request, platformOrigin, hosts string) string {
 	if !ok || r.Host == "" {
 		return platformOrigin
 	}
-	u, err := url.Parse(platform)
-	if err != nil {
-		return platformOrigin
-	}
-	o, err := url.Parse(u.Scheme + "://" + r.Host)
+	o, err := url.Parse(schemeOf(platform) + "://" + r.Host)
 	if err != nil || o.Host == "" || o.User != nil || o.Path != "" || o.RawQuery != "" {
 		return platformOrigin
 	}
@@ -201,12 +197,14 @@ func arrivedOn(r *http.Request, platformOrigin string) bool {
 	if !ok {
 		return false
 	}
-	u, err := url.Parse(platform)
-	if err != nil {
-		return false
-	}
-	got, ok := origins.Origin(u.Scheme + "://" + r.Host)
+	got, ok := origins.Origin(schemeOf(platform) + "://" + r.Host)
 	return ok && got == platform
+}
+
+// schemeOf is the scheme of a normalised origin, which origins.Origin always writes as scheme://host.
+func schemeOf(origin string) string {
+	scheme, _, _ := strings.Cut(origin, "://")
+	return scheme
 }
 
 func joinNonEmpty(parts ...string) string {

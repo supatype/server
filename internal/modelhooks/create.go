@@ -142,12 +142,8 @@ func (h *hookHandler) beforeCreate(
 		return nil, false
 	}
 	args.fields["data"] = replaced
-	out, err := json.Marshal(args.fields)
-	if err != nil {
-		log.WithError(err).Error("could not rebuild the create call; refusing it")
-		refuseUnchecked(w)
-		return nil, false
-	}
+	// Every member was read from JSON or checked as JSON above, so the call always encodes again.
+	out, _ := json.Marshal(args.fields)
 	return out, true
 }
 

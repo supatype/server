@@ -41,11 +41,8 @@ func buildConsentConfig(d *Deps) http.Handler {
 				name = named
 			}
 		}
-		body, err := json.Marshal(consentConfig{App: consentConfigApp{Name: name}, Captcha: consentCaptcha(d)})
-		if err != nil {
-			http.Error(w, "could not encode the consent configuration", http.StatusInternalServerError)
-			return
-		}
+		// A name and a provider's public settings are all strings, so this always encodes.
+		body, _ := json.Marshal(consentConfig{App: consentConfigApp{Name: name}, Captcha: consentCaptcha(d)})
 		h := w.Header()
 		h.Set("Content-Type", "application/json; charset=utf-8")
 		h.Set("Cache-Control", "no-store")

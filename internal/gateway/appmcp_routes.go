@@ -122,12 +122,8 @@ func (a *appMCP) exchangeKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	token, err := a.mintKeyToken(key, resource)
-	if errors.Is(err, studioauth.ErrAppMCPRole) {
-		writeAppRefusal(w, &appRefusal{status: http.StatusForbidden, code: "role_not_allowed"})
-		return
-	}
 	if err != nil {
-		utilities.WriteJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "mint_failed"})
+		writeMintFailure(w, err)
 		return
 	}
 	utilities.WriteJSON(w, http.StatusOK, map[string]any{"access_token": token, "expires_in": int(keyTokenLifetime.Seconds())})

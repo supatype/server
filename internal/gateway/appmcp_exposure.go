@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -105,6 +106,11 @@ func checkAppData(r *http.Request, app *proxy.AppMCP, schema string, scopes []st
 	if ref != nil {
 		return nil, ref
 	}
+	if op == "update" || op == "delete" {
+		if ref := requireKeyFilters(r.URL.RawQuery, model); ref != nil {
+			return nil, ref
+		}
+	}
 	call := &dataCall{addSelect: addSelect}
 	if op == "create" || op == "update" {
 		if call.body, ref = checkAppBody(r, model, op == "create"); ref != nil {
@@ -147,9 +153,6 @@ func checkPlanAndPrefer(r *http.Request) (returnsRows bool, ref *appRefusal) {
 	return returnsRows, nil
 }
 
-// logicalParams carry a tree of filters in their value.
-var logicalParams = map[string]bool{"and": true, "or": true, "not.and": true, "not.or": true}
-
 // checkAppQuery checks every column the query names against the model. needSelect says the response
 // would carry rows, so a call that names no columns is given the exposed ones, returned as the select
 // to add.
@@ -178,46 +181,42 @@ func checkAppQuery(raw string, model proxy.AppMCPModel, needSelect bool) (string
 // a filter on the column named by its key.
 func checkParam(model proxy.AppMCPModel, key, value string) *appRefusal {
 	switch {
-	case key == "select":
-		return checkSelect(model, value)
+	case key == "select" || key == "columns":
+		return checkNames(model, strings.Split(value, ","), func(item string) (string, bool) { return item, plainIdentifier(item) })
 	case key == "order":
-		return checkOrder(model, value)
-	case key == "columns":
-		return checkNames(model, splitTop(value), func(item string) string { return item })
+		return checkNames(model, strings.Split(value, ","), orderColumn)
 	case key == "limit" || key == "offset":
 		return nil
-	case logicalParams[key]:
-		return checkTree(model, value)
+	case key == "and" || key == "or" || strings.HasPrefix(key, "not."):
+		return &appRefusal{status: http.StatusBadRequest, code: "invalid_query", message: "and, or and not filters are not available on the app MCP"}
 	}
-	return checkColumn(model, jsonBase(key))
+	return checkNames(model, []string{key}, filterKeyColumn)
 }
 
-// checkSelect admits plain columns, optionally aliased, cast or reached into by a JSON path. An
-// embed, a function and a star all carry a parenthesis or a star and are refused whole.
-func checkSelect(model proxy.AppMCPModel, value string) *appRefusal {
-	return checkNames(model, splitTop(value), func(item string) string {
-		if strings.ContainsAny(item, "(*") {
-			return item
-		}
-		name, _, _ := strings.Cut(item, "::")
-		if _, afterAlias, aliased := strings.Cut(name, ":"); aliased {
-			name = afterAlias
-		}
-		return jsonBase(name)
-	})
+// jsonPathTail is what may follow a filter's column: a JSON path of plain keys, no quotes.
+var jsonPathTail = regexp.MustCompile(`^(->>?[A-Za-z0-9_]+)*$`)
+
+// filterKeyColumn is the column a filter key names: a plain identifier, optionally followed by a JSON
+// path of plain keys.
+func filterKeyColumn(key string) (string, bool) {
+	base, tail, found := strings.Cut(key, "->")
+	if found {
+		tail = "->" + tail
+	}
+	return base, plainIdentifier(base) && jsonPathTail.MatchString(tail)
 }
 
-func checkOrder(model proxy.AppMCPModel, value string) *appRefusal {
-	return checkNames(model, splitTop(value), func(item string) string {
-		name, _, _ := strings.Cut(item, ".")
-		return jsonBase(name)
-	})
-}
-
-// checkNames reduces each item to the column it names and refuses the first that is not exposed.
-func checkNames(model proxy.AppMCPModel, items []string, column func(string) string) *appRefusal {
+// checkNames reduces each item to the column it names and refuses the first that is not a plain
+// column the model exposes. An item that is anything else (a quote, a backslash, a JSON path, a
+// cast, an alias, an embed, a function, a star) is refused whole: those are the places a parser that
+// splits the value differently from PostgREST could be made to read a column this check never saw.
+func checkNames(model proxy.AppMCPModel, items []string, column func(string) (string, bool)) *appRefusal {
 	for _, item := range items {
-		if ref := checkColumn(model, column(item)); ref != nil {
+		name, ok := column(item)
+		if !ok {
+			return notExposed(http.StatusBadRequest, item)
+		}
+		if ref := checkColumn(model, name); ref != nil {
 			return ref
 		}
 	}
@@ -230,65 +229,6 @@ func checkColumn(model proxy.AppMCPModel, name string) *appRefusal {
 		return notExposed(http.StatusBadRequest, name)
 	}
 	return nil
-}
-
-// jsonBase is the column before a JSON path: `data->a->>b` reaches into `data`.
-func jsonBase(name string) string {
-	base, _, _ := strings.Cut(name, "->")
-	return base
-}
-
-// checkTree walks `(a.eq.1,or(b.gt.2,not.and(c.is.null)))` and refuses the first column that is not exposed.
-func checkTree(model proxy.AppMCPModel, value string) *appRefusal {
-	inner, ok := unwrap(value)
-	if !ok {
-		return invalidQuery()
-	}
-	for _, item := range splitTop(inner) {
-		if ref := checkTreeItem(model, item); ref != nil {
-			return ref
-		}
-	}
-	return nil
-}
-
-func checkTreeItem(model proxy.AppMCPModel, item string) *appRefusal {
-	for name := range logicalParams {
-		if rest, ok := strings.CutPrefix(item, name); ok && strings.HasPrefix(rest, "(") {
-			return checkTree(model, rest)
-		}
-	}
-	column, _, _ := strings.Cut(item, ".")
-	return checkColumn(model, jsonBase(column))
-}
-
-// unwrap strips the parentheses a filter list is written in.
-func unwrap(s string) (string, bool) {
-	if len(s) < 2 || s[0] != '(' || s[len(s)-1] != ')' {
-		return "", false
-	}
-	return s[1 : len(s)-1], true
-}
-
-// splitTop splits on the commas that are neither inside parentheses nor inside double quotes.
-func splitTop(s string) []string {
-	var items []string
-	depth, start, quoted := 0, 0, false
-	for i, c := range s {
-		switch {
-		case c == '"':
-			quoted = !quoted
-		case quoted:
-		case c == '(':
-			depth++
-		case c == ')':
-			depth--
-		case c == ',' && depth == 0:
-			items = append(items, s[start:i])
-			start = i + 1
-		}
-	}
-	return append(items, s[start:])
 }
 
 // checkAppBody reads a write body and refuses a column the caller may not write: not exposed, or
@@ -360,4 +300,55 @@ func sortedKeys[V any](m map[string]V) []string {
 	}
 	slices.Sort(keys)
 	return keys
+}
+
+// plainIdentifier reports whether s is a bare SQL identifier: letters, digits and underscores, not
+// starting with a digit.
+func plainIdentifier(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i, c := range s {
+		letter := c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+		if !letter && (i == 0 || c < '0' || c > '9') {
+			return false
+		}
+	}
+	return true
+}
+
+// orderModifiers are what may follow a column in an order item.
+var orderModifiers = []string{"asc", "desc", "nullsfirst", "nullslast"}
+
+// orderColumn is the column of an order item: a plain identifier, optionally followed by the
+// direction and nulls modifiers, and nothing else.
+func orderColumn(item string) (string, bool) {
+	parts := strings.Split(item, ".")
+	for _, modifier := range parts[1:] {
+		if !slices.Contains(orderModifiers, modifier) {
+			return "", false
+		}
+	}
+	return parts[0], plainIdentifier(parts[0])
+}
+
+// requireKeyFilters refuses a PATCH or DELETE that does not pin one record: every key column of the
+// model must carry an `eq` filter with a value. Another filter, or none, would change or remove every
+// row the caller can see that matches it.
+func requireKeyFilters(raw string, model proxy.AppMCPModel) *appRefusal {
+	refusal := &appRefusal{
+		status: http.StatusBadRequest, code: "invalid_query",
+		message: "an update or delete must name the record by an eq filter on every key column",
+	}
+	query, err := url.ParseQuery(raw)
+	if err != nil || len(model.Key) == 0 {
+		return refusal
+	}
+	for _, column := range model.Key {
+		values := query[column]
+		if len(values) != 1 || len(values[0]) <= len("eq.") || !strings.HasPrefix(values[0], "eq.") {
+			return refusal
+		}
+	}
+	return nil
 }

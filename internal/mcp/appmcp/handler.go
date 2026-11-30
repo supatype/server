@@ -58,6 +58,7 @@ type endpoint struct {
 	verifier  *mcpserver.CachingVerifier
 	keys      *keyExchanger
 	manifests *mcpserver.TTLCache[modelsKey, Manifest]
+	names     *nameSource
 	modelsTTL time.Duration
 	tools     toolSet
 	mcp       http.Handler
@@ -89,6 +90,7 @@ func Handler(d Deps) (http.Handler, error) {
 		d: d, gw: gw, keys: newKeyExchanger(d.Verify, d.Clock), modelsTTL: d.ModelsTTL,
 		verifier:  mcpserver.NewCachingVerifier(gw, d.VerifyTTL, d.Clock),
 		manifests: mcpserver.NewTTLCache[modelsKey, Manifest](1024, d.Clock),
+		names:     newNameSource(d.Verify, d.Clock),
 		tools:     toolSet{gw: gw, audit: d.Audit, usage: d.Usage, clock: d.Clock, limits: newCallLimits(d.Limits)},
 	}
 	e.mcp = sdk.NewStreamableHTTPHandler(e.serverFor, &sdk.StreamableHTTPOptions{Stateless: true})
@@ -122,7 +124,7 @@ func (e *endpoint) metadata(w http.ResponseWriter, r *http.Request) {
 		AuthorizationServers:   []string{issuerOf(p)},
 		ScopesSupported:        []string{ScopeRead, ScopeWrite},
 		BearerMethodsSupported: []string{"header"},
-		ResourceName:           "Supatype app MCP",
+		ResourceName:           e.names.name(r, p),
 	}).ServeHTTP(w, r)
 }
 

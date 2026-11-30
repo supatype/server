@@ -48,3 +48,12 @@ func TestBuildOpenIDConfiguration(t *testing.T) {
 	require.Equal(t, []string{"RS256", "HS256", "ES256"}, got.IDTokenSigningAlgValuesSupported)
 	require.Equal(t, "https://issuer.example.com/oauth/authorize", got.AuthorizationEndpoint)
 }
+
+func TestDiscoveryAdvertisesAppMCPScopes(t *testing.T) {
+	for _, canSign := range []bool{true, false} {
+		got := discoveryScopes(canSign)
+		require.Contains(t, got, models.ScopeMCPRead)
+		require.Contains(t, got, models.ScopeMCPWrite)
+	}
+	require.NotContains(t, models.SupportedOAuthScopes, models.ScopeMCPRead, "the shared list is not mutated")
+}

@@ -23,17 +23,23 @@ func overCapMessage(size int) string {
 var truncatedNote = fmt.Sprintf(
 	"Answer cut to fit %d bytes. Lower limit, narrow the filter, or page with nextCursor.", maxOutputBytes)
 
-// rowSchema is one record: a property per readable exposed field, typed by fieldSchema so the
-// developer's describe text shows. A field with a field-level read rule is left out, since its
-// value can come back null.
+// rowSchema is one record: a property per exposed field, typed by fieldSchema so the developer's
+// describe text shows. The select asks for exactly the exposed fields, so a row has no others. A
+// value can be null (a nullable column, or a field with a read rule), so every typed property
+// allows null, and an enum allows it too.
 func rowSchema(m Model) schema {
 	props := schema{}
 	for _, f := range m.Fields {
-		if f.Readable {
-			props[f.Name] = fieldSchema(f)
+		s := fieldSchema(f)
+		if t, ok := s["type"].(string); ok {
+			s["type"] = []string{t, "null"}
 		}
+		if enum, ok := s["enum"].([]any); ok {
+			s["enum"] = append(slices.Clone(enum), nil)
+		}
+		props[f.Name] = s
 	}
-	return schema{"type": "object", "properties": props}
+	return schema{"type": "object", "properties": props, "additionalProperties": false}
 }
 
 func getOutputSchema(m Model) schema {

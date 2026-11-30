@@ -3,6 +3,7 @@ package appmcp
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -30,7 +31,7 @@ func TestReadToolsDeclareAnOutputSchemaWithTheFieldHints(t *testing.T) {
 	if get["title"].(map[string]any)["description"] != "What needs doing" {
 		t.Errorf("get record title = %v", get["title"])
 	}
-	if got := get["status"].(map[string]any)["enum"].([]any); len(got) != 3 {
+	if got := get["status"].(map[string]any)["enum"].([]any); len(got) != 4 || got[3] != nil {
 		t.Errorf("get record status enum = %v", got)
 	}
 	list := outputSchemaOf(t, tools["task_list"])
@@ -50,17 +51,31 @@ func TestReadToolsDeclareAnOutputSchemaWithTheFieldHints(t *testing.T) {
 	}
 }
 
-func TestRowSchemaLeavesOutFieldsWithAReadRule(t *testing.T) {
+func TestRowSchemaListsEveryExposedFieldAndAllowsNull(t *testing.T) {
 	m := Model{Fields: []Field{
 		{Name: "id", Type: "uuid", Readable: true},
 		{Name: "secret", Type: "text", Readable: false},
+		{Name: "status", Type: "text", Readable: true, Enum: []any{"open", "done"}},
+		{Name: "meta", Type: "jsonb", Readable: true},
 	}}
-	props := rowSchema(m)["properties"].(schema)
-	if _, has := props["id"]; !has {
-		t.Error("a readable field must be in the row schema")
+	row := rowSchema(m)
+	props := row["properties"].(schema)
+	for _, name := range m.FieldNames() {
+		if _, has := props[name]; !has {
+			t.Errorf("exposed field %s must be in the row schema", name)
+		}
 	}
-	if _, has := props["secret"]; has {
-		t.Error("a field with a read rule must not be in the row schema")
+	if got := props["secret"].(schema)["type"]; !slices.Equal(got.([]string), []string{"string", "null"}) {
+		t.Errorf("secret type = %v, want string or null", got)
+	}
+	if got := props["status"].(schema)["enum"].([]any); !slices.Contains(got, nil) || len(got) != 3 {
+		t.Errorf("status enum = %v, want the values and null", got)
+	}
+	if _, typed := props["meta"].(schema)["type"]; typed {
+		t.Error("a json field has no type, so it already takes null")
+	}
+	if row["additionalProperties"] != false {
+		t.Error("the select is exactly the exposed fields, so rows take no others")
 	}
 }
 

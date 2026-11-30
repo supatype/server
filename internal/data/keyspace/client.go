@@ -78,6 +78,11 @@ type TenantConfig struct {
 	// project MCP service has nothing to describe a managed tenant's models from.
 	Models map[string]proxy.ModelMeta `json:"models,omitempty"`
 
+	// MCPApp is the app MCP's entry (see proxy.AppMCP), as `supatype push` computes it. Same shape and key as
+	// the manifest's `mcp_app`. Cloud has no manifest file, so without it the gateway never learns that the
+	// project turned the app MCP on and answers app_mcp_off.
+	MCPApp *proxy.AppMCP `json:"mcp_app,omitempty"`
+
 	// Validators is the per-field validator map, table then column, as `supatype push` computes
 	// it. Same shape and key as the manifest's `validators`. Without it a managed tenant's field
 	// validators never ran: the schema said the field was checked and every write went through.

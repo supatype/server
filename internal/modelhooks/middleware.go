@@ -121,6 +121,7 @@ type hookHandler struct {
 func (h *hookHandler) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	// Only this middleware may say the request path fired an after hook.
 	req.Header.Del(RequestPathHeader)
+	req = withSurface(req)
 	if kind, ok := lifecycleCall(req); ok {
 		h.serveLifecycle(w, req, kind)
 		return

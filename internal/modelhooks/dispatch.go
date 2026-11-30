@@ -107,6 +107,7 @@ func (d *Dispatcher) Call(
 	if addr, ok := stff.ClientAddress(ctx); ok {
 		req.Header.Set(stff.HeaderName, addr)
 	}
+	markSurface(ctx, req)
 	// Identity encoding for the same reason hookshttp sets it: a gzipped response carries no length.
 	req.Header.Set("Accept-Encoding", "identity")
 	d.sign(req, payload)

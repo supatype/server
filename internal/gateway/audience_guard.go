@@ -142,6 +142,10 @@ type tokenGuard struct {
 
 func (g tokenGuard) middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// The markers say a call came through the app MCP, so only the gateway may set them, on a call it
+		// admitted (appMCP.forward). Whatever a caller sent is dropped before a hook or an upstream sees it.
+		r.Header.Del(viaHeader)
+		r.Header.Del(mcpClientHeader)
 		if !g.carriesForeignToken(r, "") {
 			next.ServeHTTP(w, r)
 			return

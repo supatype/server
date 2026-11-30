@@ -129,7 +129,7 @@ func (a *appMCP) checkSession(ctx context.Context, claims jwt.MapClaims) *appRef
 		return unauthorized("The token has no session")
 	}
 	if a.sessions == nil {
-		return nil
+		return &appRefusal{status: http.StatusServiceUnavailable, code: "session_unavailable"}
 	}
 	switch err := a.sessions(ctx, sessionID); {
 	case err == nil:
@@ -179,6 +179,10 @@ func (a *appMCP) serveData(w http.ResponseWriter, r *http.Request, bearer string
 		return
 	}
 	forwarded, err := a.forward(r, caller, call)
+	if errors.Is(err, studioauth.ErrAppMCPRole) {
+		writeAppRefusal(w, &appRefusal{status: http.StatusForbidden, code: "role_not_allowed"})
+		return
+	}
 	if err != nil {
 		utilities.WriteJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "mint_failed"})
 		return

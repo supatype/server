@@ -13,6 +13,7 @@ import (
 	jwt "github.com/golang-jwt/jwt/v5"
 	"github.com/supatype/server/internal/mcpproof"
 	"github.com/supatype/server/internal/origins"
+	"github.com/supatype/server/internal/studioauth"
 	"github.com/supatype/server/internal/utilities"
 )
 
@@ -116,6 +117,10 @@ func (a *appMCP) exchangeKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	token, err := a.mintKeyToken(key, resource)
+	if errors.Is(err, studioauth.ErrAppMCPRole) {
+		writeAppRefusal(w, &appRefusal{status: http.StatusForbidden, code: "role_not_allowed"})
+		return
+	}
 	if err != nil {
 		utilities.WriteJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "mint_failed"})
 		return
@@ -187,7 +192,10 @@ func (a *appMCP) mintKeyToken(key MCPKey, resource string) (string, error) {
 	now := a.now()
 	role := key.Role
 	if role == "" {
-		role = "authenticated"
+		role = studioauth.AppMCPRole
+	}
+	if role != studioauth.AppMCPRole {
+		return "", studioauth.ErrAppMCPRole
 	}
 	claims := jwt.MapClaims{
 		"sub": key.UserID, "role": role, "aud": []string{resource}, "scope": strings.Join(scopesOfKey(key), " "),

@@ -1,6 +1,7 @@
 package studioauth
 
 import (
+	"errors"
 	"maps"
 	"time"
 
@@ -22,6 +23,9 @@ func MintAppMCPUserToken(secret, wantAud string, caller jwt.MapClaims, now time.
 	if len(caller) == 0 {
 		return "", errNoCallerClaims
 	}
+	if role, _ := caller["role"].(string); role != AppMCPRole {
+		return "", ErrAppMCPRole
+	}
 	claims := maps.Clone(caller)
 	claims["aud"] = tokenaud.Want(wantAud)
 	for name := range claims {
@@ -34,3 +38,11 @@ func MintAppMCPUserToken(secret, wantAud string, caller jwt.MapClaims, now time.
 	claims["exp"] = studioTokenExpiry(caller, now).Unix()
 	return jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString([]byte(secret))
 }
+
+// AppMCPRole is the one database role an app MCP call runs as: the end user's own. anon is never
+// valid here, since a call is made for a signed-in user, and a service or admin role must never be
+// reachable through a token a client holds.
+const AppMCPRole = "authenticated"
+
+// ErrAppMCPRole is a caller whose role is not AppMCPRole.
+var ErrAppMCPRole = errors.New("studioauth: an app MCP call must run as the authenticated role")

@@ -84,11 +84,7 @@ func writeProps(fields []Field) (schema, []string) {
 func listSchema(m Model) schema {
 	filter := schema{}
 	for _, f := range m.Fields {
-		filter[f.Name] = schema{
-			"type": "string",
-			"description": "<operator>.<value> with the operator one of " + strings.Join(mcpserver.FilterOperators(), ", ") +
-				", for example eq.value or in.(a,b)",
-		}
+		filter[f.Name] = schema{"type": "string", "description": filterHint(f)}
 	}
 	return objectSchema(schema{
 		"filter": schema{

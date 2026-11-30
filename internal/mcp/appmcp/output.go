@@ -1,0 +1,169 @@
+package appmcp
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"slices"
+	"strings"
+
+	"github.com/supatype/server/internal/mcp/mcpserver"
+)
+
+// maxOutputBytes is the most JSON one tool answer may hold (contract section 8.2). It is a server
+// constant in phase 2; phase 3 makes it per tool.
+const maxOutputBytes = 131072
+
+// overCapMessage is what a tool other than _list says when its answer does not fit.
+func overCapMessage(size int) string {
+	return fmt.Sprintf("the answer is %d bytes, over the %d byte cap on one answer", size, maxOutputBytes)
+}
+
+// truncatedNote is what a _list answer says when records were dropped to fit the cap.
+var truncatedNote = fmt.Sprintf(
+	"Answer cut to fit %d bytes. Lower limit, narrow the filter, or page with nextCursor.", maxOutputBytes)
+
+// rowSchema is one record: a property per exposed field, typed by fieldSchema so the developer's
+// describe text shows. The select asks for exactly the exposed fields, so a row has no others. A
+// value can be null (a nullable column, or a field with a read rule), so every typed property
+// allows null, and an enum allows it too.
+func rowSchema(m Model) schema {
+	props := schema{}
+	for _, f := range m.Fields {
+		s := fieldSchema(f)
+		if t, ok := s["type"].(string); ok {
+			s["type"] = []string{t, "null"}
+		}
+		if enum, ok := s["enum"].([]any); ok {
+			s["enum"] = append(slices.Clone(enum), nil)
+		}
+		props[f.Name] = s
+	}
+	return schema{"type": "object", "properties": props, "additionalProperties": false}
+}
+
+func getOutputSchema(m Model) schema {
+	return schema{
+		"type": "object", "required": []string{"record"},
+		"properties": schema{"record": rowSchema(m)},
+	}
+}
+
+func listOutputSchema(m Model) schema {
+	return schema{
+		"type": "object", "required": []string{"records", "nextCursor"},
+		"properties": schema{
+			"records":    schema{"type": "array", "items": rowSchema(m)},
+			"count":      schema{"type": "integer", "description": "records matching the filter, ignoring limit and offset"},
+			"nextCursor": schema{"type": []string{"string", "null"}, "description": "pass as cursor for the next page, null when there is no more"},
+			"truncated":  schema{"type": "boolean", "description": "true when records were left off to fit the size cap"},
+			"note":       schema{"type": "string", "description": "present when the answer was cut"},
+		},
+	}
+}
+
+// fitRecords drops whole records from the end of a _list answer until it fits maxOutputBytes. It
+// sets truncated and the note when it dropped any. The records are compacted once and their sizes
+// summed, so each step costs one encode of the envelope, not of every record.
+func fitRecords(out map[string]any, records []json.RawMessage) error {
+	if records == nil {
+		records = []json.RawMessage{}
+	}
+	sizes := make([]int, len(records))
+	total := 0
+	for i, rec := range records {
+		var buf bytes.Buffer
+		if err := json.Compact(&buf, rec); err != nil {
+			return fmt.Errorf("the gateway's answer was not JSON: %w", err)
+		}
+		records[i], sizes[i] = buf.Bytes(), buf.Len()
+		total += sizes[i]
+	}
+	out["records"] = records
+	if envelopeSize(out, len(records), total) <= maxOutputBytes {
+		return nil
+	}
+	out["truncated"], out["note"] = true, truncatedNote
+	n := len(records)
+	for n > 0 && envelopeSize(out, n, total) > maxOutputBytes {
+		n--
+		total -= sizes[n]
+	}
+	out["records"] = records[:n]
+	return nil
+}
+
+// envelopeSize is the encoded size of out with n records of the given summed size in place of its
+// records. Everything in out is a number, a string, a bool, nil or a record already checked as
+// JSON, so it always encodes.
+func envelopeSize(out map[string]any, n, recordBytes int) int {
+	saved := out["records"]
+	out["records"] = []json.RawMessage{}
+	empty, _ := json.Marshal(out)
+	out["records"] = saved
+	if n == 0 {
+		return len(empty)
+	}
+	return len(empty) + recordBytes + n - 1
+}
+
+// fieldHints lists the model's exposed fields, each followed by its describe text in brackets when
+// it has one. A field outside the exposed set is never named.
+func fieldHints(m Model) string {
+	parts := make([]string, 0, len(m.Fields))
+	for _, f := range m.Fields {
+		if f.Description != nil && *f.Description != "" {
+			parts = append(parts, fmt.Sprintf("%s (%s)", f.Name, *f.Description))
+		} else {
+			parts = append(parts, f.Name)
+		}
+	}
+	return strings.Join(parts, ", ")
+}
+
+func unknownFieldError(m Model, name string) error {
+	return fmt.Errorf("unknown field %q on %s. Fields: %s", name, m.Model, fieldHints(m))
+}
+
+// checkListFields refuses a filter or order field that is not an exposed field, naming the fields
+// with their hints. A malformed order direction is left to the query builder to explain.
+func checkListFields(m Model, in listArgs) error {
+	names := make([]string, 0, len(in.filter))
+	for name := range in.filter {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	for _, name := range names {
+		if _, ok := m.Field(name); !ok {
+			return unknownFieldError(m, name)
+		}
+	}
+	field := in.order
+	if i := strings.LastIndexByte(field, '.'); i >= 0 {
+		if dir := field[i+1:]; dir != "asc" && dir != "desc" {
+			return nil
+		}
+		field = field[:i]
+	}
+	if field == "" {
+		return nil
+	}
+	if _, ok := m.Field(field); !ok {
+		return unknownFieldError(m, field)
+	}
+	return nil
+}
+
+// filterHint is the description of one filter property: the field's describe text, then the
+// operator hint.
+func filterHint(f Field) string {
+	hint := "<operator>.<value> with the operator one of " + strings.Join(mcpserver.FilterOperators(), ", ") +
+		", for example eq.value or in.(a,b)"
+	if f.Description == nil || *f.Description == "" {
+		return hint
+	}
+	if strings.HasSuffix(*f.Description, ".") {
+		return *f.Description + " " + hint
+	}
+	return *f.Description + ". " + hint
+}

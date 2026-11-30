@@ -19,7 +19,7 @@ var errNoRecord = errors.New("no record matched: it does not exist, or the app's
 // Studio MCP, ordered and paged.
 func listSpec(ts toolSet, c mcpserver.Caller, m Model) toolSpec {
 	return toolSpec{
-		name: m.tool("list"), model: m.Model, op: OpRead, schema: listSchema(m), hints: hints(true, false, false),
+		name: m.tool("list"), model: m.Model, op: OpRead, schema: listSchema(m), output: listOutputSchema(m), hints: hints(true, false, false),
 		description: fmt.Sprintf("List %s records you can see, filtered, ordered and paged (limit 1 to 100). %s", m.Model, m.Description),
 		run: func(ctx context.Context, a toolArgs) (any, error) {
 			return runList(ctx, ts, c, m, a)
@@ -52,6 +52,9 @@ func runList(ctx context.Context, ts toolSet, c mcpserver.Caller, m Model, a too
 	if err != nil {
 		return nil, err
 	}
+	if err := checkListFields(m, in); err != nil {
+		return nil, err
+	}
 	q, err := mcpserver.BuildListQuery(m.Model, m.FieldNames(), in.filter, in.order, in.limit, in.offset)
 	if err != nil {
 		return nil, err
@@ -61,20 +64,22 @@ func runList(ctx context.Context, ts toolSet, c mcpserver.Caller, m Model, a too
 	if err != nil {
 		return nil, err
 	}
-	if !json.Valid(resp.Body) {
-		return nil, errors.New("the gateway's answer was not JSON")
+	var records []json.RawMessage
+	if err := json.Unmarshal(resp.Body, &records); err != nil {
+		return nil, errors.New("the gateway's answer was not a list of rows")
 	}
-	out := map[string]any{"records": json.RawMessage(resp.Body)}
+	// nextCursor is null until the keyset cursor lands (contract section 8.3).
+	out := map[string]any{"nextCursor": nil}
 	if total := mcpserver.ParseTotal(resp.Header); total != nil {
 		out["count"] = *total
 	}
-	return out, nil
+	return out, fitRecords(out, records)
 }
 
 // getSpec is <prefix>_get: one record by its key.
 func getSpec(ts toolSet, c mcpserver.Caller, m Model) toolSpec {
 	return toolSpec{
-		name: m.tool("get"), model: m.Model, op: OpRead, schema: getSchema(m), hints: hints(true, false, false),
+		name: m.tool("get"), model: m.Model, op: OpRead, schema: getSchema(m), output: getOutputSchema(m), hints: hints(true, false, false),
 		description: fmt.Sprintf("Get one %s record by its key. %s", m.Model, m.Description),
 		run: func(ctx context.Context, a toolArgs) (any, error) {
 			if err := a.only(m.Key...); err != nil {

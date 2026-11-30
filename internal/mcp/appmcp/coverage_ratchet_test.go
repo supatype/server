@@ -410,7 +410,7 @@ func TestToolsReportWhatTheGatewayAnsweredWrong(t *testing.T) {
 		args   string
 		want   string
 	}{
-		{"list answer not JSON", 200, `nope`, listSpec, task, `{}`, "was not JSON"},
+		{"list answer not JSON", 200, `nope`, listSpec, task, `{}`, "not a list of rows"},
 		{"list refused", 403, `{"error":"not_exposed"}`, listSpec, task, `{}`, "not exposed"},
 		{"get answer not rows", 200, `{"a":1}`, getSpec, task, `{"id":"1"}`, "not a list of rows"},
 		{"get no row", 200, `[]`, getSpec, task, `{"id":"1"}`, "no record matched"},

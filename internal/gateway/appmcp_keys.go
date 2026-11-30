@@ -13,6 +13,7 @@ import (
 	pkgerrors "github.com/pkg/errors"
 	"github.com/supatype/server/internal/auth/models"
 	"github.com/supatype/server/internal/auth/storage"
+	"github.com/supatype/server/internal/origins"
 )
 
 // A per-user API key for the app MCP (Phase-15.6-App-MCP-Contract section 3). The auth server owns the
@@ -125,4 +126,17 @@ func WithAppMCP(keys MCPKeyStore, issuer string) DepsOption {
 		d.MCPKeys = keys
 		d.MCPIssuer = issuer
 	}
+}
+
+// WithAppMCPHosts gives the gateway the project's allowed resources, the same list the auth server
+// issues app MCP tokens for. The origin of each, and the issuer's origin, are the only ones an app
+// audience may name.
+func WithAppMCPHosts(resources []string) DepsOption {
+	return func(d *Deps) { d.MCPHosts = resources }
+}
+
+// issuerOrigin is the origin of the project's issuer, "" when there is none.
+func issuerOrigin(issuer string) string {
+	o, _ := origins.Origin(issuer)
+	return o
 }

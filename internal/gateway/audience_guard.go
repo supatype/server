@@ -10,6 +10,7 @@ import (
 	jwt "github.com/golang-jwt/jwt/v5"
 	"github.com/supatype/server/internal/mcpproof"
 	"github.com/supatype/server/internal/modes"
+	"github.com/supatype/server/internal/origins"
 	"github.com/supatype/server/internal/studioctx"
 	"github.com/supatype/server/internal/tokenaud"
 )
@@ -59,7 +60,7 @@ const (
 
 // mcpResourceOf reads which surface token was issued for from its audience. The signature is not
 // checked, so the answer is used only to refuse, or after the signature has been verified.
-func mcpResourceOf(token string) mcpResource {
+func mcpResourceOf(token string, own map[string]struct{}) mcpResource {
 	claims := jwt.MapClaims{}
 	if _, _, err := jwt.NewParser().ParseUnverified(token, claims); err != nil {
 		return resourceStudio
@@ -73,6 +74,10 @@ func mcpResourceOf(token string) mcpResource {
 		}
 		switch strings.TrimRight(u.Path, "/") {
 		case appResourcePath:
+			if !origins.Has(own, a) {
+				// An app audience on a host that is not the project's is no resource of this project.
+				return resourceAmbiguous
+			}
 			app = true
 		case studioResourcePath:
 			studio = true
@@ -182,7 +187,7 @@ func (g tokenGuard) provenMCPCall(r *http.Request) (string, mcpResource, bool) {
 	if bearer == "" {
 		return "", 0, false
 	}
-	resource := mcpResourceOf(bearer)
+	resource := mcpResourceOf(bearer, g.app.origins)
 	routes, known := mcpRoutes[resource]
 	if !known || !routes(r.Method, r.URL.Path) || g.carriesForeignToken(r, bearer) {
 		return "", 0, false

@@ -15,6 +15,7 @@ import (
 	jwt "github.com/golang-jwt/jwt/v5"
 	"github.com/supatype/server/internal/mcpproof"
 	"github.com/supatype/server/internal/modes"
+	"github.com/supatype/server/internal/origins"
 	"github.com/supatype/server/internal/proxy"
 	"github.com/supatype/server/internal/studioauth"
 	"github.com/supatype/server/internal/utilities"
@@ -38,11 +39,14 @@ const apiKeyClientPrefix = "api-key:"
 
 // appMCP verifies and serves the calls an app-resource token makes.
 type appMCP struct {
-	secret      string
-	wantAud     string
-	issuer      string
-	anonKey     string
-	proofKey    string
+	secret   string
+	wantAud  string
+	issuer   string
+	anonKey  string
+	proofKey string
+	// origins are the project's own origins: the issuer's and each verified custom domain's. An app
+	// audience is accepted only on one of them.
+	origins     map[string]struct{}
 	manifestFor func(*http.Request) *proxy.RouteManifest
 	restSchema  func(*http.Request) string
 	sessions    studioauth.SessionCheck
@@ -57,6 +61,7 @@ func newAppMCP(d *Deps) *appMCP {
 		issuer:      d.MCPIssuer,
 		anonKey:     strings.TrimSpace(d.Config.AnonKey),
 		proofKey:    d.Config.MCPGatewayKey.Reveal(),
+		origins:     origins.Set(d.MCPHosts, issuerOrigin(d.MCPIssuer)),
 		manifestFor: d.ManifestFor,
 		restSchema:  d.RestSchema,
 		sessions:    d.Studio.SessionCheck,
@@ -98,7 +103,7 @@ func (a *appMCP) authenticate(r *http.Request, bearer string) (appCaller, *appRe
 		opts = append(opts, jwt.WithIssuer(a.issuer))
 	}
 	_, err := jwt.NewParser(opts...).ParseWithClaims(bearer, claims, func(*jwt.Token) (any, error) { return []byte(a.secret), nil })
-	if err != nil || mcpResourceOf(bearer) != resourceApp {
+	if err != nil || mcpResourceOf(bearer, a.origins) != resourceApp {
 		return appCaller{}, unauthorized("The token is not valid for the app MCP")
 	}
 	sub, _ := claims["sub"].(string)

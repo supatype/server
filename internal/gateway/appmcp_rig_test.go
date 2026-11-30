@@ -181,3 +181,12 @@ func bodyOf(b []byte) map[string]any {
 }
 
 var errSessionStore = errors.New("session store down")
+
+// newAppRigWith is newAppRig with more options.
+func newAppRigWith(t *testing.T, manifest *proxy.RouteManifest, opts ...DepsOption) *appRig {
+	t.Helper()
+	a := &appRig{sessions: &fakeSessions{}, keys: &fakeKeys{}}
+	all := append([]DepsOption{WithAppMCP(a.keys, appIssuer), WithSessionCheck(a.sessions.check)}, opts...)
+	a.rig = newRigWith(t, "dev", manifest, all, withMCPKey)
+	return a
+}

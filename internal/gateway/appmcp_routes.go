@@ -12,6 +12,7 @@ import (
 
 	jwt "github.com/golang-jwt/jwt/v5"
 	"github.com/supatype/server/internal/mcpproof"
+	"github.com/supatype/server/internal/origins"
 	"github.com/supatype/server/internal/utilities"
 )
 
@@ -154,7 +155,8 @@ func (a *appMCP) useKey(r *http.Request, raw string) (MCPKey, *appRefusal) {
 // address, else the project's platform origin.
 func (a *appMCP) resourceFor(named string) (string, bool) {
 	if named != "" {
-		return named, isAppResource(named)
+		resource, ok := origins.Resource(named)
+		return resource, ok && isAppResource(resource) && origins.Has(a.origins, resource)
 	}
 	origin, ok := strings.CutSuffix(a.issuer, "/auth/v1")
 	if !ok || origin == "" {

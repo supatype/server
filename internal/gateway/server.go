@@ -294,7 +294,7 @@ func NewWithApp(ctx context.Context) (http.Handler, http.Handler, func(), error)
 	outerMux := buildOuterMux(srvCfg, live.For, healthProbes, ah, dm, utilities.Version, resources, sendEmailHook,
 		WithCORSPolicy(corsPolicy), WithAfterHookListener(afterHooks), WithAPIExternalURL(authCfg.API.ExternalURL), WithSiteURL(authCfg.SiteURL),
 		WithSessionCheck(sessioncheck.New(sessioncheck.DBStore{DB: db}, authCfg.Sessions, time.Now)),
-		WithAppMCP(DBMCPKeyStore{DB: db}, authCfg.JWT.Issuer))
+		WithAppMCP(DBMCPKeyStore{DB: db}, authCfg.JWT.Issuer), WithAppMCPHosts(authCfg.OAuthServer.AllowedResources))
 
 	// ── background workers (stop on ctx cancel; drained by the returned func) ──
 	wrkLog := logrus.WithField("component", "apiworker")

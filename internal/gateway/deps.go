@@ -100,6 +100,9 @@ type Deps struct {
 	// WithAppMCP; without them the app MCP refuses key exchange and judges no issuer.
 	MCPKeys   MCPKeyStore
 	MCPIssuer string
+	// MCPHosts are the resources (or origins) the project's auth server accepts, its allowed resources:
+	// the origins of the verified custom domains an app audience may name. Set by WithAppMCPHosts.
+	MCPHosts []string
 	// AppMCP verifies and serves app MCP calls. Built by Build, or on first use by a route.
 	AppMCP *appMCP
 }

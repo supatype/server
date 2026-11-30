@@ -230,7 +230,7 @@ func TestAKeyTokenCarriesOnlyKnownScopes(t *testing.T) {
 // With no custom domain the audience is the platform origin; a custom domain's resource is named by
 // the MCP, which is the one that knows which host the client used.
 func TestAKeyTokenNamesTheResourceTheMCPAsksFor(t *testing.T) {
-	a := newAppRig(t, appManifest())
+	a := newAppRigWith(t, appManifest(), WithAppMCPHosts([]string{"https://api.acme.com/mcp/v1"}))
 	withStoredKey(a, "mcp:read")
 	_, body := postKey(a, `{"key":"`+testAPIKey+`","resource":"https://api.acme.com/mcp/v1"}`)
 	token, _ := body["access_token"].(string)

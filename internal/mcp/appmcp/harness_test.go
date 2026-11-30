@@ -18,11 +18,12 @@ import (
 	"github.com/supatype/server/internal/modes"
 )
 
+const testTenant mcpserver.Tenant = "proj1"
+
 const (
-	testTenant mcpserver.Tenant = "proj1"
-	testOrigin                  = "https://proj1.example.test"
-	gatewayKey                  = "gateway-key-of-proj1"
-	goodAPIKey                  = "stmcp_0123456789abcdefghijABCDEFGHIJ0123456789"
+	testOrigin = "https://proj1.example.test"
+	gatewayKey = "gateway-key-of-proj1"
+	goodAPIKey = "stmcp_0123456789abcdefghijABCDEFGHIJ0123456789"
 )
 
 // testManifest is what the gateway answers on /app-mcp/models: Task with every operation but

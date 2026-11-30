@@ -25,8 +25,6 @@ const (
 	appSessionID = "11111111-1111-1111-1111-111111111111"
 )
 
-func ptr[T any](v T) *T { return &v }
-
 // appManifest is a project that exposes Task (read, create, update) and Note (read only).
 func appManifest() *proxy.RouteManifest {
 	return &proxy.RouteManifest{

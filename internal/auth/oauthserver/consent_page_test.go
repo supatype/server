@@ -9,11 +9,12 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/stretchr/testify/require"
+	"github.com/supatype/server/internal/conf"
 )
 
 func consentRouter() http.Handler {
 	r := chi.NewRouter()
-	h := ConsentPageHandler()
+	h := ConsentPageHandler(nil)
 	r.Handle("/oauth/consent", h)
 	r.Handle("/oauth/consent/*", h)
 	return r
@@ -84,4 +85,47 @@ func TestConsentPageIsTheBuiltBundleAndServesEveryFileItNames(t *testing.T) {
 		require.Equal(t, http.StatusOK, rec.Code, m[1])
 		require.NotEmpty(t, rec.Body.Bytes(), m[1])
 	}
+}
+
+func consentCSP(t *testing.T, captcha *conf.CaptchaConfiguration) string {
+	t.Helper()
+	r := chi.NewRouter()
+	h := ConsentPageHandler(func() *conf.CaptchaConfiguration { return captcha })
+	r.Handle("/oauth/consent", h)
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/oauth/consent", nil))
+	require.Equal(t, http.StatusOK, rec.Code)
+	return rec.Header().Get("Content-Security-Policy")
+}
+
+func TestConsentCSPStaysStrictWithoutCaptcha(t *testing.T) {
+	for name, c := range map[string]*conf.CaptchaConfiguration{
+		"nil":     nil,
+		"off":     {Enabled: false, Provider: "turnstile", SiteKey: "k"},
+		"no key":  {Enabled: true, Provider: "turnstile"},
+		"unknown": {Enabled: true, Provider: "recaptcha", SiteKey: "k"},
+	} {
+		require.Equal(t, consentPageCSP, consentCSP(t, c), name)
+	}
+	require.NotContains(t, consentPageCSP, "frame-src")
+}
+
+func TestConsentCSPAllowsOnlyTurnstile(t *testing.T) {
+	csp := consentCSP(t, &conf.CaptchaConfiguration{Enabled: true, Provider: "turnstile", SiteKey: "k"})
+	require.Contains(t, csp, "script-src 'self' https://challenges.cloudflare.com;")
+	require.Contains(t, csp, "frame-src https://challenges.cloudflare.com;")
+	require.NotContains(t, csp, "hcaptcha")
+	require.NotContains(t, csp, "unsafe-")
+	require.Contains(t, csp, "default-src 'none'")
+	require.Contains(t, csp, "frame-ancestors 'none'")
+}
+
+func TestConsentCSPAllowsOnlyHCaptcha(t *testing.T) {
+	csp := consentCSP(t, &conf.CaptchaConfiguration{Enabled: true, Provider: "hcaptcha", SiteKey: "k"})
+	require.Contains(t, csp, "script-src 'self' https://hcaptcha.com https://*.hcaptcha.com;")
+	require.Contains(t, csp, "frame-src https://hcaptcha.com https://*.hcaptcha.com;")
+	require.Contains(t, csp, "connect-src 'self' https://hcaptcha.com https://*.hcaptcha.com;")
+	require.Contains(t, csp, "style-src 'self' https://hcaptcha.com https://*.hcaptcha.com;")
+	require.NotContains(t, csp, "cloudflare")
+	require.NotContains(t, csp, "unsafe-")
 }

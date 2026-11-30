@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/supatype/server/internal/conf"
 )
 
 // consentUI is the default approval page: a static bundle built from <McpConsent /> in
@@ -16,14 +17,14 @@ import (
 //go:embed consentui
 var consentUI embed.FS
 
-// consentPageCSP is deliberately strict. The page runs only scripts and styles that ship in the
+// consentPageCSP is deliberately strict, and is what a project without captcha gets. The page runs only scripts and styles that ship in the
 // bundle, talks only to its own origin and cannot be framed.
 const consentPageCSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; " +
 	"font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
 
 // ConsentPageHandler serves GET /oauth/consent and the bundle's files under /oauth/consent/*. It
 // is mounted on both patterns of a chi router, because it reads the wildcard to find the file.
-func ConsentPageHandler() http.Handler {
+func ConsentPageHandler(captcha func() *conf.CaptchaConfiguration) http.Handler {
 	bundle, err := fs.Sub(consentUI, "consentui")
 	if err != nil {
 		panic(err) // the directory is embedded at build time, so this is a build error
@@ -39,7 +40,11 @@ func ConsentPageHandler() http.Handler {
 			http.NotFound(w, r)
 			return
 		}
-		setConsentPageHeaders(w.Header())
+		var cfg *conf.CaptchaConfiguration
+		if captcha != nil {
+			cfg = captcha()
+		}
+		setConsentPageHeaders(w.Header(), cfg)
 		http.ServeFileFS(w, r, bundle, name)
 	})
 }
@@ -61,8 +66,8 @@ func bundleFileName(wildcard string) string {
 	return clean
 }
 
-func setConsentPageHeaders(h http.Header) {
-	h.Set("Content-Security-Policy", consentPageCSP)
+func setConsentPageHeaders(h http.Header, captcha *conf.CaptchaConfiguration) {
+	h.Set("Content-Security-Policy", consentPageCSPFor(captcha))
 	h.Set("Cache-Control", "no-store")
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Referrer-Policy", "no-referrer")

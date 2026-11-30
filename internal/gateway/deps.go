@@ -10,6 +10,7 @@ import (
 	"github.com/supatype/server/internal/admin"
 	"github.com/supatype/server/internal/apiconfig"
 	"github.com/supatype/server/internal/changelog"
+	"github.com/supatype/server/internal/conf"
 	"github.com/supatype/server/internal/config"
 	"github.com/supatype/server/internal/corsorigins"
 	"github.com/supatype/server/internal/data"
@@ -105,6 +106,8 @@ type Deps struct {
 	MCPHosts []string
 	// AppMCP verifies and serves app MCP calls. Built by Build, or on first use by a route.
 	AppMCP *appMCP
+	// ConsentCaptcha reads the auth service's captcha settings for the consent page config. Nil means none.
+	ConsentCaptcha func() *conf.CaptchaConfiguration
 }
 
 // DepsOption sets something NewDeps cannot derive from its arguments.
@@ -372,3 +375,10 @@ func cloudRoleLookup(cfg *config.Config) *studiomembers.RemoteRoles {
 // adminConfigCacheTTL is how long Studio admission reuses the stored admin config. It changes only
 // on a push.
 const adminConfigCacheTTL = 5 * time.Second
+
+// WithConsentCaptcha gives the gateway the auth service's captcha settings, read per request, so
+// the consent page's config can name the widget to render. Only the provider and public site key
+// leave it.
+func WithConsentCaptcha(captcha func() *conf.CaptchaConfiguration) DepsOption {
+	return func(d *Deps) { d.ConsentCaptcha = captcha }
+}

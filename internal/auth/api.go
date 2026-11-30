@@ -461,7 +461,7 @@ func NewAPIWithVersion(globalConfig *conf.GlobalConfiguration, db *storage.Conne
 
 				// The default approval page, a static bundle with its own strict CSP. A project
 				// points a resource at it, or at its own page, with AUTHORIZATION_PAGES.
-				consentPage := oauthserver.ConsentPageHandler()
+				consentPage := oauthserver.ConsentPageHandler(func() *conf.CaptchaConfiguration { return &api.config.Security.Captcha })
 				r.chi.Get("/consent", consentPage.ServeHTTP)
 				r.chi.Get("/consent/*", consentPage.ServeHTTP)
 				r.With(api.requireAuthentication).Get("/authorizations/{authorization_id}", api.oauthServer.OAuthServerGetAuthorization)

@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"testing"
 
+	"github.com/supatype/server/internal/conf"
 	"github.com/supatype/server/internal/proxy"
 )
 
@@ -75,5 +76,34 @@ func TestConsentConfigTakesOnlyGET(t *testing.T) {
 	rec := a.do(http.MethodPost, "/auth/v1/oauth/consent/config", nil)
 	if bodyOf(rec.Body.Bytes())["app"] != nil {
 		t.Errorf("POST was answered with the configuration: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func consentCaptchaBody(t *testing.T, c *conf.CaptchaConfiguration) map[string]any {
+	t.Helper()
+	a := newAppRigWith(t, appManifest(), WithConsentCaptcha(func() *conf.CaptchaConfiguration { return c }))
+	_, body := getConsentConfig(t, a, "tasks.example.com")
+	return body
+}
+
+func TestConsentConfigCarriesTheCaptchaWidgetWhenOn(t *testing.T) {
+	body := consentCaptchaBody(t, &conf.CaptchaConfiguration{
+		Enabled: true, Provider: "turnstile", Secret: "shh", SiteKey: "0x4AAA",
+	})
+	captcha, _ := body["captcha"].(map[string]any)
+	if captcha["provider"] != "turnstile" || captcha["site_key"] != "0x4AAA" || len(captcha) != 2 {
+		t.Errorf("captcha = %v, want provider and site_key only", body["captcha"])
+	}
+}
+
+func TestConsentConfigOmitsCaptchaWhenOffOrKeyless(t *testing.T) {
+	for name, c := range map[string]*conf.CaptchaConfiguration{
+		"nil":     nil,
+		"off":     {Enabled: false, Provider: "turnstile", SiteKey: "k"},
+		"keyless": {Enabled: true, Provider: "turnstile", Secret: "s"},
+	} {
+		if _, has := consentCaptchaBody(t, c)["captcha"]; has {
+			t.Errorf("%s: captcha present", name)
+		}
 	}
 }

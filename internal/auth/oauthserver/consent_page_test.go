@@ -36,6 +36,8 @@ func TestConsentPageServesIndexWithStrictCSP(t *testing.T) {
 	for _, want := range []string{"default-src 'none'", "script-src 'self'", "style-src 'self'", "connect-src 'self'", "frame-ancestors 'none'", "base-uri 'none'", "form-action 'self'"} {
 		require.Contains(t, csp, want)
 	}
+	require.Contains(t, csp, "img-src 'self' data:;")
+	require.NotContains(t, csp, "https:")
 	require.NotContains(t, csp, "unsafe-inline")
 	require.NotContains(t, csp, "unsafe-eval")
 	require.Equal(t, "no-store", rec.Header().Get("Cache-Control"))

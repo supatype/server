@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"path"
 	"regexp"
 	"strings"
 
@@ -127,6 +128,11 @@ func IsRedirectURLValid(config *conf.GlobalConfiguration, redirectURL string) bo
 		return false
 	}
 
+	// The configured authorization pages (the consent page) are where a sign-in started there returns to
+	if isAuthorizationPageURL(config, refurl) {
+		return true
+	}
+
 	// For case when user came from mobile app or other permitted resource - redirect back
 	for _, pattern := range config.URIAllowListMap {
 		// only match without the fragment
@@ -163,4 +169,33 @@ func RoutePath(r *http.Request, fallback string) string {
 		return rctx.RoutePath
 	}
 	return fallback
+}
+
+// isAuthorizationPageURL reports whether refurl is one of the configured authorization pages: the
+// AuthorizationPath fallback or an absolute entry of AuthorizationPages. The scheme, host and port
+// must match exactly and the path must be the page's path (normalised) or sit beneath it. A page
+// given as a relative path lives on the site, which is already a valid return address.
+func isAuthorizationPageURL(config *conf.GlobalConfiguration, refurl *url.URL) bool {
+	if refurl.User != nil || refurl.Host == "" {
+		return false
+	}
+	pages := []string{config.OAuthServer.AuthorizationPath}
+	for _, page := range config.OAuthServer.AuthorizationPages {
+		pages = append(pages, page)
+	}
+	for _, raw := range pages {
+		page, err := url.Parse(strings.TrimSpace(raw))
+		if err != nil || page.Host == "" || (page.Scheme != "http" && page.Scheme != "https") {
+			continue
+		}
+		if !strings.EqualFold(page.Scheme, refurl.Scheme) || !strings.EqualFold(page.Host, refurl.Host) {
+			continue
+		}
+		pagePath := path.Clean("/" + page.Path)
+		refPath := path.Clean("/" + refurl.Path)
+		if refPath == pagePath || strings.HasPrefix(refPath, strings.TrimSuffix(pagePath, "/")+"/") {
+			return true
+		}
+	}
+	return false
 }

@@ -18,7 +18,7 @@ var consentUI embed.FS
 
 // consentPageCSP is deliberately strict. The page runs only scripts and styles that ship in the
 // bundle, talks only to its own origin and cannot be framed.
-const consentPageCSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' https: data:; " +
+const consentPageCSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; " +
 	"font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
 
 // ConsentPageHandler serves GET /oauth/consent and the bundle's files under /oauth/consent/*. It

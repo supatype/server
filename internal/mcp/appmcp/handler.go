@@ -39,6 +39,9 @@ type Deps struct {
 	Usage  mcpserver.SurfaceCounter
 	Limits Limits
 	Clock  func() time.Time
+	// Keys gives the tenant's gateway key, which list cursors are signed with (derived, never used as is).
+	// Nil leaves cursor paging off: a list still answers, and a cursor is refused.
+	Keys mcpserver.GatewayKeys
 	// VerifyTTL and ModelsTTL default to the Studio MCP's.
 	VerifyTTL time.Duration
 	ModelsTTL time.Duration
@@ -91,7 +94,7 @@ func Handler(d Deps) (http.Handler, error) {
 		verifier:  mcpserver.NewCachingVerifier(gw, d.VerifyTTL, d.Clock),
 		manifests: mcpserver.NewTTLCache[modelsKey, Manifest](1024, d.Clock),
 		names:     newNameSource(d.Verify, d.Clock),
-		tools:     toolSet{gw: gw, audit: d.Audit, usage: d.Usage, clock: d.Clock, limits: newCallLimits(d.Limits)},
+		tools:     toolSet{gw: gw, audit: d.Audit, usage: d.Usage, clock: d.Clock, limits: newCallLimits(d.Limits), keys: d.Keys},
 	}
 	e.mcp = sdk.NewStreamableHTTPHandler(e.serverFor, &sdk.StreamableHTTPOptions{Stateless: true})
 	mux := http.NewServeMux()

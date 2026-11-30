@@ -22,6 +22,8 @@ type toolSet struct {
 	usage  mcpserver.SurfaceCounter
 	clock  func() time.Time
 	limits *callLimits
+	// keys is where the gateway key comes from, for signing list cursors. Nil leaves cursors off.
+	keys mcpserver.GatewayKeys
 }
 
 // toolSpec is one tool: how it is described to a client and what it does. model and op say what a

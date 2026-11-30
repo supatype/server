@@ -217,7 +217,7 @@ func newRig(t *testing.T, mutate func(*Deps)) *rig {
 	up := mcpserver.HTTPUpstream{Timeout: 5 * time.Second, Keys: mcpserver.FixedGatewayKey(gatewayKey)}
 	d := Deps{
 		Tenancy: mcpserver.FixedTenancy{Tenant: testTenant, Origin: testOrigin, Gateway: g.srv.URL},
-		Verify:  up, Data: up, Audit: r.audit, Usage: r.usage, Limits: DefaultLimits(),
+		Verify:  up, Data: up, Audit: r.audit, Usage: r.usage, Limits: DefaultLimits(), Keys: mcpserver.FixedGatewayKey(gatewayKey),
 	}
 	if mutate != nil {
 		mutate(&d)

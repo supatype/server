@@ -39,6 +39,10 @@ type MCP struct {
 	// GatewayURL is the fixed project's gateway, an absolute http(s) URL with no
 	// query. Tokens are verified there and every data call goes there.
 	GatewayURL string `envconfig:"SUPATYPE_MCP_GATEWAY_URL"`
+	// AllowedOrigins are the fixed project's other origins, its verified custom domains, comma separated:
+	// the origins of the auth server's SUPATYPE_OAUTH_SERVER_ALLOWED_RESOURCES. A request on any host not
+	// listed here, and not PublicURL, is treated as arriving on PublicURL.
+	AllowedOrigins string `envconfig:"SUPATYPE_MCP_ALLOWED_ORIGINS"`
 
 	// OriginTemplate is the public API origin of any project, with {tenant}
 	// where its reference goes, for header tenancy.
@@ -139,6 +143,11 @@ func (c *MCP) validate() error {
 }
 
 func (c *MCP) validateFixed() error {
+	for _, o := range strings.FieldsFunc(c.AllowedOrigins, func(r rune) bool { return r == ',' || r == ' ' }) {
+		if err := validateHTTPURL("SUPATYPE_MCP_ALLOWED_ORIGINS", trimURL(o)); err != nil {
+			return err
+		}
+	}
 	if c.ProjectRef == "" {
 		return errors.New("SUPATYPE_MCP_PROJECT_REF is required when SUPATYPE_MCP_TENANCY is fixed")
 	}

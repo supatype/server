@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/supatype/server/internal/modes"
+	"github.com/supatype/server/internal/origins"
 )
 
 // Tenant is the project a request is for.
@@ -54,6 +55,11 @@ type Project struct {
 	Issuer string
 	// Gateway is the project's gateway, which verifies tokens and serves data.
 	Gateway string
+	// Hosts are the origins besides the platform origin the project answers on (its verified custom
+	// domains), comma separated: the same list the auth server's allowed resources carry. It is a string
+	// so a Project stays comparable. A request on any other host is treated as arriving on the platform
+	// origin.
+	Hosts string
 }
 
 // Resource is the project's MCP resource identifier: a token is accepted only
@@ -78,20 +84,41 @@ func hostOf(raw string) string {
 // issuerOf is the issuer of the project whose platform origin is origin.
 func issuerOf(origin string) string { return origin + "/auth/v1" }
 
-// requestOrigin is the origin the request arrived on: the host the client used
-// with the scheme of the platform origin. A host that is not a bare host name
-// falls back to the platform origin.
-func requestOrigin(r *http.Request, platformOrigin string) string {
-	u, err := url.Parse(platformOrigin)
-	if err != nil || r.Host == "" {
+// requestOrigin is the origin the request arrived on: the host the client used with the scheme of the
+// platform origin, when that origin is the platform origin or one of the project's own hosts. Any
+// other host, and a host that is not a bare host name, falls back to the platform origin, so the
+// Host header can never pick which audience a token is checked against. Origins are normalised
+// before they are compared.
+func requestOrigin(r *http.Request, platformOrigin, hosts string) string {
+	platform, ok := origins.Origin(platformOrigin)
+	if !ok || r.Host == "" {
+		return platformOrigin
+	}
+	u, err := url.Parse(platform)
+	if err != nil {
 		return platformOrigin
 	}
 	o, err := url.Parse(u.Scheme + "://" + r.Host)
 	if err != nil || o.Host == "" || o.User != nil || o.Path != "" || o.RawQuery != "" {
 		return platformOrigin
 	}
-	return u.Scheme + "://" + strings.ToLower(o.Host)
+	got, ok := origins.Origin(o.String())
+	if !ok {
+		return platformOrigin
+	}
+	if got == platform || origins.Has(origins.Set(splitHosts(hosts)), got) {
+		return got
+	}
+	return platformOrigin
 }
+
+// splitHosts is a Hosts list as its entries.
+func splitHosts(hosts string) []string {
+	return strings.FieldsFunc(hosts, func(r rune) bool { return r == ',' || r == ' ' })
+}
+
+// JoinHosts is the Hosts value for these origins.
+func JoinHosts(hosts ...string) string { return strings.Join(hosts, ",") }
 
 // MetadataURL is the Protected Resource Metadata URL for Resource, built the way
 // RFC 9728 section 3.1 says: the well-known segment goes between the host and
@@ -120,7 +147,7 @@ func (f FixedTenancy) Project(r *http.Request) (Project, error) {
 	if p.Issuer == "" {
 		p.Issuer = issuerOf(p.Origin)
 	}
-	p.Origin = requestOrigin(r, p.Origin)
+	p.Origin = requestOrigin(r, p.Origin, p.Hosts)
 	return p, nil
 }
 
@@ -131,6 +158,9 @@ func (f FixedTenancy) Project(r *http.Request) (Project, error) {
 type HeaderTenancy struct {
 	OriginTemplate  string
 	GatewayTemplate string
+	// Hosts returns the origins besides the platform origin a project answers on, as Project.Hosts
+	// has them. Nil means the platform origin alone.
+	Hosts func(Tenant) string
 }
 
 // Project returns the project the header names, or why it is unusable.
@@ -143,11 +173,16 @@ func (h HeaderTenancy) Project(r *http.Request) (Project, error) {
 		return Project{}, ErrBadTenant
 	}
 	platform := fillTemplate(h.OriginTemplate, ref)
+	var hosts string
+	if h.Hosts != nil {
+		hosts = h.Hosts(Tenant(ref))
+	}
 	return Project{
 		Tenant:  Tenant(ref),
-		Origin:  requestOrigin(r, platform),
+		Origin:  requestOrigin(r, platform, hosts),
 		Issuer:  issuerOf(platform),
 		Gateway: fillTemplate(h.GatewayTemplate, ref),
+		Hosts:   hosts,
 	}, nil
 }
 
@@ -164,4 +199,18 @@ func tenantHeadersOf(r *http.Request) http.Header {
 		}
 	}
 	return out
+}
+
+// OwnsOrigin reports whether Origin is the platform origin (the issuer's) or one of the project's
+// listed hosts. A Project built by a Tenancy always does; the check keeps a token from being judged
+// against an audience built from an origin that is neither.
+func (p Project) OwnsOrigin() bool {
+	o, ok := origins.Origin(p.Origin)
+	if !ok {
+		return false
+	}
+	if platform, ok := origins.Origin(p.Issuer); ok && platform == o {
+		return true
+	}
+	return origins.Has(origins.Set(splitHosts(p.Hosts)), o)
 }

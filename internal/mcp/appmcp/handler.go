@@ -206,6 +206,9 @@ func (e *endpoint) claimsVerifier(p mcpserver.Project) auth.TokenVerifier {
 }
 
 func (e *endpoint) checkClaims(raw string, p mcpserver.Project) (*accessClaims, error) {
+	if !p.OwnsOrigin() {
+		return nil, errors.New("the request host is not one of the project's hosts")
+	}
 	claims := &accessClaims{}
 	if _, _, err := jwt.NewParser().ParseUnverified(raw, claims); err != nil {
 		return nil, err

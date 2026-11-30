@@ -138,6 +138,6 @@ func tenancyOf(cfg *config.MCP) mcpserver.Tenancy {
 		return mcpserver.HeaderTenancy{OriginTemplate: cfg.OriginTemplate, GatewayTemplate: cfg.GatewayURLTemplate}
 	}
 	return mcpserver.FixedTenancy{
-		Tenant: mcpserver.Tenant(cfg.ProjectRef), Origin: cfg.PublicURL, Gateway: cfg.GatewayURL,
+		Tenant: mcpserver.Tenant(cfg.ProjectRef), Origin: cfg.PublicURL, Gateway: cfg.GatewayURL, Hosts: cfg.AllowedOrigins,
 	}
 }

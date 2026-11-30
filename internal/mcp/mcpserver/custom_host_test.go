@@ -21,7 +21,7 @@ func requestOn(host string, tenant Tenant, path string) *http.Request {
 }
 
 func TestOriginComesFromTheRequestHostAndIssuerFromTheProject(t *testing.T) {
-	h := HeaderTenancy{OriginTemplate: originTemplate, GatewayTemplate: "http://gw.test/{tenant}"}
+	h := HeaderTenancy{OriginTemplate: originTemplate, GatewayTemplate: "http://gw.test/{tenant}", Hosts: func(Tenant) string { return "https://" + customHost }}
 	p, err := h.Project(requestOn(customHost, testTenant, "/mcp/v1"))
 	if err != nil {
 		t.Fatal(err)
@@ -35,7 +35,7 @@ func TestOriginComesFromTheRequestHostAndIssuerFromTheProject(t *testing.T) {
 }
 
 func TestFixedTenancyTakesOriginFromTheRequestHostToo(t *testing.T) {
-	fixed := FixedTenancy{Tenant: "mine", Origin: "https://mine.example.test", Gateway: "http://gw.test"}
+	fixed := FixedTenancy{Tenant: "mine", Origin: "https://mine.example.test", Gateway: "http://gw.test", Hosts: "https://" + customHost}
 	p, err := fixed.Project(requestOn(customHost, "mine", "/mcp/v1"))
 	if err != nil {
 		t.Fatal(err)
@@ -118,4 +118,37 @@ func onPlatformHost(d Deps, h http.Handler) http.Handler {
 		// A non-loopback Host on a loopback listener trips the SDK's DNS rebinding guard.
 		h.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), http.LocalAddrContextKey, nil)))
 	})
+}
+
+func TestAHostNotOnTheProjectsListFallsBackToThePlatformOrigin(t *testing.T) {
+	platform := "https://proj1.example.test"
+	listed := []string{"https://" + customHost}
+	for _, host := range []string{"evil.example", "evil.example:443", "api.acme.test.evil.example", "proj2.example.test"} {
+		h := HeaderTenancy{OriginTemplate: originTemplate, GatewayTemplate: "http://gw.test/{tenant}", Hosts: func(Tenant) string { return JoinHosts(listed...) }}
+		p, err := h.Project(requestOn(host, testTenant, "/mcp/v1"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p.Origin != platform {
+			t.Errorf("Host %q gave origin %q, want the platform origin", host, p.Origin)
+		}
+		fixed := FixedTenancy{Tenant: testTenant, Origin: platform, Gateway: "http://gw.test", Hosts: JoinHosts(listed...)}
+		if p, _ := fixed.Project(requestOn(host, testTenant, "/mcp/v1")); p.Origin != platform {
+			t.Errorf("fixed: Host %q gave origin %q, want the platform origin", host, p.Origin)
+		}
+	}
+}
+
+func TestAListedHostIsTheOriginWhateverItsSpelling(t *testing.T) {
+	listed := []string{"https://" + customHost + "/mcp/v1"}
+	h := HeaderTenancy{OriginTemplate: originTemplate, GatewayTemplate: "http://gw.test/{tenant}", Hosts: func(Tenant) string { return JoinHosts(listed...) }}
+	for _, host := range []string{customHost, "API.Acme.Test", customHost + ":443"} {
+		p, err := h.Project(requestOn(host, testTenant, "/mcp/v1"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p.Origin != "https://"+customHost {
+			t.Errorf("Host %q gave origin %q", host, p.Origin)
+		}
+	}
 }

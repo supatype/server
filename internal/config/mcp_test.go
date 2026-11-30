@@ -15,7 +15,7 @@ func mcpEnv(t *testing.T, set map[string]string) {
 		"SUPATYPE_MCP_ORIGIN_TEMPLATE", "SUPATYPE_MCP_GATEWAY_URL_TEMPLATE", "SUPATYPE_MCP_USAGE_URL",
 		"SUPATYPE_MCP_USAGE_TOKEN", "SUPATYPE_MCP_STATUS_URL_TEMPLATE", "SUPATYPE_MCP_LISTEN", "SUPATYPE_MCP_MAX_CONCURRENT_CALLS",
 		"SUPATYPE_MCP_GATEWAY_KEY", "SUPATYPE_MCP_GATEWAY_MASTER", "SUPATYPE_MCP_APP_MAX_CALLS_PER_USER",
-		"SUPATYPE_MCP_APP_CALLS_PER_USER_PER_MINUTE", "SUPATYPE_MCP_APP_MAX_CALLS_PER_PROJECT",
+		"SUPATYPE_MCP_APP_CALLS_PER_USER_PER_MINUTE", "SUPATYPE_MCP_APP_MAX_CALLS_PER_PROJECT", "SUPATYPE_MCP_ALLOWED_ORIGINS",
 	} {
 		t.Setenv(name, set[name])
 	}
@@ -240,7 +240,7 @@ func TestLoadMCPAppLimitDefaults(t *testing.T) {
 
 func TestLoadMCPAppLimitsAreConfigurableAndCheckedAtLeastOne(t *testing.T) {
 	names := []string{
-		"SUPATYPE_MCP_APP_MAX_CALLS_PER_USER", "SUPATYPE_MCP_APP_CALLS_PER_USER_PER_MINUTE", "SUPATYPE_MCP_APP_MAX_CALLS_PER_PROJECT",
+		"SUPATYPE_MCP_APP_MAX_CALLS_PER_USER", "SUPATYPE_MCP_APP_CALLS_PER_USER_PER_MINUTE", "SUPATYPE_MCP_APP_MAX_CALLS_PER_PROJECT", "SUPATYPE_MCP_ALLOWED_ORIGINS",
 	}
 	env := fixedEnv()
 	env[names[0]], env[names[1]], env[names[2]] = "3", "10", "5"
@@ -254,5 +254,20 @@ func TestLoadMCPAppLimitsAreConfigurableAndCheckedAtLeastOne(t *testing.T) {
 		if _, err := LoadMCP(); err == nil || !strings.Contains(err.Error(), name) {
 			t.Errorf("%s=0: err = %v, want it named", name, err)
 		}
+	}
+}
+
+func TestLoadMCPAllowedOrigins(t *testing.T) {
+	mcpEnv(t, with(fixedEnv(), "SUPATYPE_MCP_ALLOWED_ORIGINS", "https://api.acme.com, https://b.example/"))
+	cfg, err := LoadMCP()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.AllowedOrigins == "" {
+		t.Fatal("allowed origins were dropped")
+	}
+	mcpEnv(t, with(fixedEnv(), "SUPATYPE_MCP_ALLOWED_ORIGINS", "not-a-url"))
+	if _, err := LoadMCP(); err == nil {
+		t.Fatal("a malformed origin must be refused")
 	}
 }

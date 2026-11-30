@@ -101,7 +101,7 @@ func newFakeGateway(t *testing.T, members map[string]string) *fakeGateway {
 }
 
 func (g *fakeGateway) tenancy() HeaderTenancy {
-	return HeaderTenancy{OriginTemplate: originTemplate, GatewayTemplate: g.srv.URL + "/{tenant}"}
+	return HeaderTenancy{OriginTemplate: originTemplate, GatewayTemplate: g.srv.URL + "/{tenant}", Hosts: func(Tenant) string { return "https://" + customHost }}
 }
 
 func (g *fakeGateway) serve(w http.ResponseWriter, r *http.Request) {

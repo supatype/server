@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"strings"
+
+	"github.com/supatype/server/internal/auth/oauthserver"
 )
 
 // consentConfigPath is what the default consent page asks, on its own origin, for what it cannot
@@ -11,7 +13,9 @@ import (
 // and the manifest is the gateway's, so the gateway answers this itself, ahead of the auth service
 // mounted under /auth/v1.
 //
-// It carries no key. The auth routes the page calls (settings, authorize, token, otp and the
+// It carries no secret, and no key the page must hold: when the project has captcha on it names the
+// provider and the public site key, which the widget in the browser needs and settings publishes.
+// It carries no apikey. The auth routes the page calls (settings, authorize, token, otp and the
 // consent routes) read no apikey and sit behind no key check in either deployment's Kong, so there
 // is nothing to inject.
 const consentConfigPath = "/auth/v1/oauth/consent/config"
@@ -19,6 +23,8 @@ const consentConfigPath = "/auth/v1/oauth/consent/config"
 // consentConfig is the document the page reads.
 type consentConfig struct {
 	App consentConfigApp `json:"app"`
+	// Captcha is present only when the project has captcha on and a site key to render it with.
+	Captcha *oauthserver.ConsentCaptcha `json:"captcha,omitempty"`
 }
 
 type consentConfigApp struct {
@@ -35,7 +41,7 @@ func buildConsentConfig(d *Deps) http.Handler {
 				name = named
 			}
 		}
-		body, err := json.Marshal(consentConfig{App: consentConfigApp{Name: name}})
+		body, err := json.Marshal(consentConfig{App: consentConfigApp{Name: name}, Captcha: consentCaptcha(d)})
 		if err != nil {
 			http.Error(w, "could not encode the consent configuration", http.StatusInternalServerError)
 			return
@@ -46,4 +52,11 @@ func buildConsentConfig(d *Deps) http.Handler {
 		h.Set("X-Content-Type-Options", "nosniff")
 		_, _ = w.Write(body)
 	})
+}
+
+func consentCaptcha(d *Deps) *oauthserver.ConsentCaptcha {
+	if d.ConsentCaptcha == nil {
+		return nil
+	}
+	return oauthserver.ConsentCaptchaFor(d.ConsentCaptcha())
 }

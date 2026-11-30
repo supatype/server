@@ -41,7 +41,7 @@ func TestAnAdmittedAppCallStillCarriesTheMarkers(t *testing.T) {
 
 // Only the end user's role can run an app call, whatever role the token claims.
 func TestAnAppCallRunsOnlyAsTheAuthenticatedRole(t *testing.T) {
-	for _, role := range []any{"service_role", "supabase_admin", "postgres", "anon", ""} {
+	for _, role := range []any{"service_role", "supatype_auth_admin", "postgres", "anon", ""} {
 		a := newAppRig(t, appManifest())
 		rec := a.do(http.MethodGet, "/rest/v1/task?select=id", proven(signApp(t, appClaims(withClaim("role", role))), testMCPKey, ""))
 		if rec.Code != http.StatusForbidden || bodyOf(rec.Body.Bytes())["error"] != "role_not_allowed" {

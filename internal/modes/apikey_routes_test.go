@@ -46,6 +46,11 @@ var keyExemptRoutes = map[string]string{
 	"/supatype-env.json":                              "public frontend values, public by design",
 	"/supatype-env.js":                                "public frontend values, public by design",
 	"/":                                               "the application catch-all, serves the project's own frontend",
+	"/auth/v1/oauth/consent/config":                   "the default MCP consent page config, public by design (the app name and captcha site key)",
+	"/app-mcp/auth/verify":                            "app MCP token check, the MCP gateway proof and the user token are the credentials",
+	"/app-mcp/models":                                 "app MCP exposure list, the MCP gateway proof and the user token are the credentials",
+	"/app-mcp/auth/key":                               "app MCP key exchange, the MCP gateway proof and the MCP key are the credentials",
+	"/app-mcp/origins":                                "app MCP origin list, the MCP gateway proof is the credential",
 }
 
 func gatedWithoutKey(pattern string) bool {

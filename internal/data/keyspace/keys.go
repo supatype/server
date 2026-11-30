@@ -39,6 +39,7 @@ const (
 	KeyConfig      = "config"
 	KeyManifest    = "manifest"
 	KeyAPIConfig   = "api_config"
+	KeyMCPSwitch   = "mcp_switch"
 	KeyDBCredMeta  = "dbcred:meta"     // #nosec G101 -- a key name in the keyspace, not a credential
 	keyDBCredShelf = "dbcred:secret:v" // #nosec G101 -- a key name in the keyspace, not a credential
 )

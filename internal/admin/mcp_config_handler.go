@@ -1,0 +1,257 @@
+package admin
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"slices"
+	"sort"
+	"strings"
+
+	"github.com/supatype/server/internal/apiconfig"
+	"github.com/supatype/server/internal/proxy"
+	"github.com/supatype/server/internal/restcache"
+	"github.com/supatype/server/internal/utilities"
+)
+
+// appMCPFor resolves this request's pushed app MCP section, before the runtime switch is laid over it.
+// A function for the same reason as Deps.Declared: a multi-tenant pod resolves its manifest per request.
+type appMCPFor func(*http.Request) *proxy.AppMCP
+
+// mcpConfigResponse is what GET and PATCH /config/mcp answer.
+type mcpConfigResponse struct {
+	Enabled bool                `json:"enabled"`
+	Models  []proxy.AppMCPModel `json:"models"`
+	// ConsentURL is mcp.app.consentUrl, null when none is configured.
+	ConsentURL         *string                      `json:"consent_url"`
+	DisabledOperations map[string]proxy.DisabledOps `json:"disabled_operations"`
+}
+
+// mcpPatch is the PATCH body. A pointer so a missing or null field is told apart from `{}`.
+type mcpPatch struct {
+	DisabledOperations *map[string]json.RawMessage `json:"disabled_operations"`
+}
+
+func mcpConfigRoute(store apiconfig.MCPSwitchStore, appFor appMCPFor, tenantOf func(*http.Request) string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet && r.Method != http.MethodPatch {
+			writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+			return
+		}
+		if store == nil {
+			writeErr(w, http.StatusServiceUnavailable, "the app MCP switch has no storage configured on this server")
+			return
+		}
+		tenant := tenantOf(r)
+		var app *proxy.AppMCP
+		if appFor != nil {
+			app = appFor(r)
+		}
+		if r.Method == http.MethodPatch && !patchMCPConfig(w, r, store, tenant, app) {
+			return
+		}
+		current, err := store.Get(r.Context(), tenant)
+		if err != nil {
+			writeMCPStoreErr(w, err)
+			return
+		}
+		utilities.WriteJSON(w, http.StatusOK, mcpView(app, current))
+	}
+}
+
+func writeMCPStoreErr(w http.ResponseWriter, err error) {
+	if errors.Is(err, apiconfig.ErrUnavailable) {
+		writeErr(w, http.StatusServiceUnavailable, err.Error())
+		return
+	}
+	writeErr(w, http.StatusInternalServerError, err.Error())
+}
+
+// mcpView is what the schema declares and what is switched off of it. Entries for models or operations
+// the schema no longer declares are left out, so what Studio shows is only what it can act on.
+func mcpView(app *proxy.AppMCP, stored apiconfig.MCPSwitch) mcpConfigResponse {
+	out := mcpConfigResponse{Models: []proxy.AppMCPModel{}, DisabledOperations: map[string]proxy.DisabledOps{}}
+	if app == nil {
+		return out
+	}
+	out.Enabled = app.Enabled
+	declared := declaredOps(app)
+	out.Models = append(out.Models, cloneModels(app.Models)...)
+	if app.ConsentURL != "" {
+		out.ConsentURL = &app.ConsentURL
+	}
+	for model, d := range stored {
+		ops, ok := declared[model]
+		switch {
+		case model == "*" || (ok && d.All):
+			out.DisabledOperations[model] = d
+		case ok:
+			if kept := keepDeclared(d.Operations, ops); len(kept) > 0 {
+				out.DisabledOperations[model] = proxy.DisabledOps{Operations: kept}
+			}
+		}
+	}
+	return out
+}
+
+func keepDeclared(ops, declared []string) []string {
+	kept := []string{}
+	for _, op := range ops {
+		if slices.Contains(declared, op) {
+			kept = append(kept, op)
+		}
+	}
+	return kept
+}
+
+// patchMCPConfig validates and stores the replacement, answering the caller itself when it cannot.
+func patchMCPConfig(w http.ResponseWriter, r *http.Request, store apiconfig.MCPSwitchStore, tenant string, app *proxy.AppMCP) bool {
+	var body mcpPatch
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&body); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid JSON: send {\"disabled_operations\": {...}}")
+		return false
+	}
+	if body.DisabledOperations == nil {
+		writeErr(w, http.StatusBadRequest, "disabled_operations is required: send {\"disabled_operations\": {}} to switch nothing off")
+		return false
+	}
+	next, msg := validateMCPSwitch(*body.DisabledOperations, app)
+	if msg != "" {
+		writeErr(w, http.StatusBadRequest, msg)
+		return false
+	}
+	if err := store.Set(r.Context(), tenant, next); err != nil {
+		writeMCPStoreErr(w, err)
+		return false
+	}
+	return true
+}
+
+// validateMCPSwitch turns the request into a switch, or says why it cannot. Each entry is parsed here
+// rather than by proxy.DisabledOps, which reads anything it does not recognise as "all": right for a
+// manifest that must not fail to load, wrong for a request that should be told it is malformed.
+func validateMCPSwitch(raw map[string]json.RawMessage, app *proxy.AppMCP) (apiconfig.MCPSwitch, string) {
+	declared := declaredOps(app)
+	models := sortedKeys(declared)
+	out := apiconfig.MCPSwitch{}
+	for _, model := range sortedKeys(raw) {
+		d, msg := parseDisabled(model, raw[model])
+		if msg == "" {
+			msg = checkDeclared(model, d, declared, models)
+		}
+		if msg != "" {
+			return nil, msg
+		}
+		if d.All || len(d.Operations) > 0 {
+			out[model] = d
+		}
+	}
+	return out, ""
+}
+
+// declaredOps is each exposed model's declared operations.
+func declaredOps(app *proxy.AppMCP) map[string][]string {
+	out := map[string][]string{}
+	if app == nil {
+		return out
+	}
+	for _, m := range app.Models {
+		out[m.Model] = m.Operations
+	}
+	return out
+}
+
+func sortedKeys[V any](m map[string]V) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+// parseDisabled reads `"all"` or a list of operation names, nothing else.
+func parseDisabled(model string, raw json.RawMessage) (proxy.DisabledOps, string) {
+	shape := fmt.Sprintf("disabled_operations[%q] must be \"all\" or a list of operations, such as [\"delete\"]", model)
+	var word string
+	if json.Unmarshal(raw, &word) == nil {
+		if word != "all" {
+			return proxy.DisabledOps{}, shape + fmt.Sprintf("; %q is not recognised", word)
+		}
+		return proxy.DisabledOps{All: true}, ""
+	}
+	var ops []string
+	if err := json.Unmarshal(raw, &ops); err != nil || ops == nil {
+		return proxy.DisabledOps{}, shape
+	}
+	uniq := []string{}
+	for _, op := range ops {
+		if !slices.Contains(uniq, op) {
+			uniq = append(uniq, op)
+		}
+	}
+	return proxy.DisabledOps{Operations: uniq}, ""
+}
+
+// checkDeclared refuses a model the schema does not expose, and an operation that model does not
+// declare. "*" is every model, so it may name any operation some model declares.
+func checkDeclared(model string, d proxy.DisabledOps, declared map[string][]string, models []string) string {
+	allowed := allowedOps(model, declared)
+	if model != "*" {
+		if _, ok := declared[model]; !ok {
+			return fmt.Sprintf("model %q is not exposed to the app MCP (exposed: %s). Give it an mcp block in the schema and push, or remove it from the request",
+				model, listOrNone(models))
+		}
+	}
+	for _, op := range d.Operations {
+		if !slices.Contains(allowed, op) {
+			return fmt.Sprintf("model %q does not declare operation %q (declared: %s). Add it to the model's mcp expose list and push, or remove it from the request",
+				model, op, listOrNone(allowed))
+		}
+	}
+	return ""
+}
+
+// allowedOps is what may be switched off for model: its declared operations, or for "*" every
+// operation any model declares.
+func allowedOps(model string, declared map[string][]string) []string {
+	if model != "*" {
+		return declared[model]
+	}
+	var all []string
+	for _, ops := range declared {
+		for _, op := range ops {
+			if !slices.Contains(all, op) {
+				all = append(all, op)
+			}
+		}
+	}
+	sort.Strings(all)
+	return all
+}
+
+func listOrNone(items []string) string {
+	if len(items) == 0 {
+		return "none"
+	}
+	return strings.Join(items, ", ")
+}
+
+// mcpTenant is the tenant a request's switch belongs to; see restcache.TenantRef.
+func mcpTenant(managedRef string) func(*http.Request) string {
+	return func(r *http.Request) string { return restcache.TenantRef(r, managedRef) }
+}
+
+// cloneModels copies the declared models so a response never aliases the manifest.
+func cloneModels(models []proxy.AppMCPModel) []proxy.AppMCPModel {
+	out := slices.Clone(models)
+	for i := range out {
+		out[i].Operations = slices.Clone(out[i].Operations)
+		out[i].Key = slices.Clone(out[i].Key)
+		out[i].Fields = slices.Clone(out[i].Fields)
+	}
+	return out
+}

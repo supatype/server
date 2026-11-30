@@ -102,6 +102,10 @@ type Deps struct {
 	// Site is what the app mount serves for this request, from its manifest over the config. Nil
 	// reads as mode none.
 	Site func(*http.Request) SiteSettings
+	// MCPSwitch stores the app MCP's runtime switch per tenant, and MCPApp resolves this request's
+	// pushed app MCP section. Nil MCPSwitch answers /config/mcp with 503.
+	MCPSwitch apiconfig.MCPSwitchStore
+	MCPApp    func(*http.Request) *proxy.AppMCP
 }
 
 func Handler(d Deps) http.Handler {
@@ -110,6 +114,7 @@ func Handler(d Deps) http.Handler {
 
 	mux.HandleFunc("/config/rest", restConfigRoute(store, cfg, platform, d.Monitor, d.Declared))
 	mux.HandleFunc("/config/graphql", graphQLConfigRoute(store))
+	mux.HandleFunc("/config/mcp", mcpConfigRoute(d.MCPSwitch, d.MCPApp, mcpTenant(cfg.ManagedProjectRef)))
 
 	mux.HandleFunc("/database/credentials/status", only(http.MethodGet, credentialStatusHandler(cfg, platform)))
 	mux.HandleFunc("/database/credentials/first-view", only(http.MethodPost, credentialFirstViewHandler(cfg, platform)))

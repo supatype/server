@@ -266,11 +266,12 @@ func TestTenantRef(t *testing.T) {
 	for name, tc := range map[string]struct {
 		header, configured, want string
 	}{
-		"the routed tenant":      {"tenant-1", "proj-1", "tenant-1"},
-		"the configured project": {"", "proj-1", "proj-1"},
-		"neither":                {"", "", "local"},
-		"a header of spaces":     {"   ", "proj-1", "proj-1"},
-		"a configured of spaces": {"", "  ", "local"},
+		"a project gateway ignores the header":     {"tenant-1", "proj-1", "proj-1"},
+		"the routed tenant on the platform server": {"tenant-1", "", "tenant-1"},
+		"the configured project":                   {"", "proj-1", "proj-1"},
+		"neither":                                  {"", "", "local"},
+		"a header of spaces":                       {"   ", "proj-1", "proj-1"},
+		"a configured of spaces":                   {"", "  ", "local"},
 	} {
 		req := httptest.NewRequest(http.MethodGet, "/posts", nil)
 		if tc.header != "" {

@@ -50,6 +50,7 @@ GET     /admin/v1/functions/{name}/env
 GET     /admin/v1/functions/{name}/logs
 GET     /app-mcp/auth/verify
 GET     /app-mcp/models
+GET     /app-mcp/origins
 GET     /auth/v1/*
 GET     /auth/v1/oauth/consent/config
 GET     /functions/v1/admin/*

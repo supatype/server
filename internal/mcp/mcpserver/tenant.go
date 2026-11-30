@@ -161,6 +161,10 @@ type HeaderTenancy struct {
 	// Hosts returns the origins besides the platform origin a project answers on, as Project.Hosts
 	// has them. Nil means the platform origin alone.
 	Hosts func(Tenant) string
+	// RequestHosts, when set, also returns origins for a request that did not arrive on the platform
+	// host, given the request and the project's gateway (for a source that asks it). Its answer is added
+	// to Hosts. It is never called for a request on the platform host.
+	RequestHosts func(r *http.Request, tenant Tenant, gateway string) string
 }
 
 // Project returns the project the header names, or why it is unusable.
@@ -177,13 +181,42 @@ func (h HeaderTenancy) Project(r *http.Request) (Project, error) {
 	if h.Hosts != nil {
 		hosts = h.Hosts(Tenant(ref))
 	}
+	gateway := fillTemplate(h.GatewayTemplate, ref)
+	if h.RequestHosts != nil && !arrivedOn(r, platform) {
+		hosts = joinNonEmpty(hosts, h.RequestHosts(r, Tenant(ref), gateway))
+	}
 	return Project{
 		Tenant:  Tenant(ref),
 		Origin:  requestOrigin(r, platform, hosts),
 		Issuer:  issuerOf(platform),
-		Gateway: fillTemplate(h.GatewayTemplate, ref),
+		Gateway: gateway,
 		Hosts:   hosts,
 	}, nil
+}
+
+// arrivedOn reports whether the request's host is the platform origin's, which needs no list of
+// hosts to be recognised.
+func arrivedOn(r *http.Request, platformOrigin string) bool {
+	platform, ok := origins.Origin(platformOrigin)
+	if !ok {
+		return false
+	}
+	u, err := url.Parse(platform)
+	if err != nil {
+		return false
+	}
+	got, ok := origins.Origin(u.Scheme + "://" + r.Host)
+	return ok && got == platform
+}
+
+func joinNonEmpty(parts ...string) string {
+	var kept []string
+	for _, p := range parts {
+		if p != "" {
+			kept = append(kept, p)
+		}
+	}
+	return JoinHosts(kept...)
 }
 
 func fillTemplate(template, ref string) string {

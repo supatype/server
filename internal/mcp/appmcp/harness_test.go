@@ -72,9 +72,12 @@ type fakeGateway struct {
 	verifyBody   string
 	keyStatus    int
 	keyToken     string
-	restStatus   int
-	restBody     string
-	restHeader   http.Header
+	// origins is the body of /app-mcp/origins and originsStatus its status.
+	origins       string
+	originsStatus int
+	restStatus    int
+	restBody      string
+	restHeader    http.Header
 	// blockToken, when set, holds every data call made with that bearer until restDelay is closed.
 	blockToken  string
 	restDelay   chan struct{}
@@ -84,7 +87,7 @@ type fakeGateway struct {
 func newFakeGateway(t *testing.T) *fakeGateway {
 	t.Helper()
 	g := &fakeGateway{
-		manifest: testManifest, verifyStatus: 200, keyStatus: 200, restStatus: 200, restBody: `[]`,
+		manifest: testManifest, verifyStatus: 200, keyStatus: 200, restStatus: 200, restBody: `[]`, origins: `{"origins":[]}`, originsStatus: 200,
 		verifyBody: `{"sub":"u1","email":"u1@example.test","client_id":"client-1","scopes":["mcp:read","mcp:write"]}`,
 	}
 	g.srv = httptest.NewServer(http.HandlerFunc(g.serve))
@@ -109,6 +112,8 @@ func (g *fakeGateway) serve(w http.ResponseWriter, r *http.Request) {
 		g.answer(w, g.verifyStatus, g.verifyBody, nil)
 	case r.URL.Path == "/app-mcp/models":
 		g.answer(w, g.verifyStatus, g.manifest, nil)
+	case r.URL.Path == "/app-mcp/origins":
+		g.answer(w, g.originsStatus, g.origins, nil)
 	case r.URL.Path == "/app-mcp/auth/key":
 		g.answer(w, g.keyStatus, `{"access_token":"`+g.keyToken+`","expires_in":300}`, nil)
 	case strings.HasPrefix(r.URL.Path, "/rest/v1/"):

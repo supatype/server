@@ -223,3 +223,36 @@ func (a *appMCP) mintKeyToken(key MCPKey, resource string) (string, error) {
 func scopesOfKey(key MCPKey) []string {
 	return scopesOf(jwt.MapClaims{"scope": strings.Join(key.Scopes, " ")})
 }
+
+func buildAppMCPOrigins(d *Deps) http.Handler { return http.HandlerFunc(d.appMCP().listOrigins) }
+
+// listOrigins answers GET /app-mcp/origins: the origins of the project's allowed app resources
+// (the platform host's is not repeated), so the MCP can tell which host a request arrived on is the
+// project's own before any token exists. It takes no bearer, so it checks the proof itself, over an
+// empty token. It answers whether or not the app MCP is on: the origins say nothing about the app.
+func (a *appMCP) listOrigins(w http.ResponseWriter, r *http.Request) {
+	if !a.proofValid(r) {
+		writeAppRefusal(w, unauthorized("The app MCP's proof is required"))
+		return
+	}
+	utilities.WriteJSON(w, http.StatusOK, map[string][]string{"origins": a.appOrigins})
+}
+
+// appOriginsOf is the normalised, distinct origins of the app resources (path /mcp/v1) in resources.
+func appOriginsOf(resources []string, platform string) []string {
+	out := []string{}
+	seen := map[string]struct{}{platform: {}}
+	for _, raw := range resources {
+		resource, ok := origins.Resource(raw)
+		if !ok || !isAppResource(resource) {
+			continue
+		}
+		origin, _ := origins.Origin(resource)
+		if _, dup := seen[origin]; dup {
+			continue
+		}
+		seen[origin] = struct{}{}
+		out = append(out, origin)
+	}
+	return out
+}

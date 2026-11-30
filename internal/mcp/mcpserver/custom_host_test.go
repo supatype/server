@@ -152,3 +152,50 @@ func TestAListedHostIsTheOriginWhateverItsSpelling(t *testing.T) {
 		}
 	}
 }
+
+// A source of hosts that needs the request (to ask the project's gateway) is asked only for a request
+// that did not arrive on the platform host, and what it lists is what the request's origin may be.
+func TestRequestHostsDecideTheOriginOfACustomHostRequest(t *testing.T) {
+	asked := 0
+	var gotGateway string
+	h := HeaderTenancy{
+		OriginTemplate: originTemplate, GatewayTemplate: "http://gw.test/{tenant}",
+		RequestHosts: func(_ *http.Request, _ Tenant, gateway string) string {
+			asked++
+			gotGateway = gateway
+			return "https://" + customHost
+		},
+	}
+	p, err := h.Project(requestOn(customHost, testTenant, "/mcp/v1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Origin != "https://"+customHost || p.Hosts != "https://"+customHost || asked != 1 || gotGateway != "http://gw.test/"+string(testTenant) {
+		t.Fatalf("origin %q hosts %q asked %d gateway %q", p.Origin, p.Hosts, asked, gotGateway)
+	}
+	if !p.OwnsOrigin() {
+		t.Fatal("a listed host must be owned")
+	}
+
+	platform, err := h.Project(requestOn("proj1.example.test", testTenant, "/mcp/v1"))
+	if err != nil || platform.Origin != "https://proj1.example.test" {
+		t.Fatalf("platform request: %v %q", err, platform.Origin)
+	}
+	if asked != 1 {
+		t.Fatal("a request on the platform host must not ask for the hosts")
+	}
+}
+
+func TestAnUnlistedHostFallsBackToThePlatformOrigin(t *testing.T) {
+	h := HeaderTenancy{
+		OriginTemplate: originTemplate, GatewayTemplate: "http://gw.test/{tenant}",
+		RequestHosts: func(*http.Request, Tenant, string) string { return "https://other.acme.test" },
+	}
+	p, err := h.Project(requestOn(customHost, testTenant, "/mcp/v1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Origin != "https://proj1.example.test" {
+		t.Fatalf("origin = %q, want the platform origin", p.Origin)
+	}
+}

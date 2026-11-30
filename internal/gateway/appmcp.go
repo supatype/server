@@ -46,7 +46,10 @@ type appMCP struct {
 	proofKey string
 	// origins are the project's own origins: the issuer's and each verified custom domain's. An app
 	// audience is accepted only on one of them.
-	origins     map[string]struct{}
+	origins map[string]struct{}
+	// appOrigins are the origins of the allowed app resources besides the issuer's, as GET
+	// /app-mcp/origins lists them.
+	appOrigins  []string
 	manifestFor func(*http.Request) *proxy.RouteManifest
 	restSchema  func(*http.Request) string
 	sessions    studioauth.SessionCheck
@@ -63,6 +66,7 @@ func newAppMCP(d *Deps) *appMCP {
 		anonKey:     strings.TrimSpace(d.Config.AnonKey),
 		proofKey:    d.Config.MCPGatewayKey.Reveal(),
 		origins:     origins.Set(d.MCPHosts, issuerOrigin(d.MCPIssuer)),
+		appOrigins:  appOriginsOf(d.MCPHosts, issuerOrigin(d.MCPIssuer)),
 		manifestFor: d.ManifestFor,
 		restSchema:  d.RestSchema,
 		sessions:    d.Studio.SessionCheck,

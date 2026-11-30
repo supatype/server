@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/sirupsen/logrus"
 	"github.com/supatype/server/internal/envparse"
 	"github.com/supatype/server/internal/mcpproof"
 )
@@ -247,24 +248,27 @@ func validateHTTPURL(name, raw string) error {
 }
 
 // validateAppLimits checks the app MCP caps and ceilings are at least 1 (a cap of 0 would refuse
-// every call), and that no default sits above its ceiling, which would make the default unreachable.
+// every call). A default above its ceiling raises the ceiling to the default and warns, so a
+// deployment that already sets a larger default keeps working as it did before ceilings existed.
 func (c *MCP) validateAppLimits() error {
 	for _, l := range []struct {
 		name, ceilingName string
-		value, ceiling    int
+		value             int
+		ceiling           *int
 	}{
-		{"SUPATYPE_MCP_APP_MAX_CALLS_PER_USER", "SUPATYPE_MCP_APP_MAX_CALLS_PER_USER_CEILING", c.AppMaxCallsPerUser, c.AppMaxCallsPerUserCeiling},
-		{"SUPATYPE_MCP_APP_CALLS_PER_USER_PER_MINUTE", "SUPATYPE_MCP_APP_CALLS_PER_USER_PER_MINUTE_CEILING", c.AppCallsPerUserPerMinute, c.AppCallsPerUserPerMinuteCeiling},
-		{"SUPATYPE_MCP_APP_MAX_CALLS_PER_PROJECT", "SUPATYPE_MCP_APP_MAX_CALLS_PER_PROJECT_CEILING", c.AppMaxCallsPerProject, c.AppMaxCallsPerProjectCeiling},
+		{"SUPATYPE_MCP_APP_MAX_CALLS_PER_USER", "SUPATYPE_MCP_APP_MAX_CALLS_PER_USER_CEILING", c.AppMaxCallsPerUser, &c.AppMaxCallsPerUserCeiling},
+		{"SUPATYPE_MCP_APP_CALLS_PER_USER_PER_MINUTE", "SUPATYPE_MCP_APP_CALLS_PER_USER_PER_MINUTE_CEILING", c.AppCallsPerUserPerMinute, &c.AppCallsPerUserPerMinuteCeiling},
+		{"SUPATYPE_MCP_APP_MAX_CALLS_PER_PROJECT", "SUPATYPE_MCP_APP_MAX_CALLS_PER_PROJECT_CEILING", c.AppMaxCallsPerProject, &c.AppMaxCallsPerProjectCeiling},
 	} {
 		if l.value < 1 {
 			return fmt.Errorf("%s must be at least 1", l.name)
 		}
-		if l.ceiling < 1 {
+		if *l.ceiling < 1 {
 			return fmt.Errorf("%s must be at least 1", l.ceilingName)
 		}
-		if l.value > l.ceiling {
-			return fmt.Errorf("%s (%d) is above %s (%d): lower it or raise the ceiling", l.name, l.value, l.ceilingName, l.ceiling)
+		if l.value > *l.ceiling {
+			logrus.Warnf("%s (%d) is above %s (%d): raising the ceiling to %d so the setting keeps working; set the ceiling explicitly to silence this", l.name, l.value, l.ceilingName, *l.ceiling, l.value)
+			*l.ceiling = l.value
 		}
 	}
 	return nil

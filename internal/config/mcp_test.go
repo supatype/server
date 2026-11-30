@@ -5,6 +5,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	logtest "github.com/sirupsen/logrus/hooks/test"
 )
 
 // mcpEnv clears every MCP setting and then applies the ones given, so a test
@@ -292,7 +294,7 @@ func TestLoadMCPAppCeilingDefaultsAreTheNamedConstants(t *testing.T) {
 	}
 }
 
-func TestLoadMCPAppCeilingsAreCheckedAndNoDefaultMayExceedOne(t *testing.T) {
+func TestLoadMCPAppCeilingsAreChecked(t *testing.T) {
 	ceilings := []string{
 		"SUPATYPE_MCP_APP_MAX_CALLS_PER_USER_CEILING", "SUPATYPE_MCP_APP_CALLS_PER_USER_PER_MINUTE_CEILING", "SUPATYPE_MCP_APP_MAX_CALLS_PER_PROJECT_CEILING",
 	}
@@ -302,10 +304,27 @@ func TestLoadMCPAppCeilingsAreCheckedAndNoDefaultMayExceedOne(t *testing.T) {
 			t.Errorf("%s=0: err = %v, want it named", name, err)
 		}
 	}
-	mcpEnv(t, with(fixedEnv(), "SUPATYPE_MCP_APP_MAX_CALLS_PER_USER", "5"))
-	_, err := LoadMCP()
-	if err == nil || !strings.Contains(err.Error(), "SUPATYPE_MCP_APP_MAX_CALLS_PER_USER_CEILING") || !strings.Contains(err.Error(), "raise the ceiling") {
-		t.Fatalf("a default above its ceiling: err = %v, want one naming both and what to do", err)
+}
+
+func TestLoadMCPADefaultAboveItsCeilingRaisesTheCeilingAndWarnsOnce(t *testing.T) {
+	hook := logtest.NewGlobal()
+	defer hook.Reset()
+	env := with(fixedEnv(), "SUPATYPE_MCP_APP_MAX_CALLS_PER_USER", "5")
+	env["SUPATYPE_MCP_APP_CALLS_PER_USER_PER_MINUTE"] = "500"
+	mcpEnv(t, env)
+	cfg, err := LoadMCP()
+	if err != nil {
+		t.Fatalf("an existing setting above the new ceiling must still start: %v", err)
+	}
+	if cfg.AppMaxCallsPerUserCeiling != 5 || cfg.AppCallsPerUserPerMinuteCeiling != 500 || cfg.AppMaxCallsPerProjectCeiling != 64 {
+		t.Fatalf("ceilings = %d, %d, %d; want 5, 500 and 64", cfg.AppMaxCallsPerUserCeiling, cfg.AppCallsPerUserPerMinuteCeiling, cfg.AppMaxCallsPerProjectCeiling)
+	}
+	var warned []string
+	for _, e := range hook.AllEntries() {
+		warned = append(warned, e.Message)
+	}
+	if len(warned) != 2 || !strings.Contains(warned[0], "SUPATYPE_MCP_APP_MAX_CALLS_PER_USER_CEILING") || !strings.Contains(warned[0], "SUPATYPE_MCP_APP_MAX_CALLS_PER_USER ") {
+		t.Fatalf("warnings = %q, want one per raised ceiling, each naming both envs", warned)
 	}
 }
 

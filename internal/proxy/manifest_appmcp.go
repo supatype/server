@@ -157,3 +157,34 @@ func mergeAppMCP(base, overlay *RouteManifest) {
 		base.MCPApp = cloneAppMCP(overlay.MCPApp)
 	}
 }
+
+// Narrowed is a if extra adds nothing, else a copy with extra's switched-off operations added to
+// a's own. It is a union and so can only remove what the schema declares: an entry for an operation
+// or model the schema does not declare changes nothing a caller can reach, which is how an operation
+// a later push drops simply disappears from the switch.
+func (a *AppMCP) Narrowed(extra map[string]DisabledOps) *AppMCP {
+	if a == nil || len(extra) == 0 {
+		return a
+	}
+	cp := cloneAppMCP(a)
+	if cp.DisabledOperations == nil {
+		cp.DisabledOperations = make(map[string]DisabledOps, len(extra))
+	}
+	for model, add := range extra {
+		cp.DisabledOperations[model] = unionDisabled(cp.DisabledOperations[model], add)
+	}
+	return cp
+}
+
+func unionDisabled(a, b DisabledOps) DisabledOps {
+	if a.All || b.All {
+		return DisabledOps{All: true}
+	}
+	ops := slices.Clone(a.Operations)
+	for _, op := range b.Operations {
+		if !slices.Contains(ops, op) {
+			ops = append(ops, op)
+		}
+	}
+	return DisabledOps{Operations: ops}
+}

@@ -61,3 +61,33 @@ func TestMCPKeyResponses(t *testing.T) {
 	require.Contains(t, got, "last_used_at")
 	require.Nil(t, got["last_used_at"])
 }
+
+func TestAnMFAUserNeedsAnAAL2SessionToCreateAKey(t *testing.T) {
+	one, two := models.AAL1.String(), models.AAL2.String()
+	aal1 := &models.Session{AAL: &one}
+	aal2 := &models.Session{AAL: &two}
+
+	require.NoError(t, checkMCPKeyAAL(models.AAL1, aal1), "no MFA: any session")
+	require.NoError(t, checkMCPKeyAAL(models.AAL1, nil))
+	require.NoError(t, checkMCPKeyAAL(models.AAL2, aal2))
+
+	for name, session := range map[string]*models.Session{"aal1": aal1, "no session": nil} {
+		err := checkMCPKeyAAL(models.AAL2, session)
+		var httpErr *apierrors.HTTPError
+		require.ErrorAs(t, err, &httpErr, name)
+		require.Equal(t, 403, httpErr.HTTPStatus, name)
+		require.Equal(t, apierrors.ErrorCodeInsufficientAAL, httpErr.ErrorCode, name)
+	}
+}
+
+func TestTheTwentySixthActiveKeyIsRefused(t *testing.T) {
+	require.NoError(t, checkMCPKeyCap(0))
+	require.NoError(t, checkMCPKeyCap(models.MaxActiveMCPAPIKeysPerUser-1), "the 25th")
+	err := checkMCPKeyCap(models.MaxActiveMCPAPIKeysPerUser)
+	var httpErr *apierrors.HTTPError
+	require.ErrorAs(t, err, &httpErr)
+	require.Equal(t, 403, httpErr.HTTPStatus)
+	require.Equal(t, apierrors.ErrorCodeMCPAPIKeyLimit, httpErr.ErrorCode)
+	require.Contains(t, httpErr.Message, "25")
+	require.Equal(t, 25, models.MaxActiveMCPAPIKeysPerUser)
+}

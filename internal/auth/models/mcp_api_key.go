@@ -10,6 +10,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/gobuffalo/pop/v6"
 	popslices "github.com/gobuffalo/pop/v6/slices"
 	"github.com/gofrs/uuid"
 	"github.com/pkg/errors"
@@ -193,4 +194,24 @@ func TouchMCPAPIKey(tx *storage.Connection, key *MCPAPIKey) error {
 	now := time.Now().UTC()
 	key.LastUsedAt = &now
 	return tx.UpdateOnly(key, "last_used_at")
+}
+
+// MaxActiveMCPAPIKeysPerUser caps the keys one user can hold at once.
+const MaxActiveMCPAPIKeysPerUser = 25
+
+// CountActiveMCPAPIKeysByUser is how many keys the user has that have not been revoked.
+func CountActiveMCPAPIKeysByUser(tx *storage.Connection, userID uuid.UUID) (int, error) {
+	n, err := tx.Q().Where("user_id = ? AND revoked_at IS NULL", userID).Count(&MCPAPIKey{})
+	if err != nil {
+		return 0, errors.Wrap(err, "error counting MCP API keys")
+	}
+	return n, nil
+}
+
+// RevokeAllMCPAPIKeys revokes every active key the user holds. A key stands in for a sign-in that
+// does not end when a session does, so whatever ends the user's sessions for a security reason (a new
+// password, a global sign-out, an administrator's revocation) must end their keys too.
+func RevokeAllMCPAPIKeys(tx *storage.Connection, userID uuid.UUID) error {
+	table := (&pop.Model{Value: MCPAPIKey{}}).TableName()
+	return tx.RawQuery("UPDATE "+table+" SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL", time.Now().UTC(), userID).Exec()
 }

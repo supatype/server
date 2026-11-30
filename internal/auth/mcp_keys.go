@@ -3,6 +3,7 @@ package auth
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"time"
 
@@ -83,10 +84,31 @@ func (a *API) MCPKeysList(w http.ResponseWriter, r *http.Request) error {
 	return sendJSON(w, http.StatusOK, items)
 }
 
+// checkMCPKeyAAL refuses a key to a user who has MFA set up and is signed in without it: a key is a
+// long lived sign-in, so it must not be made from a weaker one than the account can give.
+func checkMCPKeyAAL(highest models.AuthenticatorAssuranceLevel, session *models.Session) error {
+	if highest == models.AAL2 && (session == nil || !session.IsAAL2()) {
+		return apierrors.NewForbiddenError(apierrors.ErrorCodeInsufficientAAL, "AAL2 required to create an MCP API key when MFA is enabled")
+	}
+	return nil
+}
+
+// checkMCPKeyCap refuses the key after the last one a user may hold.
+func checkMCPKeyCap(active int) error {
+	if active >= models.MaxActiveMCPAPIKeysPerUser {
+		return apierrors.NewForbiddenError(apierrors.ErrorCodeMCPAPIKeyLimit,
+			"You can have at most %d active MCP API keys, revoke one to create another", models.MaxActiveMCPAPIKeysPerUser)
+	}
+	return nil
+}
+
 // MCPKeyCreate handles POST /user/mcp-keys. The key is in this response and nowhere after it.
 func (a *API) MCPKeyCreate(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
 	user := getUser(ctx)
+	if err := checkMCPKeyAAL(user.HighestPossibleAAL(), getSession(ctx)); err != nil {
+		return err
+	}
 
 	body, err := utilities.GetBodyBytes(r)
 	if err != nil {
@@ -104,6 +126,13 @@ func (a *API) MCPKeyCreate(w http.ResponseWriter, r *http.Request) error {
 	key := models.NewMCPAPIKey(user.ID, name, scopes, hash)
 
 	err = a.db.WithContext(ctx).Transaction(func(tx *storage.Connection) error {
+		active, terr := models.CountActiveMCPAPIKeysByUser(tx, user.ID)
+		if terr != nil {
+			return terr
+		}
+		if terr := checkMCPKeyCap(active); terr != nil {
+			return terr
+		}
 		if terr := models.CreateMCPAPIKey(tx, key); terr != nil {
 			return terr
 		}
@@ -112,6 +141,10 @@ func (a *API) MCPKeyCreate(w http.ResponseWriter, r *http.Request) error {
 			"scopes":         scopes,
 		})
 	})
+	var refused *apierrors.HTTPError
+	if errors.As(err, &refused) {
+		return refused
+	}
 	if err != nil {
 		return apierrors.NewInternalServerError("Error creating MCP API key").WithInternalError(err)
 	}

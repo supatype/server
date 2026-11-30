@@ -291,7 +291,7 @@ func NewAPIWithVersion(globalConfig *conf.GlobalConfiguration, db *storage.Conne
 			// Per-user API keys for the app MCP. Anonymous users do not get long lived keys.
 			r.Route("/mcp-keys", func(r *router) {
 				r.Get("/", api.MCPKeysList)
-				r.With(api.requireNotAnonymous).Post("/", api.MCPKeyCreate)
+				r.With(api.requireNotAnonymous).With(api.limitHandler(api.limiterOpts.User)).Post("/", api.MCPKeyCreate)
 				r.Delete("/{id}", api.MCPKeyRevoke)
 			})
 

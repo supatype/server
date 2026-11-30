@@ -390,12 +390,16 @@ func (u *User) UpdatePassword(tx *storage.Connection, sessionID *uuid.UUID) erro
 	}
 
 	if sessionID == nil {
-		// log out user from all sessions to ensure reauthentication after password change
+		// log out user from all sessions to ensure reauthentication after password change (this also
+		// revokes their app MCP keys)
 		return Logout(tx, u.ID)
-	} else {
-		// log out user from all other sessions to ensure reauthentication after password change
-		return LogoutAllExceptMe(tx, *sessionID, u.ID)
 	}
+	// log out user from all other sessions to ensure reauthentication after password change
+	if err := LogoutAllExceptMe(tx, *sessionID, u.ID); err != nil {
+		return err
+	}
+	// a key signed in with the old password, so it goes with the old sessions
+	return RevokeAllMCPAPIKeys(tx, u.ID)
 }
 
 // Authenticate a user from a password

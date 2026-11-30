@@ -18,6 +18,7 @@ const (
 	ErrorCodeNoAuthorization                   ErrorCode = "no_authorization"
 	ErrorCodeUserNotFound                      ErrorCode = "user_not_found"
 	ErrorCodeMCPAPIKeyNotFound                 ErrorCode = "mcp_api_key_not_found"
+	ErrorCodeMCPAPIKeyLimit                    ErrorCode = "mcp_api_key_limit"
 	ErrorCodeSessionNotFound                   ErrorCode = "session_not_found"
 	ErrorCodeSessionExpired                    ErrorCode = "session_expired"
 	ErrorCodeRefreshTokenNotFound              ErrorCode = "refresh_token_not_found"

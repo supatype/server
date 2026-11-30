@@ -257,7 +257,7 @@ func NewWithApp(ctx context.Context) (http.Handler, http.Handler, func(), error)
 	denoBaseStr := denoBaseURL(srvCfg, workerURL, dm)
 
 	// After hooks from the change log, on a pool of its own. Stops with ctx; drain waits for it.
-	afterHooks := newAfterHookListener(srvCfg, func() *proxy.RouteManifest { return live.For(nil) }, dm != nil, perTenantManifest)
+	afterHooks := newAfterHookListener(srvCfg, live.Served, dm != nil, perTenantManifest)
 	if afterHooks != nil {
 		wg.Add(1)
 		go func() {

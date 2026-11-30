@@ -56,6 +56,15 @@ func TestAnEmptyManifestIsNeverNil(t *testing.T) {
 	}
 }
 
+// The manifest the bootstrap holds is handed to the listener as it is. This was reached only by the
+// listener's own goroutine reading it before shutdown, which a test cannot make happen.
+func TestAHeldManifestIsHandedToTheListenerUnchanged(t *testing.T) {
+	held := &proxy.RouteManifest{Schema: "app"}
+	if got := orEmptyManifest(func() *proxy.RouteManifest { return held })(); got != held {
+		t.Fatalf("got %p, want the held manifest %p", got, held)
+	}
+}
+
 func TestTheRequestPathSignsMarksWithTheSecretTheListenerChecks(t *testing.T) {
 	d := &Deps{Config: &config.Config{JWTSecret: "shared"}}
 	token := newAfterRows(d).Marks.Mint("posts")

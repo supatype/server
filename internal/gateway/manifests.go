@@ -161,6 +161,13 @@ func (l *liveManifests) ReloadFrom(file *proxy.RouteManifest) {
 	logrus.Info("serve: route manifest reloaded")
 }
 
+// Served is the manifest the deployment itself is answered from, for a background worker that has
+// no request to name a tenant. It is a method rather than a closure at the call site so a unit test
+// can call it: a closure there ran only when the worker's goroutine got far enough before shutdown.
+func (l *liveManifests) Served() *proxy.RouteManifest {
+	return l.For(nil)
+}
+
 // For resolves the manifest one request is answered from.
 func (l *liveManifests) For(req *http.Request) *proxy.RouteManifest {
 	if l.tenant != nil && req != nil {

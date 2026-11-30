@@ -1,5 +1,42 @@
 # Changelog
 
+## [2.8.0](https://github.com/supatype/server/compare/v2.7.0...v2.8.0) (2026-11-30)
+
+
+### Features
+
+* app MCP for an app's own users (phase 1) ([8126849](https://github.com/supatype/server/commit/8126849b340e32ae4b7e20f4eb4eddd2dba5f507))
+* **auth:** per-user API keys for the app MCP ([3450055](https://github.com/supatype/server/commit/34500550479ee7313958184e662e347277551388))
+* **gateway:** answer the default consent page's config, and embed the built page ([afedb05](https://github.com/supatype/server/commit/afedb0531f0cca46884df9ee202034c649a93505))
+* **gateway:** let the app MCP call rpc/publish for exposed versioned models ([90a781c](https://github.com/supatype/server/commit/90a781c3f078172824f4f171f8ad5775423011cb))
+* **gateway:** serve the app MCP's routes and enforce its exposure ([ccfabb2](https://github.com/supatype/server/commit/ccfabb29900bf8a1ee267654550e10f6b692c412))
+* **mcp:** learn a project's custom-domain hosts from its gateway ([05324ad](https://github.com/supatype/server/commit/05324ad1ba9a418bdde2c45bd09294ce11a425d7))
+* **mcp:** split the issuer from the request origin and keep the Studio MCP on the platform host ([bf17ab7](https://github.com/supatype/server/commit/bf17ab72a45437c82cd6e7ac206e3566cf450cf3))
+* **oauth:** let the consent page render the project's captcha, with a CSP that allows only that provider ([8b44787](https://github.com/supatype/server/commit/8b447878bc18416793f38645d5e369697bedb874))
+* **oauth:** per-resource approval pages, mcp scopes and a dynamic registration switch ([d8c1ae1](https://github.com/supatype/server/commit/d8c1ae1172a51acba4bf61efd304c8c9e05a8160))
+* **oauth:** serve a default consent page bundle at /oauth/consent ([c3cb234](https://github.com/supatype/server/commit/c3cb234cc4170354d338daec258c8cfb5c42f2cd))
+* **proxy:** read the app MCP exposure from the route manifest ([0ec0fff](https://github.com/supatype/server/commit/0ec0fffbd5b80affedb4813904f210e52e39a3f6))
+
+
+### Bug Fixes
+
+* **appmcp:** key the exchange cache by resource and remember refused keys for 30s ([e4c97e7](https://github.com/supatype/server/commit/e4c97e7c6e558466dc031d5d2c1321aa2f617f4e))
+* **appmcp:** read Project.Issuer as a field now that domains made it a string ([165abfc](https://github.com/supatype/server/commit/165abfc9dc332992d7c5db22d77b9fe70d79beef))
+* **auth:** accept the configured authorization pages as return addresses, and keep consent page images to its own origin ([84b1900](https://github.com/supatype/server/commit/84b1900ccfe6d95348659cace82bdc551ee28cd9))
+* **auth:** end MCP API keys with the sign-in they came from, and bound making them ([ffc7528](https://github.com/supatype/server/commit/ffc7528aa554919ae67f453ecc20757caca686d4))
+* **gateway,appmcp:** limit key exchanges per client address ([0076912](https://github.com/supatype/server/commit/0076912d9c2eccfc02f411e35dad6373901582a9))
+* **gateway:** accept an app MCP audience only on the project's own origins ([33c8f66](https://github.com/supatype/server/commit/33c8f666e232faa622217e12056098d51231118a))
+* **gateway:** drop forged MCP markers, run app calls only as authenticated and refuse when sessions cannot be checked ([c8df6b2](https://github.com/supatype/server/commit/c8df6b2e3b412f5009de006a20d2e3492c9e1a86))
+* **gateway:** parse app MCP select, order and filters the strict way and pin writes to one record ([199528d](https://github.com/supatype/server/commit/199528dde5aa3b2d8eb0f90498cb66523b610a63))
+* **keyspace:** carry the app MCP entry from a managed tenant's config into the manifest ([36a3848](https://github.com/supatype/server/commit/36a3848c711c8b608dd3d9c696b571555f12c4da))
+* **mcp:** take the app resource's origin only from the project's own hosts ([0c0cda0](https://github.com/supatype/server/commit/0c0cda091a7d21a3f3790e2e3992a5ffa32b11c1))
+* **modelhooks:** judge schedule_publish and create_record(s) as a publish and an insert ([423bb7f](https://github.com/supatype/server/commit/423bb7f998db81921c1ea0dad40ee12550d90c31))
+* **modelhooks:** refuse a save_drafts that publishes a model with before hooks or validators ([ff4e94a](https://github.com/supatype/server/commit/ff4e94ab18bd90e7c9b2cb0909b82729f7eb0d43))
+* **modelhooks:** run a model's before-change hook and validators when a draft is published ([d1147ef](https://github.com/supatype/server/commit/d1147ef8f4c6580143d7eb825bf112366b886f9e))
+* **modelhooks:** run a model's before-change hook when content is unpublished ([d1e0c9a](https://github.com/supatype/server/commit/d1e0c9a77608ebea61e64d7201cf3c4c56f724ed))
+* **modelhooks:** tell a hook when a write came through the app MCP ([320aed3](https://github.com/supatype/server/commit/320aed3b0872532781975f301b61090e5bda9424))
+* **oauth:** issue app MCP resources only for the project's own hosts and normalise the DCR switch ([2e2fa49](https://github.com/supatype/server/commit/2e2fa4998ca1a199faf81a16509e10bd754ec489))
+
 ## [2.7.0](https://github.com/supatype/server/compare/v2.6.1...v2.7.0) (2026-11-29)
 
 

@@ -602,8 +602,9 @@ func TestRateWindowWithNoMaximumAllowsEverything(t *testing.T) {
 func TestOnlyFreshCallsCountAgainstTheRate(t *testing.T) {
 	w := newRateWindow(2)
 	now := time.Now()
-	if !w.allow("k", now) || !w.allow("k", now) || w.allow("k", now) {
-		t.Fatal("the third call in a minute must be refused")
+	first, second, third := w.allow("k", now), w.allow("k", now), w.allow("k", now)
+	if !first || !second || third {
+		t.Fatalf("calls 1 to 3 in a minute = %v %v %v, want the third refused", first, second, third)
 	}
 	if !w.allow("k", now.Add(2*time.Minute)) {
 		t.Fatal("calls older than a minute must not count")

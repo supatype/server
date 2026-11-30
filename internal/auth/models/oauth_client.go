@@ -26,6 +26,14 @@ const (
 	TokenEndpointAuthMethodClientSecretPost  = "client_secret_post"
 )
 
+// Registration types of an OAuth client. A metadata_document client is identified by an https URL
+// whose content is its metadata, and has no secret.
+const (
+	OAuthServerRegistrationDynamic          = "dynamic"
+	OAuthServerRegistrationManual           = "manual"
+	OAuthServerRegistrationMetadataDocument = "metadata_document"
+)
+
 // OAuthServerClient represents an OAuth client application registered with this OAuth server
 type OAuthServerClient struct {
 	ID                      uuid.UUID `json:"client_id" db:"id"`
@@ -33,6 +41,9 @@ type OAuthServerClient struct {
 	RegistrationType        string    `json:"registration_type" db:"registration_type"`
 	ClientType              string    `json:"client_type" db:"client_type"`
 	TokenEndpointAuthMethod string    `json:"token_endpoint_auth_method" db:"token_endpoint_auth_method"`
+
+	// MetadataURL is the client_id of a metadata_document client; nil for any other.
+	MetadataURL *string `json:"-" db:"metadata_url"`
 
 	RedirectURIs string     `json:"-" db:"redirect_uris"`
 	GrantTypes   string     `json:"grant_types" db:"grant_types"`
@@ -61,8 +72,8 @@ func (c *OAuthServerClient) Validate() error {
 		return fmt.Errorf("id is required")
 	}
 
-	if c.RegistrationType != "dynamic" && c.RegistrationType != "manual" {
-		return fmt.Errorf("registration_type must be 'dynamic' or 'manual'")
+	if !slices.Contains([]string{OAuthServerRegistrationDynamic, OAuthServerRegistrationManual, OAuthServerRegistrationMetadataDocument}, c.RegistrationType) {
+		return fmt.Errorf("registration_type must be 'dynamic', 'manual' or 'metadata_document'")
 	}
 
 	if c.ClientType != OAuthServerClientTypePublic && c.ClientType != OAuthServerClientTypeConfidential {

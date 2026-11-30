@@ -4000,7 +4000,8 @@ components:
           enum:
             - dynamic
             - manual
-          description: Registration type of the client
+            - metadata_document
+          description: How the client came to exist. metadata_document is a client whose client_id is the https URL of a Client ID Metadata Document
         client_uri:
           type: string
           format: uri

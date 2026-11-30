@@ -1,5 +1,13 @@
 # Changelog
 
+## [2.8.1](https://github.com/supatype/server/compare/v2.8.0...v2.8.1) (2026-11-30)
+
+
+### Bug Fixes
+
+* **mcp,auth:** advertise the app MCP scopes, name the app in its metadata, and say when an address is refused ([29bcbbf](https://github.com/supatype/server/commit/29bcbbfb717ea68746b311349c228596c3bd7dd6))
+* **mcp,auth:** app MCP scopes in discovery, app name in metadata, 422 for refused recipients ([be74ef8](https://github.com/supatype/server/commit/be74ef876bff49587962b5e588af713a0decf282))
+
 ## [2.8.0](https://github.com/supatype/server/compare/v2.7.0...v2.8.0) (2026-11-30)
 
 

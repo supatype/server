@@ -25,6 +25,16 @@ const (
 // mcpTenantPlaceholder is what an MCP URL template names the project with.
 const mcpTenantPlaceholder = "{tenant}"
 
+// The most a project may set its own app MCP caps to, until the operator changes the ceiling
+// environment variables. They are kept here, together, so changing one is a one line change. The
+// envconfig tags below must spell the same values, since a tag cannot name a constant; a test holds
+// them together. The per-project ceiling equals its default, so a project can only lower that cap.
+const (
+	MCPDefaultAppCeilingCallsPerUser          = 4
+	MCPDefaultAppCeilingCallsPerUserPerMinute = 300
+	MCPDefaultAppCeilingCallsPerProject       = 64
+)
+
 // MCP is the project MCP service's settings (cmd/mcp). It holds no project
 // secret: every token is verified by the project's own gateway.
 type MCP struct {
@@ -84,6 +94,13 @@ type MCP struct {
 	AppCallsPerUserPerMinute int `envconfig:"SUPATYPE_MCP_APP_CALLS_PER_USER_PER_MINUTE" default:"60"`
 	// AppMaxCallsPerProject caps a project's app MCP tool calls in flight across its users, per replica.
 	AppMaxCallsPerProject int `envconfig:"SUPATYPE_MCP_APP_MAX_CALLS_PER_PROJECT" default:"64"`
+
+	// AppMaxCallsPerUserCeiling is the most in-flight calls per user a project's own mcp_app.limits may ask for.
+	AppMaxCallsPerUserCeiling int `envconfig:"SUPATYPE_MCP_APP_MAX_CALLS_PER_USER_CEILING" default:"4"`
+	// AppCallsPerUserPerMinuteCeiling is the most calls a minute per user a project may ask for.
+	AppCallsPerUserPerMinuteCeiling int `envconfig:"SUPATYPE_MCP_APP_CALLS_PER_USER_PER_MINUTE_CEILING" default:"300"`
+	// AppMaxCallsPerProjectCeiling is the most in-flight calls per project a project may ask for.
+	AppMaxCallsPerProjectCeiling int `envconfig:"SUPATYPE_MCP_APP_MAX_CALLS_PER_PROJECT_CEILING" default:"64"`
 }
 
 // LoadMCP parses and checks the MCP service settings from the environment.
@@ -229,15 +246,25 @@ func validateHTTPURL(name, raw string) error {
 	return nil
 }
 
-// validateAppLimits checks the app MCP caps are at least 1: a cap of 0 would refuse every call.
+// validateAppLimits checks the app MCP caps and ceilings are at least 1 (a cap of 0 would refuse
+// every call), and that no default sits above its ceiling, which would make the default unreachable.
 func (c *MCP) validateAppLimits() error {
-	for name, v := range map[string]int{
-		"SUPATYPE_MCP_APP_MAX_CALLS_PER_USER":        c.AppMaxCallsPerUser,
-		"SUPATYPE_MCP_APP_CALLS_PER_USER_PER_MINUTE": c.AppCallsPerUserPerMinute,
-		"SUPATYPE_MCP_APP_MAX_CALLS_PER_PROJECT":     c.AppMaxCallsPerProject,
+	for _, l := range []struct {
+		name, ceilingName string
+		value, ceiling    int
+	}{
+		{"SUPATYPE_MCP_APP_MAX_CALLS_PER_USER", "SUPATYPE_MCP_APP_MAX_CALLS_PER_USER_CEILING", c.AppMaxCallsPerUser, c.AppMaxCallsPerUserCeiling},
+		{"SUPATYPE_MCP_APP_CALLS_PER_USER_PER_MINUTE", "SUPATYPE_MCP_APP_CALLS_PER_USER_PER_MINUTE_CEILING", c.AppCallsPerUserPerMinute, c.AppCallsPerUserPerMinuteCeiling},
+		{"SUPATYPE_MCP_APP_MAX_CALLS_PER_PROJECT", "SUPATYPE_MCP_APP_MAX_CALLS_PER_PROJECT_CEILING", c.AppMaxCallsPerProject, c.AppMaxCallsPerProjectCeiling},
 	} {
-		if v < 1 {
-			return fmt.Errorf("%s must be at least 1", name)
+		if l.value < 1 {
+			return fmt.Errorf("%s must be at least 1", l.name)
+		}
+		if l.ceiling < 1 {
+			return fmt.Errorf("%s must be at least 1", l.ceilingName)
+		}
+		if l.value > l.ceiling {
+			return fmt.Errorf("%s (%d) is above %s (%d): lower it or raise the ceiling", l.name, l.value, l.ceilingName, l.ceiling)
 		}
 	}
 	return nil

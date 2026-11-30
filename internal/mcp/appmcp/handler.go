@@ -14,6 +14,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/auth"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/modelcontextprotocol/go-sdk/oauthex"
+	"github.com/sirupsen/logrus"
 	"github.com/supatype/server/internal/mcp/mcpserver"
 )
 
@@ -36,9 +37,14 @@ type Deps struct {
 	Data  mcpserver.Upstream
 	Audit mcpserver.Auditor
 	// Usage meters tool calls on the app surface. Nil meters nothing.
-	Usage  mcpserver.SurfaceCounter
+	Usage mcpserver.SurfaceCounter
+	// Limits are the defaults for a project that sets none of its own.
 	Limits Limits
-	Clock  func() time.Time
+	// Ceilings are the most any project may set. A zero field means no ceiling.
+	Ceilings Limits
+	// Log receives the line written once per project held at a ceiling. Nil is the standard logger.
+	Log   logrus.FieldLogger
+	Clock func() time.Time
 	// VerifyTTL and ModelsTTL default to the Studio MCP's.
 	VerifyTTL time.Duration
 	ModelsTTL time.Duration
@@ -61,6 +67,7 @@ type endpoint struct {
 	names     *nameSource
 	modelsTTL time.Duration
 	tools     toolSet
+	policy    *limitPolicy
 	mcp       http.Handler
 }
 
@@ -68,6 +75,7 @@ type endpoint struct {
 type served struct {
 	caller   mcpserver.Caller
 	manifest Manifest
+	caps     Limits
 	off      bool
 }
 
@@ -91,7 +99,8 @@ func Handler(d Deps) (http.Handler, error) {
 		verifier:  mcpserver.NewCachingVerifier(gw, d.VerifyTTL, d.Clock),
 		manifests: mcpserver.NewTTLCache[modelsKey, Manifest](1024, d.Clock),
 		names:     newNameSource(d.Verify, d.Clock),
-		tools:     toolSet{gw: gw, audit: d.Audit, usage: d.Usage, clock: d.Clock, limits: newCallLimits(d.Limits)},
+		tools:     toolSet{gw: gw, audit: d.Audit, usage: d.Usage, clock: d.Clock, limits: newCallLimits()},
+		policy:    newLimitPolicy(d.Limits, d.Ceilings, d.Log),
 	}
 	e.mcp = sdk.NewStreamableHTTPHandler(e.serverFor, &sdk.StreamableHTTPOptions{Stateless: true})
 	mux := http.NewServeMux()
@@ -263,7 +272,7 @@ func (e *endpoint) serve(ctx context.Context, id mcpserver.Identity) (served, er
 	if errors.Is(err, ErrAppMCPOff) {
 		return served{off: true}, nil
 	}
-	return served{caller: c, manifest: mf}, err
+	return served{caller: c, manifest: mf, caps: e.policy.effective(c.Tenant, mf.Limits)}, err
 }
 
 func (e *endpoint) manifest(ctx context.Context, c mcpserver.Caller) (Manifest, error) {
@@ -288,7 +297,9 @@ func (e *endpoint) serverFor(r *http.Request) *sdk.Server {
 	if s.off {
 		return newOffServer()
 	}
-	return newServer(e.tools, s.caller, s.manifest)
+	ts := e.tools
+	ts.caps = s.caps
+	return newServer(ts, s.caller, s.manifest)
 }
 
 // writeRefusal answers a request the gateway did not admit. A refused token is a 401 with the

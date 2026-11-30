@@ -2,6 +2,7 @@ package config
 
 import (
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -16,6 +17,7 @@ func mcpEnv(t *testing.T, set map[string]string) {
 		"SUPATYPE_MCP_USAGE_TOKEN", "SUPATYPE_MCP_STATUS_URL_TEMPLATE", "SUPATYPE_MCP_LISTEN", "SUPATYPE_MCP_MAX_CONCURRENT_CALLS",
 		"SUPATYPE_MCP_GATEWAY_KEY", "SUPATYPE_MCP_GATEWAY_MASTER", "SUPATYPE_MCP_APP_MAX_CALLS_PER_USER",
 		"SUPATYPE_MCP_APP_CALLS_PER_USER_PER_MINUTE", "SUPATYPE_MCP_APP_MAX_CALLS_PER_PROJECT", "SUPATYPE_MCP_ALLOWED_ORIGINS",
+		"SUPATYPE_MCP_APP_MAX_CALLS_PER_USER_CEILING", "SUPATYPE_MCP_APP_CALLS_PER_USER_PER_MINUTE_CEILING", "SUPATYPE_MCP_APP_MAX_CALLS_PER_PROJECT_CEILING",
 	} {
 		t.Setenv(name, set[name])
 	}
@@ -241,6 +243,7 @@ func TestLoadMCPAppLimitDefaults(t *testing.T) {
 func TestLoadMCPAppLimitsAreConfigurableAndCheckedAtLeastOne(t *testing.T) {
 	names := []string{
 		"SUPATYPE_MCP_APP_MAX_CALLS_PER_USER", "SUPATYPE_MCP_APP_CALLS_PER_USER_PER_MINUTE", "SUPATYPE_MCP_APP_MAX_CALLS_PER_PROJECT", "SUPATYPE_MCP_ALLOWED_ORIGINS",
+		"SUPATYPE_MCP_APP_MAX_CALLS_PER_USER_CEILING", "SUPATYPE_MCP_APP_CALLS_PER_USER_PER_MINUTE_CEILING", "SUPATYPE_MCP_APP_MAX_CALLS_PER_PROJECT_CEILING",
 	}
 	env := fixedEnv()
 	env[names[0]], env[names[1]], env[names[2]] = "3", "10", "5"
@@ -269,5 +272,53 @@ func TestLoadMCPAllowedOrigins(t *testing.T) {
 	mcpEnv(t, with(fixedEnv(), "SUPATYPE_MCP_ALLOWED_ORIGINS", "not-a-url"))
 	if _, err := LoadMCP(); err == nil {
 		t.Fatal("a malformed origin must be refused")
+	}
+}
+
+func TestLoadMCPAppCeilingDefaultsAreTheNamedConstants(t *testing.T) {
+	mcpEnv(t, fixedEnv())
+	cfg, err := LoadMCP()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.AppMaxCallsPerUserCeiling != MCPDefaultAppCeilingCallsPerUser ||
+		cfg.AppCallsPerUserPerMinuteCeiling != MCPDefaultAppCeilingCallsPerUserPerMinute ||
+		cfg.AppMaxCallsPerProjectCeiling != MCPDefaultAppCeilingCallsPerProject {
+		t.Fatalf("ceilings = %d, %d, %d; want the named constants", cfg.AppMaxCallsPerUserCeiling,
+			cfg.AppCallsPerUserPerMinuteCeiling, cfg.AppMaxCallsPerProjectCeiling)
+	}
+	if cfg.AppMaxCallsPerUserCeiling != 4 || cfg.AppCallsPerUserPerMinuteCeiling != 300 || cfg.AppMaxCallsPerProjectCeiling != 64 {
+		t.Fatalf("ceilings = %+v, want 4, 300 and 64", cfg)
+	}
+}
+
+func TestLoadMCPAppCeilingsAreCheckedAndNoDefaultMayExceedOne(t *testing.T) {
+	ceilings := []string{
+		"SUPATYPE_MCP_APP_MAX_CALLS_PER_USER_CEILING", "SUPATYPE_MCP_APP_CALLS_PER_USER_PER_MINUTE_CEILING", "SUPATYPE_MCP_APP_MAX_CALLS_PER_PROJECT_CEILING",
+	}
+	for _, name := range ceilings {
+		mcpEnv(t, with(fixedEnv(), name, "0"))
+		if _, err := LoadMCP(); err == nil || !strings.Contains(err.Error(), name) {
+			t.Errorf("%s=0: err = %v, want it named", name, err)
+		}
+	}
+	mcpEnv(t, with(fixedEnv(), "SUPATYPE_MCP_APP_MAX_CALLS_PER_USER", "5"))
+	_, err := LoadMCP()
+	if err == nil || !strings.Contains(err.Error(), "SUPATYPE_MCP_APP_MAX_CALLS_PER_USER_CEILING") || !strings.Contains(err.Error(), "raise the ceiling") {
+		t.Fatalf("a default above its ceiling: err = %v, want one naming both and what to do", err)
+	}
+}
+
+// The ceiling defaults are spelled in struct tags, which cannot name a constant.
+func TestAppCeilingDefaultTagsMatchTheNamedConstants(t *testing.T) {
+	for field, want := range map[string]int{
+		"AppMaxCallsPerUserCeiling":       MCPDefaultAppCeilingCallsPerUser,
+		"AppCallsPerUserPerMinuteCeiling": MCPDefaultAppCeilingCallsPerUserPerMinute,
+		"AppMaxCallsPerProjectCeiling":    MCPDefaultAppCeilingCallsPerProject,
+	} {
+		f, ok := reflect.TypeOf(MCP{}).FieldByName(field)
+		if !ok || f.Tag.Get("default") != strconv.Itoa(want) {
+			t.Errorf("%s: tag %q, constant %d", field, f.Tag.Get("default"), want)
+		}
 	}
 }

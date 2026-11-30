@@ -22,6 +22,25 @@ type AppMCP struct {
 	// never add to it.
 	DisabledOperations map[string]DisabledOps `json:"disabled_operations,omitempty"`
 	Models             []AppMCPModel          `json:"models"`
+	// Limits are the caps this project asks for on its app MCP (contract section 8.4). The MCP service
+	// holds each to its platform ceiling.
+	Limits *AppMCPLimits `json:"limits,omitempty"`
+}
+
+// AppMCPLimits is `mcp_app.limits`. A key that is absent, or below 1, is the deployment default.
+type AppMCPLimits struct {
+	PerUserInFlight    int `json:"per_user_in_flight,omitempty"`
+	PerUserPerMinute   int `json:"per_user_per_minute,omitempty"`
+	PerProjectInFlight int `json:"per_project_in_flight,omitempty"`
+}
+
+// ModelsAnswer is the body of GET /app-mcp/models: what the MCP serves, and the caps the project asks for.
+func (a *AppMCP) ModelsAnswer() map[string]any {
+	out := map[string]any{"name": a.Name, "instructions": a.Instructions, "models": a.Served()}
+	if a.Limits != nil {
+		out["limits"] = a.Limits
+	}
+	return out
 }
 
 // AppMCPModel is one model the developer opted in to the app MCP.

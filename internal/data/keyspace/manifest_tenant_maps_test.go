@@ -97,3 +97,37 @@ func TestTenantConfigModelsReplaceTheBaseMap(t *testing.T) {
 		t.Fatalf("a tenant config with no models cleared the base models: %+v", untouched.Models)
 	}
 }
+
+// Cloud has no manifest file, so the app MCP's `mcp_app` entry arrives through the tenant config. A
+// tenant config that dropped it left the gateway answering app_mcp_off for a project whose push had
+// turned the app MCP on.
+func TestTenantConfigCarriesTheAppMCPEntry(t *testing.T) {
+	var tc TenantConfig
+	raw := `{"mcp_app":{"enabled":true,"name":"Cloud E2E","models":[{"model":"Task","table":"task","operations":["read"],"fields":[]}]}}`
+	if err := json.Unmarshal([]byte(raw), &tc); err != nil {
+		t.Fatal(err)
+	}
+	base := &proxy.RouteManifest{Schema: "public"}
+	tc.mergeRoutingInto(base)
+
+	if base.MCPApp == nil || !base.MCPApp.Enabled || base.MCPApp.Name != "Cloud E2E" || len(base.MCPApp.Models) != 1 {
+		t.Fatalf("mcp_app did not reach the manifest: %+v", base.MCPApp)
+	}
+
+	// An entry that says the app MCP is off replaces a stale one, so turning it off takes effect.
+	off := TenantConfig{}
+	if err := json.Unmarshal([]byte(`{"mcp_app":{"enabled":false,"models":[]}}`), &off); err != nil {
+		t.Fatal(err)
+	}
+	off.mergeRoutingInto(base)
+	if base.MCPApp == nil || base.MCPApp.Enabled {
+		t.Fatalf("an off entry did not replace the stale one: %+v", base.MCPApp)
+	}
+
+	// A tenant config with no entry leaves the base alone, as it does for the other maps.
+	kept := &proxy.RouteManifest{MCPApp: &proxy.AppMCP{Enabled: true}}
+	(&TenantConfig{}).mergeRoutingInto(kept)
+	if kept.MCPApp == nil || !kept.MCPApp.Enabled {
+		t.Fatalf("a tenant config with no mcp_app cleared the base entry: %+v", kept.MCPApp)
+	}
+}

@@ -49,6 +49,8 @@ const (
 	// kindCreate and kindCreateMany insert the live row of a model with drafts, as one record or several.
 	kindCreate
 	kindCreateMany
+	// kindSaveDrafts saves drafts and can publish them in the same call.
+	kindSaveDrafts
 )
 
 // lifecycleCall reports whether the request is a call to one of the managed functions that write a
@@ -69,6 +71,8 @@ func lifecycleCall(req *http.Request) (lifecycleKind, bool) {
 		return kindCreate, true
 	case createManyPath:
 		return kindCreateMany, true
+	case saveDraftsPath:
+		return kindSaveDrafts, true
 	}
 	return 0, false
 }
@@ -111,6 +115,12 @@ func parsePublishArgs(body []byte, kind lifecycleKind) (publishArgs, error) {
 
 // serveLifecycle runs the hooks a publish or unpublish owes before letting it through.
 func (h *hookHandler) serveLifecycle(w http.ResponseWriter, req *http.Request, kind lifecycleKind) {
+	if kind == kindSaveDrafts {
+		if !h.refuseSaveAndPublish(w, req) {
+			h.next.ServeHTTP(w, req)
+		}
+		return
+	}
 	if kind == kindCreate || kind == kindCreateMany {
 		h.serveCreate(w, req, kind)
 		return

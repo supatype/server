@@ -49,8 +49,8 @@ const (
 	PasskeyCreatedAction            AuditAction = "passkey_created"
 	PasskeyUpdatedAction            AuditAction = "passkey_updated"
 	PasskeyDeletedAction            AuditAction = "passkey_deleted"
-	MCPAPIKeyCreatedAction          AuditAction = "mcp_api_key_created"
-	MCPAPIKeyRevokedAction          AuditAction = "mcp_api_key_revoked"
+	MCPAPIKeyCreatedAction          AuditAction = "mcp_api_key_created" // #nosec G101 -- an audit action name, not a credential
+	MCPAPIKeyRevokedAction          AuditAction = "mcp_api_key_revoked" // #nosec G101 -- an audit action name, not a credential
 
 	account       auditLogType = "account"
 	team          auditLogType = "team"

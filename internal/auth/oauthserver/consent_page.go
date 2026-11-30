@@ -45,6 +45,7 @@ func ConsentPageHandler(captcha func() *conf.CaptchaConfiguration) http.Handler 
 			cfg = captcha()
 		}
 		setConsentPageHeaders(w.Header(), cfg)
+		// #nosec G703 -- bundleFileName refuses .., backslashes and absolute paths, and bundle is the embedded, read-only consentui directory
 		http.ServeFileFS(w, r, bundle, name)
 	})
 }

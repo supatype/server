@@ -218,3 +218,21 @@ func TestAChangedSiteInstallsAndNotifies(t *testing.T) {
 		t.Fatalf("after the site was removed, onInstall saw %+v, want a third call with nil", seen)
 	}
 }
+
+// A background worker has no request, so it reads the manifest the deployment is answered from:
+// the file's until a merge installs another, and never the per-tenant lookup.
+func TestServedIsWhatTheDeploymentIsAnsweredFrom(t *testing.T) {
+	live := newLiveManifests(&proxy.RouteManifest{Schema: "public"})
+	if got := live.Served().Schema; got != "public" {
+		t.Fatalf("Served() = %q, want the file's schema", got)
+	}
+	live.merge = func(_ context.Context, file *proxy.RouteManifest) (*proxy.RouteManifest, error) {
+		merged := proxy.CloneRouteManifest(file)
+		merged.Schema = "merged"
+		return merged, nil
+	}
+	live.Reapply(&proxy.RouteManifest{Schema: "public"})
+	if got := live.Served().Schema; got != "merged" {
+		t.Fatalf("Served() = %q, want the merged manifest the requests are answered from", got)
+	}
+}

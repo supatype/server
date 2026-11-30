@@ -27,6 +27,11 @@ const (
 	publishPath = "/rpc/publish"
 	// unpublishPath is the call that takes locales offline, which is also an update of the live row.
 	unpublishPath = "/rpc/unpublish"
+	// schedulePath is the call that schedules a draft to be published.
+	schedulePath = "/rpc/schedule_publish"
+	// createPath and createManyPath are the calls that insert a new record of a model with drafts.
+	createPath     = "/rpc/create_record"
+	createManyPath = "/rpc/create_records"
 	// publishProfile is the schema the publish function lives in. A function of the same name in
 	// any other schema is somebody else's and is left alone.
 	publishProfile = "supatype"
@@ -38,9 +43,16 @@ type lifecycleKind int
 const (
 	kindPublish lifecycleKind = iota
 	kindUnpublish
+	// kindSchedule records an intent to publish a draft later, which the scheduler acts on as the job's
+	// owner, past every hook. Nothing goes live in the call itself.
+	kindSchedule
+	// kindCreate and kindCreateMany insert the live row of a model with drafts, as one record or several.
+	kindCreate
+	kindCreateMany
 )
 
-// lifecycleCall reports whether the request is a call to the managed publish or unpublish function.
+// lifecycleCall reports whether the request is a call to one of the managed functions that write a
+// model's live row or schedule it to be written.
 func lifecycleCall(req *http.Request) (lifecycleKind, bool) {
 	if req.Method != http.MethodPost ||
 		!strings.EqualFold(strings.TrimSpace(req.Header.Get("Content-Profile")), publishProfile) {
@@ -51,6 +63,12 @@ func lifecycleCall(req *http.Request) (lifecycleKind, bool) {
 		return kindPublish, true
 	case unpublishPath:
 		return kindUnpublish, true
+	case schedulePath:
+		return kindSchedule, true
+	case createPath:
+		return kindCreate, true
+	case createManyPath:
+		return kindCreateMany, true
 	}
 	return 0, false
 }
@@ -80,7 +98,7 @@ func parsePublishArgs(body []byte, kind lifecycleKind) (publishArgs, error) {
 	if args.recordID, ok = keyText(raw["record_id"]); !ok {
 		return publishArgs{}, errors.New("record_id is missing")
 	}
-	if v, present := raw["version"]; present && kind == kindPublish && !bytes.Equal(bytes.TrimSpace(v), []byte("null")) {
+	if v, present := raw["version"]; present && kind != kindUnpublish && !bytes.Equal(bytes.TrimSpace(v), []byte("null")) {
 		text, ok := keyText(v)
 		n, err := strconv.Atoi(text)
 		if !ok || err != nil {
@@ -93,6 +111,10 @@ func parsePublishArgs(body []byte, kind lifecycleKind) (publishArgs, error) {
 
 // serveLifecycle runs the hooks a publish or unpublish owes before letting it through.
 func (h *hookHandler) serveLifecycle(w http.ResponseWriter, req *http.Request, kind lifecycleKind) {
+	if kind == kindCreate || kind == kindCreateMany {
+		h.serveCreate(w, req, kind)
+		return
+	}
 	declared, fields := declaredFor(req, h.opts.Hooks, h.opts.Validators)
 	if len(declared) == 0 && len(fields) == 0 {
 		h.next.ServeHTTP(w, req)
@@ -132,6 +154,12 @@ func (h *hookHandler) serveLifecycle(w http.ResponseWriter, req *http.Request, k
 		return
 	}
 	restore(req, body)
+	if kind == kindSchedule {
+		// Nothing goes live yet, so there is no after hook to run: the publish the scheduler makes later
+		// is the change.
+		h.next.ServeHTTP(w, req)
+		return
+	}
 	described := req.Clone(req.Context())
 	described.URL.RawQuery = target.filter
 	h.forwardAs(w, req, described, target, nil, log, hookDepth(req))
@@ -139,8 +167,15 @@ func (h *hookHandler) serveLifecycle(w http.ResponseWriter, req *http.Request, k
 
 // viaOf names the call for the log.
 func viaOf(kind lifecycleKind) string {
-	if kind == kindUnpublish {
+	switch kind {
+	case kindUnpublish:
 		return "rpc/unpublish"
+	case kindSchedule:
+		return "rpc/schedule_publish"
+	case kindCreate:
+		return "rpc/create_record"
+	case kindCreateMany:
+		return "rpc/create_records"
 	}
 	return "rpc/publish"
 }

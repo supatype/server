@@ -158,6 +158,9 @@ func Routes() []Route {
 			Verb:    POST,
 			Build:   buildStudioPolicies,
 		},
+		// The default consent page's own configuration, answered here because the manifest is. Exact, so it
+		// wins over the auth service mounted below.
+		{Pattern: consentConfigPath, Verb: GET, Build: buildConsentConfig},
 		{
 			Pattern: "/auth/v1",
 			Verb:    MountAll,

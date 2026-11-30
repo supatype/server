@@ -3,6 +3,7 @@ package oauthserver
 import (
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -64,4 +65,21 @@ func TestConsentPageDoesNotServeTheReadmeOrEscape(t *testing.T) {
 	require.Equal(t, http.StatusNotFound, getConsent(t, http.MethodGet, "/oauth/consent/missing.js").Code)
 	require.Equal(t, http.StatusNotFound, getConsent(t, http.MethodGet, "/oauth/consent/..%2f..%2fauthorize.go").Code)
 	require.Equal(t, http.StatusNotFound, getConsent(t, http.MethodGet, "/oauth/consent/../consent_page.go").Code)
+}
+
+// The page is the built bundle, not the placeholder, and every file it names is one the server
+// serves: a script or stylesheet it names that the embed lacks would be a blank page.
+func TestConsentPageIsTheBuiltBundleAndServesEveryFileItNames(t *testing.T) {
+	body := getConsent(t, http.MethodGet, "/oauth/consent").Body.String()
+	require.Contains(t, body, `<div id="root">`, "the placeholder is still embedded; run the bundle script")
+	require.NotContains(t, body, "supatype-env", "nothing serves /supatype-env.js for this page")
+
+	const prefix = "/auth/v1/oauth/consent/"
+	named := regexp.MustCompile(`(?:src|href)="(`+regexp.QuoteMeta(prefix)+`[^"]+)"`).FindAllStringSubmatch(body, -1)
+	require.NotEmpty(t, named)
+	for _, m := range named {
+		rec := getConsent(t, http.MethodGet, "/oauth/consent/"+strings.TrimPrefix(m[1], prefix))
+		require.Equal(t, http.StatusOK, rec.Code, m[1])
+		require.NotEmpty(t, rec.Body.Bytes(), m[1])
+	}
 }

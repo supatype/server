@@ -51,6 +51,7 @@ GET     /admin/v1/functions/{name}/logs
 GET     /app-mcp/auth/verify
 GET     /app-mcp/models
 GET     /auth/v1/*
+GET     /auth/v1/oauth/consent/config
 GET     /functions/v1/admin/*
 GET     /graphql/v1/*
 GET     /health

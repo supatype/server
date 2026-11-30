@@ -227,3 +227,41 @@ func TestGetReferrer(t *tst.T) {
 		})
 	}
 }
+
+func TestIsRedirectURLValidAuthorizationPages(t *tst.T) {
+	config := conf.GlobalConfiguration{
+		SiteURL: "https://api.example.com",
+		JWT:     conf.JWTConfiguration{Secret: "testsecret"},
+		OAuthServer: conf.OAuthServerConfiguration{
+			AuthorizationPath: "https://app.acme.com/oauth/consent",
+			AuthorizationPages: conf.ResourcePages{
+				"https://x.example.org/mcp/v1": "https://login.other.org/auth/v1/oauth/consent",
+				"https://y.example.org/mcp/v1": "/relative/page",
+			},
+		},
+	}
+	require.NoError(t, config.ApplyDefaults())
+	cases := []struct {
+		desc string
+		url  string
+		want bool
+	}{
+		{"fallback page with authorization id", "https://app.acme.com/oauth/consent?authorization_id=abc", true},
+		{"per resource page", "https://login.other.org/auth/v1/oauth/consent?authorization_id=abc", true},
+		{"normalised trailing slash", "https://app.acme.com/oauth/consent/?authorization_id=abc", true},
+		{"origin host case", "https://APP.acme.com/oauth/consent", true},
+		{"different path same host", "https://app.acme.com/other?authorization_id=abc", false},
+		{"sibling path sharing a prefix", "https://app.acme.com/oauth/consentx", false},
+		{"dot segments climbing out", "https://app.acme.com/oauth/consent/../admin", false},
+		{"different host", "https://evil.com/oauth/consent", false},
+		{"different scheme", "http://app.acme.com/oauth/consent", false},
+		{"different port", "https://app.acme.com:8443/oauth/consent", false},
+		{"userinfo trick", "https://app.acme.com@evil.com/oauth/consent", false},
+		{"relative page is not an origin", "https://login.other.org/relative/page", false},
+	}
+	for _, c := range cases {
+		t.Run(c.desc, func(t *tst.T) {
+			require.Equal(t, c.want, IsRedirectURLValid(&config, c.url))
+		})
+	}
+}

@@ -26,8 +26,14 @@ type Identity struct {
 	// TenantHeaders are the Kong tenant headers the request carried, forwarded
 	// with every call to the gateway.
 	TenantHeaders http.Header
+	// Surface is the MCP the request is for, so a verified answer is never reused across surfaces.
+	// Empty is the Studio MCP.
+	Surface Surface
 	// Expires is the token's exp. Nothing about the caller is cached past it.
 	Expires time.Time
+	// ClientIP is the address of the client that made the request, as the proxy in front saw it. Empty
+	// when unknown.
+	ClientIP string
 }
 
 // accessClaims are the parts of a supatype-auth access token this service reads.
@@ -75,7 +81,7 @@ func checkClaims(raw string, p Project, now time.Time) (*accessClaims, error) {
 	}
 	v := jwt.NewValidator(
 		jwt.WithAudience(p.Resource()),
-		jwt.WithIssuer(p.Issuer()),
+		jwt.WithIssuer(p.Issuer),
 		jwt.WithExpirationRequired(),
 		jwt.WithLeeway(clockSkew),
 		jwt.WithTimeFunc(func() time.Time { return now }),

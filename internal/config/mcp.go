@@ -39,6 +39,10 @@ type MCP struct {
 	// GatewayURL is the fixed project's gateway, an absolute http(s) URL with no
 	// query. Tokens are verified there and every data call goes there.
 	GatewayURL string `envconfig:"SUPATYPE_MCP_GATEWAY_URL"`
+	// AllowedOrigins are the fixed project's other origins, its verified custom domains, comma separated:
+	// the origins of the auth server's SUPATYPE_OAUTH_SERVER_ALLOWED_RESOURCES. A request on any host not
+	// listed here, and not PublicURL, is treated as arriving on PublicURL.
+	AllowedOrigins string `envconfig:"SUPATYPE_MCP_ALLOWED_ORIGINS"`
 
 	// OriginTemplate is the public API origin of any project, with {tenant}
 	// where its reference goes, for header tenancy.
@@ -73,6 +77,13 @@ type MCP struct {
 	// MaxConcurrentCalls caps tool calls in flight per project. A call over the
 	// cap is refused at once rather than queued.
 	MaxConcurrentCalls int `envconfig:"SUPATYPE_MCP_MAX_CONCURRENT_CALLS" default:"8"`
+
+	// AppMaxCallsPerUser caps one end user's app MCP tool calls in flight, per replica.
+	AppMaxCallsPerUser int `envconfig:"SUPATYPE_MCP_APP_MAX_CALLS_PER_USER" default:"2"`
+	// AppCallsPerUserPerMinute caps one end user's app MCP tool calls a minute, per replica.
+	AppCallsPerUserPerMinute int `envconfig:"SUPATYPE_MCP_APP_CALLS_PER_USER_PER_MINUTE" default:"60"`
+	// AppMaxCallsPerProject caps a project's app MCP tool calls in flight across its users, per replica.
+	AppMaxCallsPerProject int `envconfig:"SUPATYPE_MCP_APP_MAX_CALLS_PER_PROJECT" default:"64"`
 }
 
 // LoadMCP parses and checks the MCP service settings from the environment.
@@ -128,10 +139,15 @@ func (c *MCP) validate() error {
 	if c.MaxConcurrentCalls < 1 {
 		return errors.New("SUPATYPE_MCP_MAX_CONCURRENT_CALLS must be at least 1")
 	}
-	return nil
+	return c.validateAppLimits()
 }
 
 func (c *MCP) validateFixed() error {
+	for _, o := range strings.FieldsFunc(c.AllowedOrigins, func(r rune) bool { return r == ',' || r == ' ' }) {
+		if err := validateHTTPURL("SUPATYPE_MCP_ALLOWED_ORIGINS", trimURL(o)); err != nil {
+			return err
+		}
+	}
 	if c.ProjectRef == "" {
 		return errors.New("SUPATYPE_MCP_PROJECT_REF is required when SUPATYPE_MCP_TENANCY is fixed")
 	}
@@ -209,6 +225,20 @@ func validateHTTPURL(name, raw string) error {
 	u, err := url.Parse(raw)
 	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") || u.RawQuery != "" || u.Fragment != "" {
 		return fmt.Errorf("%s %q must be an absolute http(s) URL with no query or fragment", name, raw)
+	}
+	return nil
+}
+
+// validateAppLimits checks the app MCP caps are at least 1: a cap of 0 would refuse every call.
+func (c *MCP) validateAppLimits() error {
+	for name, v := range map[string]int{
+		"SUPATYPE_MCP_APP_MAX_CALLS_PER_USER":        c.AppMaxCallsPerUser,
+		"SUPATYPE_MCP_APP_CALLS_PER_USER_PER_MINUTE": c.AppCallsPerUserPerMinute,
+		"SUPATYPE_MCP_APP_MAX_CALLS_PER_PROJECT":     c.AppMaxCallsPerProject,
+	} {
+		if v < 1 {
+			return fmt.Errorf("%s must be at least 1", name)
+		}
 	}
 	return nil
 }

@@ -66,3 +66,15 @@ func HasAllScopes(grantedScopes, requestedScopes []string) bool {
 	}
 	return true
 }
+
+// Scopes of the app MCP resource. They are accepted only when the authorization names an app MCP
+// resource, so they are not in SupportedOAuthScopes.
+const (
+	ScopeMCPRead  = "mcp:read"
+	ScopeMCPWrite = "mcp:write"
+)
+
+// IsMCPScope reports whether scope is one of the app MCP scopes.
+func IsMCPScope(scope string) bool {
+	return scope == ScopeMCPRead || scope == ScopeMCPWrite
+}

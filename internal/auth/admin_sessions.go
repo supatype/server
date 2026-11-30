@@ -77,6 +77,11 @@ func (a *API) adminSessionRevoke(w http.ResponseWriter, r *http.Request) error {
 		if terr := models.LogoutSession(tx, session.ID); terr != nil {
 			return apierrors.NewInternalServerError("Database error revoking session").WithInternalError(terr)
 		}
+		// An administrator revokes a session because the account may be compromised, and a key would
+		// carry on signing in as that user.
+		if terr := models.RevokeAllMCPAPIKeys(tx, session.UserID); terr != nil {
+			return apierrors.NewInternalServerError("Database error revoking MCP API keys").WithInternalError(terr)
+		}
 		return nil
 	})
 	if err != nil {

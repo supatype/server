@@ -1,0 +1,165 @@
+package appmcp
+
+import (
+	"context"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/supatype/server/internal/mcp/mcpserver"
+)
+
+func TestTheDefaultLimitsAreTheAgreedOnes(t *testing.T) {
+	l := DefaultLimits()
+	if l.PerUserInFlight != 2 || l.PerUserPerMinute != 60 || l.PerProjectInFlight != 64 {
+		t.Fatalf("defaults = %+v, want 2 in flight and 60 a minute per user, 64 per project", l)
+	}
+}
+
+// blocked starts n calls that the gateway holds open, and returns once all have reached it.
+func blocked(t *testing.T, r *rig, cs *sdk.ClientSession, tok string, n int) (release func(), done *sync.WaitGroup) {
+	t.Helper()
+	r.gw.blockToken = tok
+	r.gw.restDelay = make(chan struct{})
+	r.gw.restEntered = make(chan struct{}, n)
+	done = &sync.WaitGroup{}
+	for range n {
+		done.Add(1)
+		go func() {
+			defer done.Done()
+			_, _ = cs.CallTool(context.Background(), &sdk.CallToolParams{Name: "task_list"})
+		}()
+	}
+	for range n {
+		select {
+		case <-r.gw.restEntered:
+		case <-time.After(5 * time.Second):
+			t.Fatal("calls did not reach the gateway")
+		}
+	}
+	return func() { close(r.gw.restDelay) }, done
+}
+
+func TestAUserOverTheirInFlightCapIsTurnedAwayAtOnce(t *testing.T) {
+	r := newRig(t, func(d *Deps) { d.Limits = Limits{PerUserInFlight: 1, PerUserPerMinute: 100, PerProjectInFlight: 10} })
+	tok := token(t, "u1", nil)
+	cs := r.connect(t, tok)
+	release, done := blocked(t, r, cs, tok, 1)
+
+	res := call(t, cs, "task_list", nil)
+	if !res.IsError || !strings.Contains(textOf(res), "too many") {
+		t.Fatalf("second call = %v %q, want a throttled tool error", res.IsError, textOf(res))
+	}
+	release()
+	done.Wait()
+	if res := call(t, cs, "task_list", nil); res.IsError {
+		t.Fatalf("after the first finished the user may call again: %s", textOf(res))
+	}
+	var throttled int
+	for _, e := range r.audit.all() {
+		if e.Result == mcpserver.ResultThrottled {
+			throttled++
+		}
+	}
+	if throttled != 1 {
+		t.Errorf("throttled audit entries = %d, want 1", throttled)
+	}
+}
+
+func TestOneUsersCapDoesNotStopAnotherUser(t *testing.T) {
+	r := newRig(t, func(d *Deps) { d.Limits = Limits{PerUserInFlight: 1, PerUserPerMinute: 100, PerProjectInFlight: 10} })
+	r.gw.verifyBody = `{"sub":"u2","email":"e","client_id":"c","scopes":["mcp:read","mcp:write"]}`
+	other := r.connect(t, token(t, "u2", nil))
+	r.gw.verifyBody = `{"sub":"u1","email":"e","client_id":"c","scopes":["mcp:read","mcp:write"]}`
+	tok := token(t, "u1", nil)
+	cs := r.connect(t, tok)
+	release, done := blocked(t, r, cs, tok, 1)
+	defer func() { release(); done.Wait() }()
+	if res := call(t, other, "task_list", nil); res.IsError {
+		t.Fatalf("u2 was refused because of u1: %s", textOf(res))
+	}
+}
+
+func TestAProjectOverItsInFlightCapIsTurnedAway(t *testing.T) {
+	r := newRig(t, func(d *Deps) { d.Limits = Limits{PerUserInFlight: 10, PerUserPerMinute: 100, PerProjectInFlight: 1} })
+	r.gw.verifyBody = `{"sub":"u2","email":"e","client_id":"c","scopes":["mcp:read"]}`
+	other := r.connect(t, token(t, "u2", nil))
+	r.gw.verifyBody = `{"sub":"u1","email":"e","client_id":"c","scopes":["mcp:read"]}`
+	tok := token(t, "u1", nil)
+	cs := r.connect(t, tok)
+	release, done := blocked(t, r, cs, tok, 1)
+	defer func() { release(); done.Wait() }()
+	res := call(t, other, "task_list", nil)
+	if !res.IsError || !strings.Contains(textOf(res), "project") {
+		t.Fatalf("a second user in the same project = %v %q, want the project cap", res.IsError, textOf(res))
+	}
+}
+
+func TestAUserOverTheirPerMinuteRateIsTurnedAwayUntilTheWindowPasses(t *testing.T) {
+	now := time.Now()
+	var mu sync.Mutex
+	clock := func() time.Time { mu.Lock(); defer mu.Unlock(); return now }
+	r := newRig(t, func(d *Deps) {
+		d.Limits = Limits{PerUserInFlight: 5, PerUserPerMinute: 3, PerProjectInFlight: 10}
+		d.Clock = clock
+	})
+	cs := r.connect(t, token(t, "u1", nil))
+	for i := range 3 {
+		if res := call(t, cs, "task_list", nil); res.IsError {
+			t.Fatalf("call %d inside the rate was refused: %s", i, textOf(res))
+		}
+	}
+	res := call(t, cs, "task_list", nil)
+	if !res.IsError || !strings.Contains(textOf(res), "a minute") {
+		t.Fatalf("fourth call = %v %q, want the rate refusal", res.IsError, textOf(res))
+	}
+	mu.Lock()
+	now = now.Add(61 * time.Second)
+	mu.Unlock()
+	if res := call(t, cs, "task_list", nil); res.IsError {
+		t.Fatalf("after the window the user may call again: %s", textOf(res))
+	}
+}
+
+func TestEveryToolCallIsMeteredOnTheAppSurfaceAndAudited(t *testing.T) {
+	r := newRig(t, nil)
+	r.gw.restBody = `[{"id":"1"}]`
+	cs := r.connect(t, token(t, "u1", nil))
+	call(t, cs, "task_list", nil)
+	call(t, cs, "whoami", nil)
+	call(t, cs, "task_create", args{"title": "x", "status": "bad"}) // refused: counted, never reaches the gateway
+
+	if n := r.usage.get(mcpserver.SurfaceApp); n != 3 {
+		t.Errorf("app surface calls = %d, want 3", n)
+	}
+	if n := r.usage.get(mcpserver.SurfaceStudio); n != 0 {
+		t.Errorf("studio surface calls = %d, want 0", n)
+	}
+	entries := r.audit.all()
+	if len(entries) != 3 {
+		t.Fatalf("audit entries = %d, want 3", len(entries))
+	}
+	want := mcpserver.AuditEntry{
+		Sub: "u1", ClientID: "client-1", Tenant: testTenant, Tool: "task_list", ActingMode: "self",
+		Surface: mcpserver.SurfaceApp, Model: "Task", Operation: "read", Result: mcpserver.ResultOK,
+	}
+	got := entries[0]
+	got.Duration = 0
+	if got != want {
+		t.Errorf("audit = %+v, want %+v", got, want)
+	}
+	if entries[2].Result != mcpserver.ResultError || entries[2].Operation != "create" {
+		t.Errorf("a refused create is audited as an error with its operation: %+v", entries[2])
+	}
+}
+
+func TestAGatewayDenialIsAuditedAsDenied(t *testing.T) {
+	r := newRig(t, nil)
+	r.gw.restStatus, r.gw.restBody = 403, `{"error":"not_exposed"}`
+	call(t, r.connect(t, token(t, "u1", nil)), "task_list", nil)
+	if e := r.audit.all(); len(e) != 1 || e[0].Result != mcpserver.ResultDenied {
+		t.Fatalf("audit = %+v, want one denied", e)
+	}
+}

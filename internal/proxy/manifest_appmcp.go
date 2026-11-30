@@ -1,0 +1,159 @@
+package proxy
+
+import (
+	"encoding/json"
+	"maps"
+	"slices"
+)
+
+// AppMCP is the manifest's `mcp_app` key: what the app MCP exposes of this project, written by
+// `supatype push` (Phase-15.6-App-MCP-Contract section 2). Absent means the app MCP is off.
+//
+// The gateway enforces it on every app MCP call to /rest/v1, so a bug in the MCP's own tool code
+// cannot reach past what the developer declared.
+type AppMCP struct {
+	Enabled      bool   `json:"enabled"`
+	Name         string `json:"name,omitempty"`
+	Instructions string `json:"instructions,omitempty"`
+	ConsentURL   string `json:"consent_url,omitempty"`
+	// DynamicRegistration is a pointer so that a manifest that says nothing reads as the default, true.
+	DynamicRegistration *bool `json:"dynamic_registration,omitempty"`
+	// DisabledOperations is the narrow-only runtime switch: it can remove what Models declare and
+	// never add to it.
+	DisabledOperations map[string]DisabledOps `json:"disabled_operations,omitempty"`
+	Models             []AppMCPModel          `json:"models"`
+}
+
+// AppMCPModel is one model the developer opted in to the app MCP.
+type AppMCPModel struct {
+	Model       string        `json:"model"`
+	Schema      string        `json:"schema,omitempty"`
+	Table       string        `json:"table"`
+	Description string        `json:"description,omitempty"`
+	ToolPrefix  string        `json:"tool_prefix,omitempty"`
+	Operations  []string      `json:"operations"`
+	Key         []string      `json:"key,omitempty"`
+	Fields      []AppMCPField `json:"fields"`
+	// ConfirmDelete is a pointer for the same reason as DynamicRegistration: absent means true.
+	ConfirmDelete *bool `json:"confirm_delete,omitempty"`
+	Versions      bool  `json:"versions"`
+}
+
+// AppMCPField is one exposed field of an AppMCPModel. Only exposed fields are listed.
+type AppMCPField struct {
+	Name        string   `json:"name"`
+	Type        string   `json:"type"`
+	Readable    bool     `json:"readable"`
+	Writable    bool     `json:"writable"`
+	Required    bool     `json:"required"`
+	Enum        []string `json:"enum"`
+	Description *string  `json:"description"`
+}
+
+// DisabledOps is the operations switched off for one model, or all of them.
+// In JSON it is a list of operations, or the string "all".
+type DisabledOps struct {
+	All        bool
+	Operations []string
+}
+
+// UnmarshalJSON reads `["delete", ...]` or `"all"`. Anything else is read as "all": a switch that
+// silently did nothing is the failure this exists to prevent, and failing the whole manifest load over
+// it would take the project's other routes down with it. Turning the app MCP off is the safe reading.
+func (d *DisabledOps) UnmarshalJSON(b []byte) error {
+	var ops []string
+	if err := json.Unmarshal(b, &ops); err != nil {
+		*d = DisabledOps{All: true}
+		return nil
+	}
+	*d = DisabledOps{Operations: ops}
+	return nil
+}
+
+// MarshalJSON writes the form UnmarshalJSON reads.
+func (d DisabledOps) MarshalJSON() ([]byte, error) {
+	if d.All {
+		return []byte(`"all"`), nil
+	}
+	return json.Marshal(d.Operations)
+}
+
+// Disabled reports whether op is switched off for model, by name or by the "*" entry.
+func (a *AppMCP) Disabled(model, op string) bool {
+	for _, key := range []string{model, "*"} {
+		if d, ok := a.DisabledOperations[key]; ok && (d.All || slices.Contains(d.Operations, op)) {
+			return true
+		}
+	}
+	return false
+}
+
+// Allows reports whether the app MCP serves op on m: declared by the schema and not switched off.
+func (a *AppMCP) Allows(m AppMCPModel, op string) bool {
+	return slices.Contains(m.Operations, op) && !a.Disabled(m.Model, op)
+}
+
+// ModelForTable is the exposed model whose table is table, in schema. A model that records no
+// schema is in the public one, as the manifest's own default says.
+func (a *AppMCP) ModelForTable(schema, table string) (AppMCPModel, bool) {
+	for _, m := range a.Models {
+		if m.Table == table && (m.Schema == "" || m.Schema == schema) {
+			return m, true
+		}
+	}
+	return AppMCPModel{}, false
+}
+
+// Field is the exposed field called name.
+func (m AppMCPModel) Field(name string) (AppMCPField, bool) {
+	for _, f := range m.Fields {
+		if f.Name == name {
+			return f, true
+		}
+	}
+	return AppMCPField{}, false
+}
+
+// Served is the manifest as the app MCP may show it: each model with only the operations that are
+// still on, and no model left with none. The runtime switch is applied here and never reported on.
+func (a *AppMCP) Served() []AppMCPModel {
+	out := make([]AppMCPModel, 0, len(a.Models))
+	for _, m := range a.Models {
+		ops := make([]string, 0, len(m.Operations))
+		for _, op := range m.Operations {
+			if !a.Disabled(m.Model, op) {
+				ops = append(ops, op)
+			}
+		}
+		if len(ops) == 0 {
+			continue
+		}
+		m.Operations = ops
+		out = append(out, m)
+	}
+	return out
+}
+
+// cloneAppMCP is a copy no reload can write into.
+func cloneAppMCP(a *AppMCP) *AppMCP {
+	if a == nil {
+		return nil
+	}
+	cp := *a
+	cp.DisabledOperations = maps.Clone(a.DisabledOperations)
+	cp.Models = slices.Clone(a.Models)
+	for i := range cp.Models {
+		cp.Models[i].Operations = slices.Clone(cp.Models[i].Operations)
+		cp.Models[i].Key = slices.Clone(cp.Models[i].Key)
+		cp.Models[i].Fields = slices.Clone(cp.Models[i].Fields)
+	}
+	return &cp
+}
+
+// mergeAppMCP takes the overlay's wholesale: it comes from the same push, and a field-by-field merge
+// would keep an exposure the schema dropped.
+func mergeAppMCP(base, overlay *RouteManifest) {
+	if overlay.MCPApp != nil {
+		base.MCPApp = cloneAppMCP(overlay.MCPApp)
+	}
+}

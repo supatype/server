@@ -130,3 +130,8 @@ func Verified(ctx context.Context, token string) bool {
 	got, ok := ctx.Value(verifiedKey{}).(string)
 	return ok && token != "" && got == token
 }
+
+// ClientIPHeader carries the address of the client that made the request, on a call from the MCP that
+// has no bearer to identify it (the app MCP key exchange), so the gateway can limit by client. It is
+// read only on a call whose proof is valid, which only the MCP can make.
+const ClientIPHeader = "X-Supatype-Client-Ip"

@@ -28,7 +28,8 @@ const (
 // projectOf is a test project whose gateway is not a real server, for tests
 // that never make an HTTP call.
 func projectOf(t Tenant) Project {
-	return Project{Tenant: t, Origin: fillTemplate(originTemplate, string(t)), Gateway: "http://gateway.test/" + string(t)}
+	origin := fillTemplate(originTemplate, string(t))
+	return Project{Tenant: t, Origin: origin, Issuer: issuerOf(origin), Gateway: "http://gateway.test/" + string(t)}
 }
 
 // jwtSecret is each test project's own signing secret, which only its gateway holds.
@@ -54,7 +55,7 @@ func kongHeaders(t Tenant) http.Header {
 func claimsFor(t Tenant, sub string) jwt.MapClaims {
 	p := projectOf(t)
 	return jwt.MapClaims{
-		"sub": sub, "aud": []string{p.Resource()}, "iss": p.Issuer(), "client_id": "client-1",
+		"sub": sub, "aud": []string{p.Resource()}, "iss": p.Issuer, "client_id": "client-1",
 		"exp": time.Now().Add(time.Hour).Unix(), "iat": time.Now().Unix(),
 	}
 }
@@ -100,7 +101,7 @@ func newFakeGateway(t *testing.T, members map[string]string) *fakeGateway {
 }
 
 func (g *fakeGateway) tenancy() HeaderTenancy {
-	return HeaderTenancy{OriginTemplate: originTemplate, GatewayTemplate: g.srv.URL + "/{tenant}"}
+	return HeaderTenancy{OriginTemplate: originTemplate, GatewayTemplate: g.srv.URL + "/{tenant}", Hosts: func(Tenant) string { return "https://" + customHost }}
 }
 
 func (g *fakeGateway) serve(w http.ResponseWriter, r *http.Request) {

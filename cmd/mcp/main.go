@@ -16,6 +16,7 @@ import (
 
 	"github.com/sirupsen/logrus"
 	"github.com/supatype/server/internal/config"
+	"github.com/supatype/server/internal/mcp/appmcp"
 	"github.com/supatype/server/internal/mcp/mcpserver"
 )
 
@@ -73,7 +74,7 @@ func build() (http.Handler, *mcpserver.UsageReporter, string, error) {
 	keys := gatewayKeys(cfg)
 	data := mcpserver.HTTPUpstream{Paused: paused, Keys: keys}
 	verify := mcpserver.HTTPUpstream{Timeout: mcpserver.DefaultVerifyTimeout, MaxBody: mcpserver.DefaultVerifyMaxBody, Paused: paused, Keys: keys}
-	h, err := mcpserver.Handler(mcpserver.Deps{
+	studio, err := mcpserver.Handler(mcpserver.Deps{
 		Tenancy:            tenancyOf(cfg),
 		Verifier:           mcpserver.NewCachingVerifier(mcpserver.GatewayVerifier{Upstream: verify}, 0, nil),
 		Schema:             mcpserver.GatewaySchemaSource{Upstream: data, Cache: mcpserver.NewModelsCache(0, nil)},
@@ -82,7 +83,34 @@ func build() (http.Handler, *mcpserver.UsageReporter, string, error) {
 		Usage:              usage,
 		MaxConcurrentCalls: cfg.MaxConcurrentCalls,
 	})
-	return h, usage, cfg.Listen, err
+	if err != nil {
+		return nil, nil, "", err
+	}
+	app, err := appHandler(cfg, verify, data, log, usage)
+	return combine(studio, app), usage, cfg.Listen, err
+}
+
+// appHandler is the app MCP: the same tenancy, gateway upstreams, audit and usage as the Studio
+// MCP, with its own per-user and per-project caps.
+func appHandler(cfg *config.MCP, verify, data mcpserver.Upstream, log logrus.FieldLogger, usage mcpserver.SurfaceCounter) (http.Handler, error) {
+	return appmcp.Handler(appmcp.Deps{
+		Tenancy: appTenancy(tenancyOf(cfg), verify), Verify: verify, Data: data, Audit: mcpserver.LogAuditor{Log: log}, Usage: usage,
+		Limits: appmcp.Limits{
+			PerUserInFlight: cfg.AppMaxCallsPerUser, PerUserPerMinute: cfg.AppCallsPerUserPerMinute,
+			PerProjectInFlight: cfg.AppMaxCallsPerProject,
+		},
+	})
+}
+
+// combine serves both surfaces from one listener: the app MCP at /mcp/v1 with its metadata, and
+// everything else (the Studio MCP at /mcp, its metadata and /health) by the Studio handler. CORS is
+// the same on both, so a browser-based client can reach either.
+func combine(studio, app http.Handler) http.Handler {
+	mux := http.NewServeMux()
+	mux.Handle(appmcp.Path, app)
+	mux.Handle(appmcp.MetadataPath, app)
+	mux.Handle("/", studio)
+	return mcpserver.CORS(mux)
 }
 
 // pausedChecker is the control plane's status check, for Cloud (header tenancy)
@@ -110,6 +138,18 @@ func tenancyOf(cfg *config.MCP) mcpserver.Tenancy {
 		return mcpserver.HeaderTenancy{OriginTemplate: cfg.OriginTemplate, GatewayTemplate: cfg.GatewayURLTemplate}
 	}
 	return mcpserver.FixedTenancy{
-		Tenant: mcpserver.Tenant(cfg.ProjectRef), Origin: cfg.PublicURL, Gateway: cfg.GatewayURL,
+		Tenant: mcpserver.Tenant(cfg.ProjectRef), Origin: cfg.PublicURL, Gateway: cfg.GatewayURL, Hosts: cfg.AllowedOrigins,
 	}
+}
+
+// appTenancy is the tenancy for the app MCP. Under header tenancy a project's custom domains have no
+// source in this service's configuration, so the project's gateway is asked for them
+// (GET /app-mcp/origins) for a request that did not arrive on the platform host. Fixed tenancy
+// already has them from its configuration.
+func appTenancy(t mcpserver.Tenancy, verify mcpserver.Upstream) mcpserver.Tenancy {
+	if h, ok := t.(mcpserver.HeaderTenancy); ok {
+		h.RequestHosts = appmcp.OriginsSource(verify, nil)
+		return h
+	}
+	return t
 }

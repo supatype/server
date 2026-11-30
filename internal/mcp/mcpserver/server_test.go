@@ -56,7 +56,7 @@ func testServer(t *testing.T, d Deps) *httptest.Server {
 	if err != nil {
 		t.Fatalf("handler: %v", err)
 	}
-	srv := httptest.NewServer(h)
+	srv := httptest.NewServer(onPlatformHost(d, h))
 	t.Cleanup(srv.Close)
 	return srv
 }
@@ -127,7 +127,7 @@ func TestProtectedResourceMetadataIsPerTenant(t *testing.T) {
 			if status != http.StatusOK || doc.Resource != p.Resource() {
 				t.Fatalf("%s %s: status %d resource %q", path, tenant, status, doc.Resource)
 			}
-			if len(doc.AuthorizationServers) != 1 || doc.AuthorizationServers[0] != p.Issuer() {
+			if len(doc.AuthorizationServers) != 1 || doc.AuthorizationServers[0] != p.Issuer {
 				t.Fatalf("%s %s: authorization_servers = %v", path, tenant, doc.AuthorizationServers)
 			}
 			if len(doc.BearerMethods) != 1 || doc.BearerMethods[0] != "header" {

@@ -1,0 +1,250 @@
+package appmcp
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+
+	"github.com/supatype/server/internal/mcp/mcpserver"
+)
+
+// errNoRecord is what a get, update or delete says when no row matched. A record the app's access
+// rules hide from the caller looks the same as one that does not exist, as it does over REST.
+var errNoRecord = errors.New("no record matched: it does not exist, or the app's access rules do not let you reach it")
+
+// listSpec is <prefix>_list: records of the model, filtered with the operator allow-list of the
+// Studio MCP, ordered and paged.
+func listSpec(ts toolSet, c mcpserver.Caller, m Model) toolSpec {
+	return toolSpec{
+		name: m.tool("list"), model: m.Model, op: OpRead, schema: listSchema(m), hints: hints(true, false, false),
+		description: fmt.Sprintf("List %s records you can see, filtered, ordered and paged (limit 1 to 100). %s", m.Model, m.Description),
+		run: func(ctx context.Context, a toolArgs) (any, error) {
+			return runList(ctx, ts, c, m, a)
+		},
+	}
+}
+
+type listArgs struct {
+	filter map[string]string
+	order  string
+	limit  *int
+	offset *int
+}
+
+func readListArgs(a toolArgs) (listArgs, error) {
+	var in listArgs
+	if err := a.only("filter", "order", "limit", "offset"); err != nil {
+		return in, err
+	}
+	for name, dst := range map[string]any{"filter": &in.filter, "order": &in.order, "limit": &in.limit, "offset": &in.offset} {
+		if err := a.decode(name, dst); err != nil {
+			return in, err
+		}
+	}
+	return in, nil
+}
+
+func runList(ctx context.Context, ts toolSet, c mcpserver.Caller, m Model, a toolArgs) (any, error) {
+	in, err := readListArgs(a)
+	if err != nil {
+		return nil, err
+	}
+	q, err := mcpserver.BuildListQuery(m.Model, m.FieldNames(), in.filter, in.order, in.limit, in.offset)
+	if err != nil {
+		return nil, err
+	}
+	q.Set("select", m.Select())
+	resp, err := ts.gw.rest(ctx, c, m, restCall{method: http.MethodGet, query: q, header: http.Header{"Prefer": {"count=exact"}}})
+	if err != nil {
+		return nil, err
+	}
+	if !json.Valid(resp.Body) {
+		return nil, errors.New("the gateway's answer was not JSON")
+	}
+	out := map[string]any{"records": json.RawMessage(resp.Body)}
+	if total := mcpserver.ParseTotal(resp.Header); total != nil {
+		out["count"] = *total
+	}
+	return out, nil
+}
+
+// getSpec is <prefix>_get: one record by its key.
+func getSpec(ts toolSet, c mcpserver.Caller, m Model) toolSpec {
+	return toolSpec{
+		name: m.tool("get"), model: m.Model, op: OpRead, schema: getSchema(m), hints: hints(true, false, false),
+		description: fmt.Sprintf("Get one %s record by its key. %s", m.Model, m.Description),
+		run: func(ctx context.Context, a toolArgs) (any, error) {
+			if err := a.only(m.Key...); err != nil {
+				return nil, err
+			}
+			row, err := oneRecord(ctx, ts, c, m, http.MethodGet, a, nil, nil)
+			return map[string]any{"record": row}, err
+		},
+	}
+}
+
+// oneRecord runs a request on the one record the key names, and returns the row it answered with.
+func oneRecord(ctx context.Context, ts toolSet, c mcpserver.Caller, m Model, method string, a toolArgs, body []byte, h http.Header) (json.RawMessage, error) {
+	key, err := keyValues(m, a)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := ts.gw.rest(ctx, c, m, restCall{method: method, query: keyQuery(m, key), body: body, header: h})
+	if err != nil {
+		return nil, err
+	}
+	var rows []json.RawMessage
+	if err := json.Unmarshal(resp.Body, &rows); err != nil {
+		return nil, fmt.Errorf("the gateway's answer was not a list of rows: %w", err)
+	}
+	switch len(rows) {
+	case 0:
+		return nil, errNoRecord
+	case 1:
+		return rows[0], nil
+	}
+	return nil, fmt.Errorf("expected one record and the gateway sent %d", len(rows))
+}
+
+func returnRows() http.Header { return http.Header{"Prefer": {"return=representation"}} }
+
+// createSpec is <prefix>_create: a new record from the writable fields.
+func createSpec(ts toolSet, c mcpserver.Caller, m Model) toolSpec {
+	return toolSpec{
+		name: m.tool("create"), model: m.Model, op: OpCreate, schema: createSchema(m), hints: hints(false, false, false),
+		description: fmt.Sprintf("Create a %s record. %s", m.Model, m.Description),
+		run: func(ctx context.Context, a toolArgs) (any, error) {
+			fields := m.CreateFields()
+			if err := unknownFields(m, a, fields, false); err != nil {
+				return nil, err
+			}
+			body, err := writeBody(fields, a, true)
+			if err != nil {
+				return nil, err
+			}
+			resp, err := ts.gw.rest(ctx, c, m, restCall{
+				method: http.MethodPost, query: selectOnly(m), body: body, header: returnRows(),
+			})
+			if err != nil {
+				return nil, err
+			}
+			row, err := firstRow(resp.Body)
+			return map[string]any{"record": row}, err
+		},
+	}
+}
+
+func selectOnly(m Model) url.Values { return url.Values{"select": {m.Select()}} }
+
+// firstRow reads the row a write answered with.
+func firstRow(body []byte) (json.RawMessage, error) {
+	var rows []json.RawMessage
+	if err := json.Unmarshal(body, &rows); err != nil || len(rows) == 0 {
+		return nil, errors.New("the gateway did not send back the record it wrote")
+	}
+	return rows[0], nil
+}
+
+// updateSpec is <prefix>_update: changes the named fields of one record. One key per call: there
+// is no bulk write.
+func updateSpec(ts toolSet, c mcpserver.Caller, m Model) toolSpec {
+	return toolSpec{
+		name: m.tool("update"), model: m.Model, op: OpUpdate, schema: updateSchema(m), hints: hints(false, false, true),
+		description: fmt.Sprintf("Change fields of one %s record by its key. Give the key and at least one field. %s", m.Model, m.Description),
+		run: func(ctx context.Context, a toolArgs) (any, error) {
+			fields := m.UpdateFields()
+			if err := unknownFields(m, a, fields, true); err != nil {
+				return nil, err
+			}
+			body, err := writeBody(fields, a, false)
+			if err != nil {
+				return nil, err
+			}
+			row, err := oneRecord(ctx, ts, c, m, http.MethodPatch, a, body, returnRows())
+			return map[string]any{"record": row}, err
+		},
+	}
+}
+
+// deleteSpec is <prefix>_delete: removes one record by its key. It asks for confirm: true unless
+// the model turned the confirmation off, so an agent acting on injected text cannot delete in one
+// unconsidered call.
+func deleteSpec(ts toolSet, c mcpserver.Caller, m Model) toolSpec {
+	return toolSpec{
+		name: m.tool("delete"), model: m.Model, op: OpDelete, schema: deleteSchema(m), hints: hints(false, true, false),
+		description: fmt.Sprintf("Delete one %s record by its key. This cannot be undone. %s", m.Model, m.Description),
+		run: func(ctx context.Context, a toolArgs) (any, error) {
+			allowed := m.Key
+			if m.ConfirmDelete {
+				if err := requireConfirm(a); err != nil {
+					return nil, err
+				}
+				allowed = append(append([]string{}, m.Key...), "confirm")
+			}
+			if err := a.only(allowed...); err != nil {
+				return nil, err
+			}
+			row, err := oneRecord(ctx, ts, c, m, http.MethodDelete, a, nil, returnRows())
+			return map[string]any{"deleted": row}, err
+		},
+	}
+}
+
+func requireConfirm(a toolArgs) error {
+	var confirm bool
+	if err := a.decode("confirm", &confirm); err != nil {
+		return err
+	}
+	if !confirm {
+		return errors.New("deleting cannot be undone: ask the user, then call again with confirm: true")
+	}
+	return nil
+}
+
+// publishParams is the body of the publish function.
+type publishParams struct {
+	ModelTable string   `json:"model_table"`
+	RecordID   string   `json:"record_id"`
+	Locales    []string `json:"locales,omitempty"`
+}
+
+// publishSpec is <prefix>_publish: makes a versioned record's draft live.
+func publishSpec(ts toolSet, c mcpserver.Caller, m Model) toolSpec {
+	return toolSpec{
+		name: m.tool("publish"), model: m.Model, op: OpPublish, schema: publishSchema(m), hints: hints(false, false, false),
+		description: fmt.Sprintf("Publish a %s record, making its latest draft live. %s", m.Model, m.Description),
+		run: func(ctx context.Context, a toolArgs) (any, error) {
+			if err := a.only(append(append([]string{}, m.Key...), "locales")...); err != nil {
+				return nil, err
+			}
+			key, err := keyValues(m, a)
+			if err != nil {
+				return nil, err
+			}
+			p := publishParams{ModelTable: m.Table, RecordID: key[m.Key[0]]}
+			if err := a.decode("locales", &p.Locales); err != nil {
+				return nil, err
+			}
+			return publishRecord(ctx, ts, c, m, p)
+		},
+	}
+}
+
+func publishRecord(ctx context.Context, ts toolSet, c mcpserver.Caller, m Model, p publishParams) (any, error) {
+	// publishParams holds only strings, so it always encodes.
+	body, _ := json.Marshal(p)
+	resp, err := ts.gw.rest(ctx, c, m, restCall{
+		method: http.MethodPost, fn: publishFn, body: body, header: http.Header{"Content-Profile": {publishProfile}},
+	})
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]any{"note": "Done: published " + p.RecordID + "."}
+	if json.Valid(resp.Body) {
+		out["result"] = json.RawMessage(resp.Body)
+	}
+	return out, nil
+}

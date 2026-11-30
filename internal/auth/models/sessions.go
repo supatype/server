@@ -340,9 +340,13 @@ func InvalidateSessionsWithAALLessThan(tx *storage.Connection, userID uuid.UUID,
 	return tx.RawQuery("DELETE FROM "+(&pop.Model{Value: Session{}}).TableName()+" WHERE user_id = ? AND aal < ?", userID, level).Exec()
 }
 
-// Logout deletes all sessions for a user.
+// Logout deletes all sessions for a user and revokes their app MCP keys, which must not outlive a
+// sign-out everywhere.
 func Logout(tx *storage.Connection, userId uuid.UUID) error {
-	return tx.RawQuery("DELETE FROM "+(&pop.Model{Value: Session{}}).TableName()+" WHERE user_id = ?", userId).Exec()
+	if err := tx.RawQuery("DELETE FROM "+(&pop.Model{Value: Session{}}).TableName()+" WHERE user_id = ?", userId).Exec(); err != nil {
+		return err
+	}
+	return RevokeAllMCPAPIKeys(tx, userId)
 }
 
 // LogoutSession deletes the current session for a user

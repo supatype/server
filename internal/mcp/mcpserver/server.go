@@ -72,6 +72,10 @@ func mcpEndpoint(d Deps) http.Handler {
 			writeJSONError(w, http.StatusBadRequest, "bad_tenant", err.Error())
 			return
 		}
+		if !p.OnPlatformHost() {
+			http.NotFound(w, r)
+			return
+		}
 		auth.RequireBearerToken(claimsVerifier(p, d.Clock), &auth.RequireBearerTokenOptions{
 			ResourceMetadataURL: p.MetadataURL(), ClockSkew: clockSkew,
 		})(verified).ServeHTTP(w, r)

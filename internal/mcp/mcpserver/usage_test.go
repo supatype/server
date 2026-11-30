@@ -69,7 +69,7 @@ func TestUsageReporterPostsCountsPerTenant(t *testing.T) {
 	if _, err := uuid.FromString(b.BatchID); err != nil {
 		t.Fatalf("batch_id %q is not a uuid", b.BatchID)
 	}
-	want := []usageCount{{Tenant: "proj1", Calls: 2}, {Tenant: "proj2", Calls: 1}}
+	want := []usageCount{{Tenant: "proj1", Surface: "studio", Calls: 2}, {Tenant: "proj2", Surface: "studio", Calls: 1}}
 	if len(b.Counts) != 2 || b.Counts[0] != want[0] || b.Counts[1] != want[1] {
 		t.Fatalf("counts = %+v, want %+v", b.Counts, want)
 	}
@@ -114,7 +114,7 @@ func TestUsageReporterMemoryStaysBounded(t *testing.T) {
 	}
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	if len(u.counts) != 1 || u.counts[testTenant] != 49 || u.pending == nil || u.pending.Counts[0].Calls != 1 {
+	if len(u.counts) != 1 || u.counts[usageKey{tenant: testTenant, surface: SurfaceStudio}] != 49 || u.pending == nil || u.pending.Counts[0].Calls != 1 {
 		t.Fatalf("counts %v pending %+v: want one waiting batch and one number per tenant", u.counts, u.pending)
 	}
 }

@@ -9,6 +9,7 @@
 package appmcp
 
 import (
+	"encoding/json"
 	"slices"
 	"strings"
 )
@@ -50,6 +51,18 @@ type Model struct {
 	Fields        []Field  `json:"fields"`
 	ConfirmDelete bool     `json:"confirm_delete"`
 	Versions      bool     `json:"versions"`
+}
+
+// UnmarshalJSON reads a model, where a missing confirm_delete means true, as it does in the project's
+// manifest (proxy.AppMCPModel.ConfirmDelete): only an explicit false drops the confirm argument.
+func (m *Model) UnmarshalJSON(data []byte) error {
+	type plain Model
+	p := plain{ConfirmDelete: true}
+	if err := json.Unmarshal(data, &p); err != nil {
+		return err
+	}
+	*m = Model(p)
+	return nil
 }
 
 // Manifest is the gateway's /app-mcp/models answer: what the app MCP serves.

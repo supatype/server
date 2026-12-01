@@ -97,7 +97,7 @@ func ParseDocument(body []byte, clientIDURL string) (*Document, error) {
 	return &Document{
 		ClientID:                clientIDURL,
 		ClientName:              cleanName(name),
-		ClientURI:               httpsOnly(clientURI),
+		ClientURI:               sameHostHTTPS(clientURI, clientIDURL),
 		RedirectURIs:            redirects,
 		GrantTypes:              grants,
 		TokenEndpointAuthMethod: authMethodNone,
@@ -225,12 +225,19 @@ func cleanName(s string) string {
 	return s
 }
 
-// httpsOnly keeps a client_uri the approval page can link to and drops anything else.
-func httpsOnly(s string) string {
-	if u, err := url.Parse(s); err == nil && u.Scheme == "https" && u.Host != "" && u.User == nil {
-		return s
+// sameHostHTTPS keeps a client_uri the approval page can link to: https, no credentials, and on the same
+// host as the client_id URL, so a document cannot put a link to somewhere else beside a trusted name.
+// Anything else is dropped.
+func sameHostHTTPS(s, clientIDURL string) string {
+	u, err := url.Parse(s)
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil {
+		return ""
 	}
-	return ""
+	id, err := url.Parse(clientIDURL)
+	if err != nil || !strings.EqualFold(u.Hostname(), id.Hostname()) {
+		return ""
+	}
+	return s
 }
 
 // HasRedirectURI reports an exact match, as the draft requires.

@@ -39,7 +39,10 @@ func IsClientIDURL(s string) bool { return strings.Contains(s, "://") }
 
 // ValidateURL checks a client_id URL against the draft's section 3 rules. The string is compared as
 // it was sent: nothing is normalized, so the scheme must already be lower case.
-func ValidateURL(raw string) (*url.URL, error) {
+func ValidateURL(raw string) (*url.URL, error) { return validateURL(raw, false) }
+
+// validateURL is ValidateURL, with anyPort letting a test reach a server on a port other than 443.
+func validateURL(raw string, anyPort bool) (*url.URL, error) {
 	if len(raw) > maxURLLength {
 		return nil, errors.New("client_id URL is too long")
 	}
@@ -59,6 +62,12 @@ func ValidateURL(raw string) (*url.URL, error) {
 	if u.Hostname() == "" {
 		return nil, errors.New("client_id URL must have a host")
 	}
+	if !isASCII(u.Hostname()) {
+		return nil, errors.New("client_id URL host must be ASCII: write an internationalized host in its xn-- form")
+	}
+	if port := u.Port(); !anyPort && port != "" && port != "443" {
+		return nil, errors.New("client_id URL must use port 443")
+	}
 	if u.Path == "" || u.Path == "/" {
 		return nil, errors.New("client_id URL must have a path other than /")
 	}
@@ -70,13 +79,25 @@ func ValidateURL(raw string) (*url.URL, error) {
 	return u, nil
 }
 
+func isASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			return false
+		}
+	}
+	return true
+}
+
 // deniedPrefixes are the ranges a metadata fetch must never reach: loopback, private, link-local,
-// unique-local, and the other special-use blocks that are not globally routable.
+// unique-local, and the other special-use blocks that are not globally routable. ::/96 (IPv4-compatible) and
+// ::ffff:0:0/96 (IPv4-mapped) and ::ffff:0:0:0/96 (SIIT, IPv4-translated) carry an IPv4 address that PublicIP judges as IPv4, and are denied outright
+// as well, as are the NAT64 (64:ff9b::/96, 64:ff9b:1::/48), 6to4 (2002::/16) and Teredo (2001::/23)
+// forms.
 var deniedPrefixes = parsePrefixes(
 	"0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12",
 	"192.0.0.0/24", "192.0.2.0/24", "192.88.99.0/24", "192.168.0.0/16", "198.18.0.0/15",
 	"198.51.100.0/24", "203.0.113.0/24", "224.0.0.0/4", "240.0.0.0/4",
-	"::/128", "::1/128", "64:ff9b::/96", "64:ff9b:1::/48", "100::/64", "2001::/23", "2001:db8::/32",
+	"::/96", "::/128", "::1/128", "::ffff:0:0/96", "::ffff:0:0:0/96", "64:ff9b::/96", "64:ff9b:1::/48", "100::/64", "2001::/23", "2001:db8::/32",
 	"2002::/16", "fc00::/7", "fe80::/10", "fec0::/10", "ff00::/8",
 )
 

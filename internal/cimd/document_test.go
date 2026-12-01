@@ -141,3 +141,23 @@ func TestParseDocumentRedirectURIsFollowTheRegisteredClientRule(t *testing.T) {
 		}
 	}
 }
+
+// client_uri is shown beside the client's name, so it must be on the host the client_id is.
+func TestParseDocumentKeepsClientURIOnlyOnTheClientIDHost(t *testing.T) {
+	for uri, want := range map[string]string{
+		"https://app.example.com":        "https://app.example.com",
+		"https://APP.example.com/about":  "https://APP.example.com/about",
+		"https://other.example":          "",
+		"https://app.example.com.evil.x": "",
+		"https://user@app.example.com":   "",
+		"http://app.example.com":         "",
+	} {
+		d, err := ParseDocument(doc(`"client_uri":"`+uri+`"`), testURL)
+		if err != nil {
+			t.Fatalf("%q: %v", uri, err)
+		}
+		if d.ClientURI != want {
+			t.Errorf("client_uri %q kept as %q, want %q", uri, d.ClientURI, want)
+		}
+	}
+}

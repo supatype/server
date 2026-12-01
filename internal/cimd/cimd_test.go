@@ -24,7 +24,8 @@ func TestIsClientIDURL(t *testing.T) {
 func TestValidateURL(t *testing.T) {
 	good := []string{
 		"https://app.example.com/client.json",
-		"https://app.example.com:8443/oauth/client",
+		"https://app.example.com:443/oauth/client",
+		"https://xn--80ak6aa92e.example/client.json",
 		"https://app.example.com/a/b/c.json",
 	}
 	for _, in := range good {
@@ -46,6 +47,11 @@ func TestValidateURL(t *testing.T) {
 		"https://app.example.com/a/%2e%2e/c":                   "dot",
 		"https:///c.json":                                      "host",
 		"https://app.example.com/a\\b":                         "backslash",
+		"https://app.example.com:8443/c.json":                  "port",
+		"https://app.example.com:80/c.json":                    "port",
+		"https://app.example.com:0443/c.json":                  "port",
+		"https://сlaude.ai/c.json":                             "homograph: Cyrillic es",
+		"https://app.éxample.com/c.json":                       "unicode host",
 		"https://app.example.com/" + strings.Repeat("a", 2100): "long",
 	}
 	for in, why := range bad {
@@ -68,6 +74,7 @@ func TestPublicIP(t *testing.T) {
 		"255.255.255.255", "240.0.0.1", "::1", "::", "fe80::1", "fc00::1", "fd12:3456::1",
 		"ff02::1", "::ffff:127.0.0.1", "::ffff:10.0.0.1", "::ffff:169.254.169.254",
 		"64:ff9b::7f00:1", "2002:7f00:1::1", "2001:db8::1", "fec0::1",
+		"::8.8.8.8", "::127.0.0.1", "::808:808", "::ffff:0:8.8.8.8", "::ffff:0:0:0",
 	}
 	for _, s := range private {
 		if PublicIP(netip.MustParseAddr(s)) {

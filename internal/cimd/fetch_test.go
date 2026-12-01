@@ -69,14 +69,16 @@ func TestFetchRefusesNonPublicAddresses(t *testing.T) {
 func TestFetchGuardsTheResolvedAddressNotTheHostName(t *testing.T) {
 	self, hits, _ := metadataServer(t, serveGood)
 	// localhost is a name, not an address literal. Only a check made on the address the connection
-	// is about to use refuses it.
+	// is about to use refuses it. The port rule is lifted so the dial is what refuses.
 	byName := strings.Replace(self, "127.0.0.1", "localhost", 1)
 	if byName == self {
 		t.Skip("test server is not on 127.0.0.1")
 	}
-	_, err := NewHTTPFetcher().Fetch(context.Background(), byName)
-	if err == nil || !strings.Contains(err.Error(), "not public") {
-		t.Fatalf("want the address refused as not public, got %v", err)
+	f := NewHTTPFetcher()
+	f.anyPort = true
+	_, err := f.Fetch(context.Background(), byName)
+	if err == nil || err.Error() != fetchFailedMessage {
+		t.Fatalf("want the one fetch failure message, got %v", err)
 	}
 	if hits.Load() != 0 {
 		t.Fatalf("the server was reached %d times, want 0", hits.Load())
@@ -232,4 +234,40 @@ func itoa(i int) string {
 		b = append([]byte{byte('0' + i%10)}, b...)
 	}
 	return string(b)
+}
+
+// Whatever went wrong with the fetch, the caller is told one thing: the detail (an address, a status,
+// a size) would let whoever supplies a URL probe this server's network.
+func TestFetchFailuresShareOneMessage(t *testing.T) {
+	handlers := map[string]func(http.ResponseWriter, *http.Request, string){
+		"404": func(w http.ResponseWriter, _ *http.Request, _ string) { w.WriteHeader(404) },
+		"503": func(w http.ResponseWriter, _ *http.Request, _ string) { w.WriteHeader(503) },
+		"too big": func(w http.ResponseWriter, _ *http.Request, _ string) {
+			_, _ = w.Write([]byte(strings.Repeat("a", MaxDocumentBytes+1)))
+		},
+	}
+	for name, h := range handlers {
+		self, _, tlsCfg := metadataServer(t, h)
+		_, err := newHTTPFetcher(allowAll, time.Second, tlsCfg).Fetch(context.Background(), self)
+		if err == nil || err.Error() != fetchFailedMessage {
+			t.Errorf("%s: got %v, want %q", name, err, fetchFailedMessage)
+		}
+	}
+	self, _, _ := metadataServer(t, serveGood)
+	f := NewHTTPFetcher()
+	f.anyPort = true
+	if _, err := f.Fetch(context.Background(), self); err == nil || err.Error() != fetchFailedMessage {
+		t.Errorf("blocked address: got %v, want %q", err, fetchFailedMessage)
+	}
+}
+
+// Only port 443 is fetched in production, so a client_id cannot make the server probe other ports.
+func TestFetchRefusesOtherPortsWithoutDialling(t *testing.T) {
+	self, hits, _ := metadataServer(t, serveGood)
+	if _, err := newHTTPFetcher(allowAll, time.Second, nil).Fetch(context.Background(), self); err == nil {
+		t.Fatal("a fetch from a port other than 443 was attempted")
+	}
+	if hits.Load() != 0 {
+		t.Fatalf("the server was reached %d times", hits.Load())
+	}
 }

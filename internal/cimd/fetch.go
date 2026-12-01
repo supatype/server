@@ -4,13 +4,14 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
-	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/netip"
 	"syscall"
 	"time"
+
+	"github.com/sirupsen/logrus"
 )
 
 // Result is a fetched and validated document with the time it may be reused for.
@@ -29,6 +30,8 @@ type Fetcher interface {
 // redirects.
 type HTTPFetcher struct {
 	client *http.Client
+	// anyPort lets a test reach a server on a port other than 443.
+	anyPort bool
 }
 
 // errBlockedAddress is returned by the dialer for an address that is not public.
@@ -70,7 +73,7 @@ func newHTTPFetcher(allow func(netip.Addr) bool, timeout time.Duration, tlsConfi
 		ForceAttemptHTTP2:      true,
 		MaxResponseHeaderBytes: 16 * 1024,
 	}
-	return &HTTPFetcher{client: &http.Client{
+	return &HTTPFetcher{anyPort: tlsConfig != nil, client: &http.Client{
 		Transport: transport,
 		Timeout:   timeout,
 		// A redirect is an answer, not something to follow: it could lead anywhere.
@@ -80,7 +83,7 @@ func newHTTPFetcher(allow func(netip.Addr) bool, timeout time.Duration, tlsConfi
 
 // Fetch gets and validates the document at clientIDURL.
 func (f *HTTPFetcher) Fetch(ctx context.Context, clientIDURL string) (*Result, error) {
-	if _, err := ValidateURL(clientIDURL); err != nil {
+	if _, err := validateURL(clientIDURL, f.anyPort); err != nil {
 		return nil, invalid(err.Error())
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, clientIDURL, nil)
@@ -91,15 +94,15 @@ func (f *HTTPFetcher) Fetch(ctx context.Context, clientIDURL string) (*Result, e
 	resp, err := f.client.Do(req)
 	if err != nil {
 		if errors.Is(err, errBlockedAddress) {
-			return nil, invalid(errBlockedAddress.Error())
+			return nil, fetchFailed(false, "%q: %v", clientIDURL, errBlockedAddress)
 		}
-		return nil, transient(fmt.Sprintf("could not fetch the client metadata document: %s", errorKind(err)))
+		return nil, fetchFailed(true, "%q: %s", clientIDURL, errorKind(err))
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, statusError(resp.StatusCode)
+		return nil, statusError(clientIDURL, resp.StatusCode)
 	}
-	body, err := readCapped(resp.Body)
+	body, err := readCapped(clientIDURL, resp.Body)
 	if err != nil {
 		return nil, err
 	}
@@ -111,21 +114,32 @@ func (f *HTTPFetcher) Fetch(ctx context.Context, clientIDURL string) (*Result, e
 }
 
 // statusError is a 5xx as transient and anything else, redirects included, as a bad document URL.
-func statusError(code int) error {
-	if code >= 500 {
-		return transient(fmt.Sprintf("the client metadata document server answered %d", code))
+func statusError(clientIDURL string, code int) error {
+	return fetchFailed(code >= 500, "%q: answered %d", clientIDURL, code)
+}
+
+// fetchFailedMessage is all a caller is told of a failed fetch. What the remote host did (an address it
+// resolves to, a status, a size) is probing information about this server's network, so it goes to the
+// log and not to the client that supplied the URL.
+const fetchFailedMessage = "could not fetch the client metadata document"
+
+// fetchFailed logs the detail and returns the one message, transient or not.
+func fetchFailed(isTransient bool, format string, args ...any) *Error {
+	logrus.Warnf("cimd: fetch failed: "+format, args...)
+	if isTransient {
+		return transient(fetchFailedMessage)
 	}
-	return invalid(fmt.Sprintf("the client metadata document URL answered %d, want 200", code))
+	return invalid(fetchFailedMessage)
 }
 
 // readCapped reads at most MaxDocumentBytes and fails on anything longer.
-func readCapped(r io.Reader) ([]byte, error) {
+func readCapped(clientIDURL string, r io.Reader) ([]byte, error) {
 	body, err := io.ReadAll(io.LimitReader(r, MaxDocumentBytes+1))
 	if err != nil {
-		return nil, transient("could not read the client metadata document")
+		return nil, fetchFailed(true, "%q: read failed: %v", clientIDURL, err)
 	}
 	if len(body) > MaxDocumentBytes {
-		return nil, invalid("the client metadata document is larger than 5 KiB")
+		return nil, fetchFailed(false, "%q: document larger than %d bytes", clientIDURL, MaxDocumentBytes)
 	}
 	return body, nil
 }

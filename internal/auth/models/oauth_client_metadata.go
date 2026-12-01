@@ -28,12 +28,15 @@ type MetadataClientParams struct {
 // UpsertMetadataDocumentClient writes the client for a metadata document URL: it makes the row on
 // first sight and rewrites it from the document on every later fetch. A row that was deleted is left
 // deleted, which is how an administrator blocks a URL, and the call then returns a not found error.
+//
+// client_secret_hash is written as the empty string, as it is for every other public client: the
+// column is nullable but OAuthServerClient.ClientSecretHash is a plain string, so a NULL cannot be read back.
 func UpsertMetadataDocumentClient(tx *storage.Connection, p MetadataClientParams) (*OAuthServerClient, error) {
 	id := MetadataClientID(p.MetadataURL)
 	table := (&pop.Model{Value: OAuthServerClient{}}).TableName()
 	err := tx.RawQuery(
-		"INSERT INTO "+table+` (id, registration_type, client_type, token_endpoint_auth_method, redirect_uris, grant_types, client_name, client_uri, metadata_url, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, now(), now())
+		"INSERT INTO "+table+` (id, registration_type, client_type, token_endpoint_auth_method, client_secret_hash, redirect_uris, grant_types, client_name, client_uri, metadata_url, created_at, updated_at)
+		VALUES (?, ?, ?, ?, '', ?, ?, ?, ?, ?, now(), now())
 		ON CONFLICT (id) DO UPDATE SET
 			redirect_uris = EXCLUDED.redirect_uris,
 			grant_types = EXCLUDED.grant_types,

@@ -72,10 +72,8 @@ func (s *FileMCPSwitchStore) Set(_ context.Context, tenant string, sw MCPSwitch)
 	} else {
 		all[tenant] = sw
 	}
-	raw, err := json.MarshalIndent(all, "", "  ")
-	if err != nil {
-		return err
-	}
+	// A map of strings and string lists always marshals, so there is no error to handle.
+	raw, _ := json.MarshalIndent(all, "", "  ")
 	return os.WriteFile(s.path, raw, 0o600)
 }
 
@@ -113,10 +111,8 @@ func (s *KeyspaceMCPSwitchStore) Set(ctx context.Context, tenant string, sw MCPS
 	if s == nil || s.kv == nil || !s.kv.Available() {
 		return ErrUnavailable
 	}
-	raw, err := json.Marshal(sw)
-	if err != nil {
-		return err
-	}
+	// A map of strings and string lists always marshals, so there is no error to handle.
+	raw, _ := json.Marshal(sw)
 	// No TTL: an expiring switch would turn operations back on by itself.
 	return s.kv.SetBytes(ctx, s.key(tenant), raw, 0)
 }

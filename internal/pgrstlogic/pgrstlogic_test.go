@@ -38,6 +38,7 @@ func TestCheckRefusesAndNamesTheOffender(t *testing.T) {
 		{"text after the group", "(id.eq.1)x", ""},
 		{"an unterminated group", "(id.eq.1", ""},
 		{"an empty bare value", "(id.eq.)", "id.eq value"},
+		{"a value that is missing at the end of the input", "(id.eq.", "id.eq value"},
 		{"is with another word", "(id.is.nullx)", "id.is value"},
 		{"in is not on the tree list", "(id.in.(1,2))", "id.in."},
 		{"a bare paren in a value", "(title.eq.(,secret.eq.1)", "title.eq value"},

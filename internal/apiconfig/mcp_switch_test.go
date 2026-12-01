@@ -3,6 +3,7 @@ package apiconfig
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -149,5 +150,76 @@ func TestManagedSwitchStoreFailsClosedWithoutAKeyspace(t *testing.T) {
 	}
 	if _, ok := SelectMCPSwitchStore(false, nil, key, filepath.Join(t.TempDir(), "sw.json")).(*FileMCPSwitchStore); !ok {
 		t.Error("self-host should keep the file store")
+	}
+}
+
+// A switch file that cannot be read or understood is an error, never an empty switch: an empty one
+// would turn every operation back on.
+func TestFileMCPSwitchStoreRefusesWhatItCannotRead(t *testing.T) {
+	ctx := context.Background()
+
+	// The path is a directory: a read error that is not "absent".
+	dir := NewFileMCPSwitchStore(t.TempDir())
+	if _, err := dir.Get(ctx, "a"); err == nil {
+		t.Error("Get on an unreadable path returned no error")
+	}
+	if err := dir.Set(ctx, "a", MCPSwitch{"*": {All: true}}); err == nil {
+		t.Error("Set on an unreadable path returned no error")
+	}
+
+	// The file exists but is not JSON.
+	bad := filepath.Join(t.TempDir(), "sw.json")
+	if err := os.WriteFile(bad, []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s := NewFileMCPSwitchStore(bad)
+	if _, err := s.Get(ctx, "a"); err == nil {
+		t.Error("Get on a corrupt file returned no error")
+	}
+	if err := s.Set(ctx, "a", MCPSwitch{"*": {All: true}}); err == nil {
+		t.Error("Set over a corrupt file returned no error, so it would overwrite what it could not read")
+	}
+	if raw, _ := os.ReadFile(bad); string(raw) != "{not json" {
+		t.Errorf("the corrupt file was rewritten to %q", raw)
+	}
+}
+
+// A write that fails is reported, so the operator is not told a switch is on when it is not.
+func TestFileMCPSwitchStoreReportsAFailedWrite(t *testing.T) {
+	missingDir := filepath.Join(t.TempDir(), "no", "such", "dir", "sw.json")
+	err := NewFileMCPSwitchStore(missingDir).Set(context.Background(), "a", MCPSwitch{"*": {All: true}})
+	if err == nil {
+		t.Error("Set into a missing directory returned no error")
+	}
+}
+
+func TestKeyspaceMCPSwitchStorePropagatesKeyspaceAndDecodeFailures(t *testing.T) {
+	ctx := context.Background()
+	key := func(tenant string) string { return "tenant:" + tenant + ":mcp_switch" }
+
+	kv := newKV()
+	kv.getErr = errors.New("read failed")
+	if _, err := NewKeyspaceMCPSwitchStore(kv, key).Get(ctx, "a"); !errors.Is(err, kv.getErr) {
+		t.Errorf("Get err = %v, want the keyspace error", err)
+	}
+
+	kv = newKV()
+	kv.setErr = errors.New("write failed")
+	if err := NewKeyspaceMCPSwitchStore(kv, key).Set(ctx, "a", MCPSwitch{"*": {All: true}}); !errors.Is(err, kv.setErr) {
+		t.Errorf("Set err = %v, want the keyspace error", err)
+	}
+
+	kv = newKV()
+	kv.data[key("a")] = []byte("{not json")
+	if _, err := NewKeyspaceMCPSwitchStore(kv, key).Get(ctx, "a"); err == nil {
+		t.Error("Get on a corrupt value returned no error")
+	}
+}
+
+// A nil store pointer is unavailable rather than a panic.
+func TestNilKeyspaceMCPSwitchStoreIsUnavailable(t *testing.T) {
+	var s *KeyspaceMCPSwitchStore
+	if _, err := s.Get(context.Background(), "a"); !errors.Is(err, ErrUnavailable) {
+		t.Errorf("err = %v, want ErrUnavailable", err)
 	}
 }

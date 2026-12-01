@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -269,5 +270,75 @@ func TestFetchRefusesOtherPortsWithoutDialling(t *testing.T) {
 	}
 	if hits.Load() != 0 {
 		t.Fatalf("the server was reached %d times", hits.Load())
+	}
+}
+
+type timeoutErr struct{}
+
+func (timeoutErr) Error() string   { return "i/o timeout" }
+func (timeoutErr) Timeout() bool   { return true }
+func (timeoutErr) Temporary() bool { return true }
+
+func TestErrorKindNamesTheFailureWithoutEchoingTheRemoteHost(t *testing.T) {
+	cases := []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"deadline", context.DeadlineExceeded, "timed out"},
+		{"deadline wrapped", fmt.Errorf("dial: %w", context.DeadlineExceeded), "timed out"},
+		{"network timeout", timeoutErr{}, "timed out"},
+		{"anything else", errors.New("secret.internal.example refused"), "connection failed"},
+	}
+	for _, c := range cases {
+		if got := errorKind(c.err); got != c.want {
+			t.Errorf("%s: errorKind = %q, want %q", c.name, got, c.want)
+		}
+	}
+}
+
+type failingReader struct{}
+
+func (failingReader) Read([]byte) (int, error) { return 0, errors.New("connection reset") }
+
+func TestReadCappedReportsATransientReadFailure(t *testing.T) {
+	_, err := readCapped(testURL, failingReader{})
+	var e *Error
+	if !errors.As(err, &e) || !e.Transient {
+		t.Fatalf("want a transient error, got %v", err)
+	}
+	if strings.Contains(e.Error(), "connection reset") {
+		t.Errorf("the caller was told the read error: %q", e.Error())
+	}
+}
+
+func TestNewResolverUsesTheProductionGuard(t *testing.T) {
+	r := NewResolver()
+	if _, err := r.Resolve(context.Background(), "http://app.example.com/c.json"); err == nil {
+		t.Fatal("a plain http client_id was accepted")
+	}
+	// A loopback address is never dialled, so nothing is fetched and the failure is the guard's.
+	_, err := r.Resolve(context.Background(), "https://127.0.0.1/c.json")
+	var e *Error
+	if !errors.As(err, &e) || e.Transient {
+		t.Fatalf("want a permanent refusal for a loopback client_id, got %v", err)
+	}
+}
+
+func TestResolverEvictsExpiredEntriesBeforeAnyLiveOne(t *testing.T) {
+	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	r := NewResolverWith(&countingFetcher{})
+	r.now = func() time.Time { return now }
+	for i := 0; i < maxCacheEntries; i++ {
+		if _, err := r.Resolve(context.Background(), "https://app.example.com/c/"+itoa(i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	now = now.Add(2 * time.Hour) // every entry has now expired (the fetcher's TTL is one hour)
+	if _, err := r.Resolve(context.Background(), "https://app.example.com/fresh"); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(r.cache); n != 1 {
+		t.Errorf("cache holds %d entries, want only the fresh one", n)
 	}
 }

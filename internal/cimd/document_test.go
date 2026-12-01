@@ -85,6 +85,9 @@ func TestParseDocumentRejects(t *testing.T) {
 		"array":                   []byte(`[]`),
 		"trailing data":           append(doc(""), []byte(` {}`)...),
 		"name not a string":       doc(`"client_name":5`),
+		"client_uri not a string": doc(`"client_uri":5`),
+		"name too long":           doc(`"client_name":"` + strings.Repeat("a", maxFieldLength+1) + `"`),
+		"jwks not a key set":      doc(`"jwks":5`),
 		"too many redirects":      []byte(`{"client_id":"` + testURL + `","redirect_uris":[` + strings.TrimSuffix(strings.Repeat(`"https://a.example/cb",`, 40), ",") + `]}`),
 	}
 	for name, body := range cases {
@@ -159,5 +162,13 @@ func TestParseDocumentKeepsClientURIOnlyOnTheClientIDHost(t *testing.T) {
 		if d.ClientURI != want {
 			t.Errorf("client_uri %q kept as %q, want %q", uri, d.ClientURI, want)
 		}
+	}
+}
+
+// A key set of public keys is fine: only private key material is refused.
+func TestParseDocumentAcceptsAPublicJWKS(t *testing.T) {
+	body := doc(`"jwks":{"keys":[{"kty":"RSA","n":"x","e":"AQAB"}]}`)
+	if _, err := ParseDocument(body, testURL); err != nil {
+		t.Errorf("a public key set was refused: %v", err)
 	}
 }

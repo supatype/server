@@ -137,3 +137,24 @@ func TestRowIsFor(t *testing.T) {
 		}
 	}
 }
+
+func TestValidateURLRefusesAnUnparseableURL(t *testing.T) {
+	if _, err := ValidateURL("https://app.example.com/%zz"); err == nil {
+		t.Error("a URL with a bad percent escape was accepted")
+	}
+}
+
+func TestPublicIPRefusesTheZeroAddress(t *testing.T) {
+	if PublicIP(netip.Addr{}) {
+		t.Error("PublicIP(invalid) = true, want false")
+	}
+}
+
+func TestCacheLifetimeCapsAnExpiresFarInTheFuture(t *testing.T) {
+	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	h := http.Header{}
+	h.Set("Expires", now.Add(30*24*time.Hour).Format(http.TimeFormat))
+	if got := CacheLifetime(h, now); got != MaxCacheTTL {
+		t.Errorf("CacheLifetime = %v, want %v", got, MaxCacheTTL)
+	}
+}

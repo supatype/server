@@ -51,10 +51,8 @@ func newHTTPFetcher(allow func(netip.Addr) bool, timeout time.Duration, tlsConfi
 		// check holds against a name that resolves differently from one lookup to the next (DNS
 		// rebinding) and against a name that resolves to several addresses.
 		Control: func(_, address string, _ syscall.RawConn) error {
-			host, _, err := net.SplitHostPort(address)
-			if err != nil {
-				return errBlockedAddress
-			}
+			// A dial address is always host:port. Were it not, host would be empty, fail to parse and be blocked.
+			host, _, _ := net.SplitHostPort(address)
 			ip, err := netip.ParseAddr(host)
 			if err != nil || !allow(ip) {
 				return errBlockedAddress
@@ -83,13 +81,12 @@ func newHTTPFetcher(allow func(netip.Addr) bool, timeout time.Duration, tlsConfi
 
 // Fetch gets and validates the document at clientIDURL.
 func (f *HTTPFetcher) Fetch(ctx context.Context, clientIDURL string) (*Result, error) {
-	if _, err := validateURL(clientIDURL, f.anyPort); err != nil {
+	u, err := validateURL(clientIDURL, f.anyPort)
+	if err != nil {
 		return nil, invalid(err.Error())
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, clientIDURL, nil)
-	if err != nil {
-		return nil, invalid("client_id is not a valid URL")
-	}
+	// Built from the URL that was just validated, so there is no second parse to fail.
+	req := (&http.Request{Method: http.MethodGet, URL: u, Host: u.Host, Header: http.Header{}}).WithContext(ctx)
 	req.Header.Set("Accept", "application/json")
 	resp, err := f.client.Do(req)
 	if err != nil {

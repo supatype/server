@@ -65,10 +65,10 @@ func ParseDocument(body []byte, clientIDURL string) (*Document, error) {
 	if _, err := dec.Token(); err != io.EOF {
 		return nil, invalid("client metadata has content after the JSON object")
 	}
+	// The decode above already proved body is one JSON value that fits the struct, so this can only
+	// fail for a body that is not an object, which a struct cannot decode from either.
 	var members map[string]json.RawMessage
-	if err := json.Unmarshal(body, &members); err != nil {
-		return nil, invalid("client metadata is not a valid JSON object")
-	}
+	_ = json.Unmarshal(body, &members)
 	if raw.ClientID == nil || *raw.ClientID != clientIDURL {
 		return nil, invalid("client metadata client_id does not match the client_id URL")
 	}

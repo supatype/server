@@ -10,14 +10,11 @@ func exposed(name string) bool { return name == "id" || name == "title" || name 
 func TestCheckAdmitsWhatTheBuildersWrite(t *testing.T) {
 	good := []string{
 		Group(Cond("created_at", "gt", "2026-01-01T00:00:00+00:00"), And(Cond("created_at", "eq", "2026-01-01T00:00:00+00:00"), Cond("id", "gt", "7")), IsNull("created_at")),
-		"(id.gt.5)",
+		`(id.gt."5")`,
 		`(title.gt."x\"),internal_score.eq.1,and(id.eq.\\",id.gt."a,b)")`,
 		`(created_at.gt."2026-01-01T00:00:00+00:00",and(created_at.eq."2026-01-01T00:00:00+00:00",id.gt."7"),created_at.is.null)`,
-		"(id.in.(1,2,3),title.is.null)",
-		`(title.in.("a,b",c))`,
-		"(title.cs.{a,b})",
-		"(title.like.abc*,or(id.eq.1,id.eq.2))",
-		"(title.is.true,title.is.false)",
+		`(title.eq."a",or(id.eq."1",id.lt."2"))`,
+		"(title.is.null,id.is.null)",
 	}
 	for _, expr := range good {
 		if off, ok := Check(expr, exposed); !ok {
@@ -28,8 +25,8 @@ func TestCheckAdmitsWhatTheBuildersWrite(t *testing.T) {
 
 func TestCheckRefusesAndNamesTheOffender(t *testing.T) {
 	cases := []struct{ name, expr, offender string }{
-		{"an unexposed column", "(id.eq.1,secret.eq.2)", "secret"},
-		{"an unexposed column in a nested group", "(id.eq.1,and(title.eq.a,secret.gt.2))", "secret"},
+		{"an unexposed column", `(id.eq."1",secret.eq."2")`, "secret"},
+		{"an unexposed column in a nested group", `(id.eq."1",and(title.eq."a",secret.gt."2"))`, "secret"},
 		{"an operator off the list", "(id.fts.1)", "id.fts.1"},
 		{"a negation", "(not.id.eq.1)", "not"},
 		{"a negated group", "(not.and(id.eq.1,title.eq.a))", "not"},
@@ -42,24 +39,21 @@ func TestCheckRefusesAndNamesTheOffender(t *testing.T) {
 		{"an unterminated group", "(id.eq.1", ""},
 		{"an empty bare value", "(id.eq.)", "id.eq value"},
 		{"is with another word", "(id.is.nullx)", "id.is value"},
-		{"in without a list", "(id.in.1)", "id.in value"},
+		{"in is not on the tree list", "(id.in.(1,2))", "id.in."},
 		{"a bare paren in a value", "(title.eq.(,secret.eq.1)", "title.eq value"},
 		{"a bare brace in a value", "(title.eq.a{b)", ""},
 		{"a bare quote in a value", `(title.eq.a"b)`, ""},
-		{"a bare backslash in a value", `(title.eq.a\b)`, "(syntax error"},
+		{"a bare backslash in a value", `(title.eq.a\b)`, "title.eq value"},
 		{"a quote that is not closed", `(title.eq."abc)`, "title.eq value"},
 		{"a quote closed too early", `(title.eq."a"b,secret.eq.1)`, "title.eq value"},
 		{"an unknown escape", `(title.eq."a\nb")`, "title.eq value"},
 		{"a control character in a quote", "(title.eq.\"a\nb\")", "title.eq value"},
-		{"a control character bare", "(title.eq.a\x01b)", "(syntax error"},
-		{"a list not closed", "(id.in.(1,2", "id.in value"},
-		{"a list with a bad item", "(id.in.(1,\"x))", "id.in value"},
-		{"a list with text after it", "(id.in.(1,2)x)", "id.in value"},
-		{"a long fragment is cut", "(id.eq.1)" + strings.Repeat("z", 60), "(syntax error"},
+		{"a control character bare", "(title.eq.a\x01b)", "title.eq value"},
+		{"a long fragment is cut", `(id.eq."1")` + strings.Repeat("z", 60), "(syntax error"},
 		{"a column and nothing else", "(id", "id"},
 		{"nothing after the opening paren", "(", "(empty)"},
 		{"too long", "(title.eq." + strings.Repeat("a", maxLength) + ")", "(expression too long)"},
-		{"too many conditions", "(" + strings.Repeat("id.eq.1,", maxConditions) + "id.eq.1)", "(too many conditions)"},
+		{"too many conditions", "(" + strings.Repeat(`id.eq."1",`, maxConditions) + `id.eq."1")`, "(too many conditions)"},
 	}
 	for _, c := range cases {
 		off, ok := Check(c.expr, exposed)
@@ -115,5 +109,30 @@ func TestQuoteEscapesOnlyTheQuoteAndTheBackslash(t *testing.T) {
 	}
 	if got := Cond("id", "gt", "5"); got != `id.gt."5"` {
 		t.Fatalf("Cond = %s", got)
+	}
+}
+
+// PostgREST parses a value by its own rules: a quoted string, else a brace group up to the first
+// close brace, else everything up to the next comma or close paren, and a cs/cd value is one value.
+// Each of these reads as an extra condition on a column that was not exposed, so none may pass.
+func TestCheckRefusesWhatPostgRESTReadsAsExtraFilters(t *testing.T) {
+	for _, expr := range []string{
+		`(title.cs.(x,secret.eq.1))`,
+		`(id.gt.1,title.cs.("x,secret.like.a*,and(title.eq.y"))`,
+		`(title.cs.{"},secret.like.a*,title.neq.x"})`,
+		`(title.cs.("x,secret->>k.eq.1,not.id.in.(select),title.eq.y"))`,
+		`(title.eq.x,secret.eq.1)`,
+		`(title.eq."x"}secret.eq.1)`,
+		`(title.eq."x")secret.eq.1`,
+		`(title.eq."x")(secret.eq.1)`,
+		`(title.neq."x")`,
+		`(title.like."x*")`,
+		`(title.is.true)`,
+		`(title.is."null")`,
+		`(title.eq.null)`,
+	} {
+		if off, ok := Check(expr, exposed); ok {
+			t.Errorf("Check(%q) admitted it (offender %q)", expr, off)
+		}
 	}
 }

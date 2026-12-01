@@ -2,7 +2,7 @@
 // parameter such as `(a.gt.1,and(a.eq.1,b.gt."x"))`.
 //
 // The app MCP sends a keyset page as one of these, and the gateway admits one only when every column
-// is an exposed field, every operator is on the allow-list and every value is a plain literal. The
+// is an exposed field, every operator is one the cursor writes and every value is a double-quoted literal. The
 // checker is a strict parser of a small grammar: anything it does not read exactly is refused, so a
 // value cannot carry syntax PostgREST would read as another column, operator or branch.
 package pgrstlogic
@@ -15,6 +15,11 @@ import (
 // Operators are the comparison operators a logic tree may use: the filter allow-list of the app MCP
 // and the Studio MCP. Negation, quantifiers and full-text operators are not on it.
 var Operators = []string{"eq", "neq", "gt", "gte", "lt", "lte", "like", "ilike", "is", "in", "cs", "cd"}
+
+// TreeOperators are the operators a logic tree may use: the ones the keyset cursor writes. A tree is
+// stricter than a filter because PostgREST parses its values by different rules (a bare value ends at
+// the first comma or paren, a list value at the first brace), so only what the cursor builds is admitted.
+var TreeOperators = []string{"eq", "gt", "lt", "is"}
 
 // Limits that keep a tree small. MaxDepth counts the parameter's own group as 1, so
 // `or=(a.eq.1,and(b.eq.2))` is depth 2.
@@ -57,8 +62,8 @@ func Group(items ...string) string { return "(" + strings.Join(items, ",") + ")"
 
 // Check reports whether expr, the value of an `or=` or `and=` parameter, is a logic tree the app MCP
 // may send: a parenthesised group of conditions and nested and(...) or or(...) groups, at most
-// MaxDepth deep, each condition a column for which exposed is true, an operator from Operators and a
-// literal value. When it is not, offender names the part that was refused (a column, an operator or a
+// MaxDepth deep, each condition a column for which exposed is true, an operator from TreeOperators and a
+// double-quoted value (or null for is). When it is not, offender names the part that was refused (a column, an operator or a
 // fragment), never empty.
 func Check(expr string, exposed func(column string) bool) (offender string, ok bool) {
 	if len(expr) > maxLength {
@@ -164,7 +169,7 @@ func (p *parser) condition() bool {
 		p.i++
 	}
 	op := p.s[opStart:p.i]
-	if !slices.Contains(Operators, op) || !p.eat('.') {
+	if !slices.Contains(TreeOperators, op) || !p.eat('.') {
 		return p.reject(column + "." + p.fragment(opStart))
 	}
 	return p.value(column, op)
@@ -182,27 +187,20 @@ func (p *parser) fragment(start int) string {
 	return p.s[start:end]
 }
 
+// value reads what follows `column.op.`: `null` for is, otherwise a double-quoted string. A bare value
+// is refused because PostgREST reads it as running to the next comma or close paren, and a list
+// value (in, cs, cd) because PostgREST reads its brackets differently from this parser, either of
+// which could hide a condition on a column that was not checked.
 func (p *parser) value(column, op string) bool {
-	switch op {
-	case "in":
-		if p.list('(', ')') {
+	if op == "is" {
+		if strings.HasPrefix(p.s[p.i:], "null") && p.endsItem(p.i+len("null")) {
+			p.i += len("null")
 			return true
 		}
-	case "cs", "cd":
-		if p.list('{', '}') || p.list('(', ')') {
-			return true
-		}
-	case "is":
-		for _, word := range []string{"null", "true", "false", "unknown"} {
-			if strings.HasPrefix(p.s[p.i:], word) && p.endsItem(p.i+len(word)) {
-				p.i += len(word)
-				return true
-			}
-		}
-	default:
-		if p.scalar() {
-			return true
-		}
+		return p.reject(column + "." + op + " value")
+	}
+	if p.peek() == dquote && p.quoted() {
+		return true
 	}
 	return p.reject(column + "." + op + " value")
 }
@@ -212,47 +210,15 @@ func (p *parser) endsItem(j int) bool {
 	return j < len(p.s) && (p.s[j] == ',' || p.s[j] == ')')
 }
 
-// list reads a bracketed list of scalars. It restores the position when the list is not there, so
-// a caller can try another bracket.
-func (p *parser) list(open, closer byte) bool {
-	save := p.i
-	if !p.eat(open) {
-		return false
-	}
-	for !p.eat(closer) {
-		if !p.scalar() || !(p.eat(',') || p.peek() == closer) {
-			p.i = save
-			return false
-		}
-	}
-	if !p.endsItem(p.i) {
-		p.i = save
-		return false
-	}
-	return true
-}
-
-// scalar reads a quoted string or a bare literal.
-func (p *parser) scalar() bool {
-	if p.peek() == dquote {
-		return p.quoted()
-	}
-	start := p.i
-	for p.i < len(p.s) && bareChar(p.s[p.i]) {
-		p.i++
-	}
-	return p.i > start
-}
-
-// quoted reads a double-quoted string whose only escapes are \" and \\, and that is followed by a
-// comma or a close of the list or group.
+// quoted reads a double-quoted string whose only escapes are \" and \, and that is followed by a
+// comma or the close of its group, never by more text.
 func (p *parser) quoted() bool {
 	p.i++
 	for p.i < len(p.s) {
 		switch c := p.s[p.i]; {
 		case c == dquote:
 			p.i++
-			return p.i < len(p.s) && strings.IndexByte(",)}", p.s[p.i]) >= 0
+			return p.endsItem(p.i)
 		case c == backslash:
 			if p.i+1 >= len(p.s) || (p.s[p.i+1] != dquote && p.s[p.i+1] != backslash) {
 				return false
@@ -265,12 +231,6 @@ func (p *parser) quoted() bool {
 		}
 	}
 	return false
-}
-
-// bareChar is a character a bare (unquoted) literal may hold. Everything with a meaning to the
-// parser, and every control character, is left out.
-func bareChar(c byte) bool {
-	return c >= 0x20 && c != 0x7f && strings.IndexByte(`,()"\{}`, c) < 0
 }
 
 func isIdentChar(c byte, first bool) bool {

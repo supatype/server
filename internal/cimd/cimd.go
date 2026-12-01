@@ -123,3 +123,11 @@ func PublicIP(addr netip.Addr) bool {
 	}
 	return true
 }
+
+// RowIsFor reports whether a client row is the metadata document client for rawURL: it was made from
+// a document (registrationType is wantType) and records that URL. The upsert is keyed by the id derived
+// from the URL, so a row that is anything else under that id was not written by this URL's document and
+// must not be used as it.
+func RowIsFor(registrationType, wantType string, metadataURL *string, rawURL string) bool {
+	return registrationType == wantType && metadataURL != nil && *metadataURL == rawURL
+}

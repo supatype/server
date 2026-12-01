@@ -118,3 +118,22 @@ func TestCacheLifetime(t *testing.T) {
 		}
 	}
 }
+
+func TestRowIsFor(t *testing.T) {
+	url, other := "https://c.example/a.json", "https://c.example/b.json"
+	for name, tc := range map[string]struct {
+		regType string
+		got     *string
+		want    bool
+	}{
+		"the document's row":     {"metadata_document", &url, true},
+		"another url":            {"metadata_document", &other, false},
+		"no url":                 {"metadata_document", nil, false},
+		"a registered client":    {"dynamic", &url, false},
+		"an administrator's row": {"manual", nil, false},
+	} {
+		if got := RowIsFor(tc.regType, "metadata_document", tc.got, url); got != tc.want {
+			t.Errorf("%s: got %v, want %v", name, got, tc.want)
+		}
+	}
+}

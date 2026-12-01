@@ -49,6 +49,9 @@ func (s *Server) resolveMetadataClient(ctx context.Context, clientIDURL, redirec
 		}
 		return nil, apierrors.NewInternalServerError("error saving client").WithInternalError(err)
 	}
+	if !cimd.RowIsFor(client.RegistrationType, models.OAuthServerRegistrationMetadataDocument, client.MetadataURL, clientIDURL) {
+		return nil, apierrors.NewBadRequestError(apierrors.ErrorCodeOAuthClientNotFound, "this client_id is not accepted by this server")
+	}
 	return client, nil
 }
 
@@ -84,6 +87,12 @@ func (s *Server) authorizeClient(ctx context.Context, params *AuthorizeParams) (
 			return nil, apierrors.NewBadRequestError(apierrors.ErrorCodeOAuthClientNotFound, "invalid client_id")
 		}
 		return nil, apierrors.NewInternalServerError("error validating client").WithInternalError(err)
+	}
+	// A metadata document client is named by its URL. Its row id would skip the refetch and the fetch
+	// rate limit that the URL goes through, so the id form is not accepted here. The token endpoint and
+	// refresh still map the URL to the row.
+	if client.RegistrationType == models.OAuthServerRegistrationMetadataDocument {
+		return nil, apierrors.NewBadRequestError(apierrors.ErrorCodeOAuthClientNotFound, "invalid client_id")
 	}
 	return client, nil
 }

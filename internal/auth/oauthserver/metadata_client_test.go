@@ -160,6 +160,13 @@ func TestAuthorizeWithAMetadataDocumentClient(t *testing.T) {
 	require.Equal(t, models.TokenEndpointAuthMethodNone, row.TokenEndpointAuthMethod)
 	require.Equal(t, "Acme Agent", *row.ClientName)
 
+	// The row id is not a way in: it would skip the refetch and the fetch rate limit.
+	byID := httptest.NewRecorder()
+	idErr := server.OAuthServerAuthorize(byID, authorizeRequest(row.ID.String(), cimdRedirect))
+	var idHE *apierrors.HTTPError
+	require.ErrorAs(t, idErr, &idHE)
+	require.Equal(t, http.StatusBadRequest, idHE.HTTPStatus)
+
 	// A later fetch rewrites the row and keeps its id, so grants that reference it stay valid.
 	fetcher.doc.ClientName = "Acme Agent 2"
 	other := goodDocument().RedirectURIs

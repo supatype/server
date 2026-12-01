@@ -7,7 +7,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"math/rand"
 	"net/url"
 	"slices"
 	"strconv"
@@ -338,7 +337,7 @@ func TestAWalkWithChangesBetweenPagesRepeatsNothingAndSkipsNothing(t *testing.T)
 					untouched[tb.text(r["id"])] = true
 				}
 			}
-			rng := rand.New(rand.NewSource(7))
+			rng := newChurnRand(7)
 			seen := map[string]int{}
 			deleted := map[string]bool{}
 			next, pages := "", 0
@@ -386,7 +385,7 @@ func matches(tb *memTable, r map[string]json.RawMessage, filter map[string]strin
 
 // churn deletes a row already seen and one not yet seen, and inserts rows with order values that
 // repeat existing ones, as another client would between two calls.
-func churn(tb *memTable, rng *rand.Rand, round int, seen map[string]int, deleted map[string]bool) {
+func churn(tb *memTable, rng *churnRand, round int, seen map[string]int, deleted map[string]bool) {
 	for _, r := range tb.rows {
 		id := tb.text(r["id"])
 		if seen[id] > 0 && round%2 == 0 {
@@ -923,4 +922,15 @@ func TestAJSONNullAnswerIsAnEmptyList(t *testing.T) {
 	if err != nil || len(out["records"].([]json.RawMessage)) != 0 || out["nextCursor"] != nil {
 		t.Fatalf("out = %v, %v", out, err)
 	}
+}
+
+// churnRand is a fixed-sequence generator (a 31-bit linear congruential one) so the churn is the same
+// on every run and no math/rand source is involved. It needs no integer conversions.
+type churnRand struct{ state int }
+
+func newChurnRand(seed int) *churnRand { return &churnRand{state: seed} }
+
+func (r *churnRand) Intn(n int) int {
+	r.state = (r.state*1103515245 + 12345) & 0x7fffffff
+	return (r.state >> 8) % n
 }

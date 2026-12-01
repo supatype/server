@@ -80,7 +80,7 @@ func TestCacheLifetime(t *testing.T) {
 	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
 	h := func(kv ...string) http.Header {
 		out := http.Header{}
-		for i := 0; i < len(kv); i += 2 {
+		for i := 0; i+1 < len(kv); i += 2 {
 			out.Set(kv[i], kv[i+1])
 		}
 		return out

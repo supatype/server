@@ -32,13 +32,19 @@ type mcpRig struct {
 
 func newMCPRig(t *testing.T) *mcpRig {
 	t.Helper()
+	return newMCPRigFor(t, &config.Config{Mode: "dev"})
+}
+
+func newMCPRigFor(t *testing.T, cfg *config.Config) *mcpRig {
+	t.Helper()
 	r := &mcpRig{app: mcpApp(), store: apiconfig.NewFileMCPSwitchStore(filepath.Join(t.TempDir(), "sw.json"))}
-	r.handler = mcpHandler(t, &config.Config{Mode: "dev"}, r.store, func(*http.Request) *proxy.AppMCP { return r.app })
+	r.handler = mcpHandler(t, cfg, r.store, func(*http.Request) *proxy.AppMCP { return r.app })
 	return r
 }
 
 func (r *mcpRig) call(method, body string, header ...string) (int, map[string]any) {
 	req := httptest.NewRequest(method, "/config/mcp", strings.NewReader(body))
+	req.Header.Set("Authorization", "Bearer "+serviceKey)
 	for i := 0; i+1 < len(header); i += 2 {
 		req.Header.Set(header[i], header[i+1])
 	}
@@ -144,7 +150,7 @@ func TestMCPConfigWithNoSectionRefusesEveryModel(t *testing.T) {
 }
 
 func TestMCPConfigKeepsTenantsApart(t *testing.T) {
-	r := newMCPRig(t)
+	r := newMCPRigFor(t, &config.Config{Mode: "managed", TenantMasterSecret: "master", ServiceRoleKey: serviceKey})
 	r.call(http.MethodPatch, `{"disabled_operations":{"Note":"all"}}`, "X-Supatype-Tenant", "acme")
 	_, other := r.call(http.MethodGet, "", "X-Supatype-Tenant", "globex")
 	if d := other["disabled_operations"].(map[string]any); len(d) != 0 {
@@ -270,5 +276,16 @@ func TestMCPConfigOnAProjectGatewayIgnoresTheTenantHeader(t *testing.T) {
 	}
 	if sw, _ := store.Get(context.Background(), "acme"); !sw["Note"].All {
 		t.Errorf("the switch was not stored under the project: %v", sw)
+	}
+}
+
+// A self-host gateway has no signature check, so the tenant header is the caller's: it must not pick
+// the switch that is read or written.
+func TestMCPConfigIgnoresACallerChosenTenantWithoutASignatureCheck(t *testing.T) {
+	r := newMCPRig(t)
+	r.call(http.MethodPatch, `{"disabled_operations":{"Note":"all"}}`)
+	_, body := r.call(http.MethodGet, "", "X-Supatype-Tenant", "x")
+	if body["disabled_operations"].(map[string]any)["Note"] != "all" {
+		t.Errorf("a caller-chosen tenant escaped the switch: %v", body["disabled_operations"])
 	}
 }

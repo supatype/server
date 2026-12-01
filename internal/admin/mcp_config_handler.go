@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/supatype/server/internal/apiconfig"
+	"github.com/supatype/server/internal/config"
 	"github.com/supatype/server/internal/proxy"
 	"github.com/supatype/server/internal/restcache"
 	"github.com/supatype/server/internal/utilities"
@@ -241,8 +242,10 @@ func listOrNone(items []string) string {
 }
 
 // mcpTenant is the tenant a request's switch belongs to; see restcache.TenantRef.
-func mcpTenant(managedRef string) func(*http.Request) string {
-	return func(r *http.Request) string { return restcache.TenantRef(r, managedRef) }
+func mcpTenant(cfg *config.Config) func(*http.Request) string {
+	return func(r *http.Request) string {
+		return restcache.TenantRef(r, cfg.ManagedProjectRef, cfg.VerifiesTenantHeader())
+	}
 }
 
 // cloneModels copies the declared models so a response never aliases the manifest.

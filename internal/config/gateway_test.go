@@ -346,3 +346,24 @@ func TestPublicEnvSwitch(t *testing.T) {
 		t.Error("a Config built without Load must serve the public env")
 	}
 }
+
+func TestVerifiesTenantHeader(t *testing.T) {
+	for name, tc := range map[string]struct {
+		cfg  *Config
+		want bool
+	}{
+		"nil":                         {nil, false},
+		"self-host standalone":        {&Config{Mode: "standalone"}, false},
+		"dev":                         {&Config{Mode: "dev", TenantMasterSecret: "m"}, false},
+		"managed with no key":         {&Config{Mode: "managed"}, false},
+		"managed with blank key":      {&Config{Mode: "managed", TenantSigningKey: "  "}, false},
+		"managed per-project":         {&Config{Mode: "managed", TenantSigningKey: "k", ManagedProjectRef: "p"}, true},
+		"managed platform server":     {&Config{Mode: "managed", TenantMasterSecret: "m"}, true},
+		"managed legacy shared":       {&Config{Mode: "managed", TenantHMACSecret: "s"}, true},
+		"standalone with a key unset": {&Config{Mode: "standalone", TenantSigningKey: "k"}, false},
+	} {
+		if got := tc.cfg.VerifiesTenantHeader(); got != tc.want {
+			t.Errorf("%s: got %v, want %v", name, got, tc.want)
+		}
+	}
+}

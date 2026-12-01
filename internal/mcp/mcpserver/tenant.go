@@ -60,6 +60,9 @@ type Project struct {
 	// so a Project stays comparable. A request on any other host is treated as arriving on the platform
 	// origin.
 	Hosts string
+	// Fixed is set by FixedTenancy: the project is the deployment's own, so the tenant headers sent to
+	// the gateway name it and nothing a caller put in the request.
+	Fixed bool
 }
 
 // Resource is the project's MCP resource identifier: a token is accepted only
@@ -140,6 +143,7 @@ type FixedTenancy Project
 // Project always returns the configured project.
 func (f FixedTenancy) Project(r *http.Request) (Project, error) {
 	p := Project(f)
+	p.Fixed = true
 	if p.Issuer == "" {
 		p.Issuer = issuerOf(p.Origin)
 	}
@@ -244,4 +248,20 @@ func (p Project) OwnsOrigin() bool {
 		return true
 	}
 	return origins.Has(origins.Set(splitHosts(p.Hosts)), o)
+}
+
+// tenantHeadersFor is the tenant headers to send the gateway for a call made for project p. Under
+// header tenancy they are the ones Kong set on the request. Under FixedTenancy no Kong stands in front
+// of this service, so whatever the caller sent is caller-controlled: it is not forwarded, and the
+// configured tenant is sent instead (nothing when none is configured). Forwarding it let an end user
+// name another tenant to the gateway, and the one fixed gateway key proves any tenant.
+func tenantHeadersFor(p Project, r *http.Request) http.Header {
+	if !p.Fixed {
+		return tenantHeadersOf(r)
+	}
+	out := http.Header{}
+	if p.Tenant != "" {
+		out.Set(modes.TenantHeader, string(p.Tenant))
+	}
+	return out
 }

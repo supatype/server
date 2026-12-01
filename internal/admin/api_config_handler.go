@@ -114,7 +114,7 @@ func Handler(d Deps) http.Handler {
 
 	mux.HandleFunc("/config/rest", restConfigRoute(store, cfg, platform, d.Monitor, d.Declared))
 	mux.HandleFunc("/config/graphql", graphQLConfigRoute(store))
-	mux.HandleFunc("/config/mcp", mcpConfigRoute(d.MCPSwitch, d.MCPApp, mcpTenant(cfg.ManagedProjectRef)))
+	mux.HandleFunc("/config/mcp", mcpConfigRoute(d.MCPSwitch, d.MCPApp, mcpTenant(cfg)))
 
 	mux.HandleFunc("/database/credentials/status", only(http.MethodGet, credentialStatusHandler(cfg, platform)))
 	mux.HandleFunc("/database/credentials/first-view", only(http.MethodPost, credentialFirstViewHandler(cfg, platform)))

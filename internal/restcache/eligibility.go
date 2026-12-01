@@ -35,7 +35,7 @@ func serverCacheOffer(ctx context.Context, cfg *config.Config, tenants keyspace.
 	if cfg == nil || strings.TrimSpace(cfg.Mode) != "managed" {
 		return true, ""
 	}
-	ref := TenantRef(req, cfg.ManagedProjectRef)
+	ref := TenantRef(req, cfg.ManagedProjectRef, cfg.VerifiesTenantHeader())
 	if ref == "" || tenants == nil {
 		return false, ReasonUnavailable
 	}

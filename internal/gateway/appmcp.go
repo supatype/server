@@ -79,9 +79,11 @@ func newAppMCP(d *Deps) *appMCP {
 		sessions:    d.Studio.SessionCheck,
 		keys:        d.MCPKeys,
 		switches:    d.MCPSwitch,
-		tenantOf:    func(r *http.Request) string { return restcache.TenantRef(r, d.Config.ManagedProjectRef) },
-		keyLimit:    newClientLimiter(keyExchangeBurst, keyExchangeRefill),
-		now:         time.Now,
+		tenantOf: func(r *http.Request) string {
+			return restcache.TenantRef(r, d.Config.ManagedProjectRef, d.Config.VerifiesTenantHeader())
+		},
+		keyLimit: newClientLimiter(keyExchangeBurst, keyExchangeRefill),
+		now:      time.Now,
 	}
 }
 

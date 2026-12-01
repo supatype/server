@@ -277,7 +277,7 @@ func TestTenantRef(t *testing.T) {
 		if tc.header != "" {
 			req.Header.Set("X-Supatype-Tenant", tc.header)
 		}
-		if got := TenantRef(req, tc.configured); got != tc.want {
+		if got := TenantRef(req, tc.configured, true); got != tc.want {
 			t.Errorf("%s: got %q, want %q", name, got, tc.want)
 		}
 	}
@@ -339,8 +339,12 @@ func TestServerCacheOfferedUsesTheRoutedTenant(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/posts", nil)
 	req.Header.Set("X-Supatype-Tenant", "routed")
 
-	if !ServerCacheOffered(context.Background(), &config.Config{Mode: "managed"}, cache, req) {
+	if !ServerCacheOffered(context.Background(), &config.Config{Mode: "managed", TenantMasterSecret: "master"}, cache, req) {
 		t.Error("the routed tenant's grant was not consulted")
+	}
+	// Without the signature check the header is the caller's, so it routes nowhere.
+	if ServerCacheOffered(context.Background(), &config.Config{Mode: "managed"}, cache, req) {
+		t.Error("an unverified tenant header was honoured")
 	}
 }
 
@@ -359,5 +363,18 @@ func TestStoreEntryReportsAMarshalFailure(t *testing.T) {
 	}
 	if cache.Sets != 0 {
 		t.Error("something was written despite the failure")
+	}
+}
+
+// Without the signature check the header is caller-controlled: a self-host gateway answers for
+// "local" whatever it says, or an end user could read the switch of a tenant that has none.
+func TestTenantRefIgnoresAnUnverifiedHeader(t *testing.T) {
+	req := httptest.NewRequest(http.MethodGet, "/posts", nil)
+	req.Header.Set("X-Supatype-Tenant", "x")
+	if got := TenantRef(req, "", false); got != "local" {
+		t.Errorf("unverified header on a keyless server: got %q, want local", got)
+	}
+	if got := TenantRef(req, "proj-1", false); got != "proj-1" {
+		t.Errorf("unverified header on a project gateway: got %q, want proj-1", got)
 	}
 }

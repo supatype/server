@@ -180,7 +180,7 @@ func (e *endpoint) exchangeKey(w http.ResponseWriter, r *http.Request, p mcpserv
 	if !isAPIKey(bearer) {
 		return r, true
 	}
-	id := mcpserver.Identity{Project: p, TenantHeaders: mcpserver.TenantHeadersOf(r), Surface: mcpserver.SurfaceApp, ClientIP: clientIPOf(r)}
+	id := mcpserver.Identity{Project: p, TenantHeaders: mcpserver.TenantHeadersFor(p, r), Surface: mcpserver.SurfaceApp, ClientIP: clientIPOf(r)}
 	tok, err := e.keys.exchange(r.Context(), id, bearer)
 	if err != nil {
 		writeRefusal(w, p, err)
@@ -212,7 +212,7 @@ func (e *endpoint) claimsVerifier(p mcpserver.Project) auth.TokenVerifier {
 		}
 		id := mcpserver.Identity{
 			Project: p, Sub: claims.Subject, ClientID: claims.ClientID, Token: raw, Surface: mcpserver.SurfaceApp,
-			TenantHeaders: mcpserver.TenantHeadersOf(req), Expires: claims.ExpiresAt.Time,
+			TenantHeaders: mcpserver.TenantHeadersFor(p, req), Expires: claims.ExpiresAt.Time,
 		}
 		return &auth.TokenInfo{
 			Expiration: claims.ExpiresAt.Time, UserID: claims.Subject, Extra: map[string]any{identityExtra: id},

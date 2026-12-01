@@ -64,7 +64,7 @@ func claimsVerifier(p Project, now func() time.Time) auth.TokenVerifier {
 		}
 		id := Identity{
 			Project: p, Sub: claims.Subject, ClientID: claims.ClientID,
-			Token: raw, TenantHeaders: tenantHeadersOf(req), Expires: claims.ExpiresAt.Time,
+			Token: raw, TenantHeaders: tenantHeadersFor(p, req), Expires: claims.ExpiresAt.Time,
 		}
 		return &auth.TokenInfo{
 			Expiration: claims.ExpiresAt.Time,

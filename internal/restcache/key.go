@@ -48,11 +48,15 @@ func EffectiveTTL(serverCap, clientMaxAge int, tableAllowed bool) int {
 // X-Supatype-Tenant header is signed by Kong only in managed mode, where the signature check already
 // limits a project gateway to its own ref, so there the two agree. In any other mode the header is
 // caller-controlled, and preferring it let a caller name another tenant to read or fill its cache
-// namespace or walk round its switch. Only a server with no project ref, which serves many tenants
-// behind the signature check, reads the header.
-func TenantRef(req *http.Request, managedProjectRef string) string {
+// namespace or walk round its switch. Only a server with no project ref that verifies the signature (headerVerified, see
+// config.Config.VerifiesTenantHeader), which serves many tenants behind that check, reads the header;
+// a self-host gateway has no signature check and answers for "local" whatever the header says.
+func TenantRef(req *http.Request, managedProjectRef string, headerVerified bool) string {
 	if r := strings.TrimSpace(managedProjectRef); r != "" {
 		return r
+	}
+	if !headerVerified {
+		return "local"
 	}
 	if t := strings.TrimSpace(req.Header.Get("X-Supatype-Tenant")); t != "" {
 		return t

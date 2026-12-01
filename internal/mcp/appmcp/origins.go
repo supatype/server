@@ -94,7 +94,7 @@ func (n *nameSource) name(r *http.Request, p mcpserver.Project) string {
 	if name, ok := n.cache.Get(key); ok {
 		return nameOrFallback(name)
 	}
-	answer, ok := askOrigins(r.Context(), n.up, p.Gateway, mcpserver.TenantHeadersOf(r))
+	answer, ok := askOrigins(r.Context(), n.up, p.Gateway, mcpserver.TenantHeadersFor(p, r))
 	if !ok {
 		return resourceNameFallback
 	}

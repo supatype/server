@@ -135,7 +135,7 @@ func entryKey(w http.ResponseWriter, r *http.Request, prefix string) (string, bo
 // admin API cannot read another's numbers on a pod serving many.
 func cacheStats(cfg *config.Config, stats *restcache.Counter) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		utilities.WriteJSON(w, http.StatusOK, stats.Snapshot(restcache.TenantRef(r, cfg.ManagedProjectRef)))
+		utilities.WriteJSON(w, http.StatusOK, stats.Snapshot(restcache.TenantRef(r, cfg.ManagedProjectRef, cfg.VerifiesTenantHeader())))
 	}
 }
 
@@ -153,7 +153,7 @@ func cacheNotOffered(w http.ResponseWriter, _ *http.Request) {
 func tenantCachePrefix(cfg *config.Config, r *http.Request) string {
 	// TenantRef falls back to "local" itself, so there is nothing left to
 	// default here.
-	return restcache.RestKeyPrefix(restcache.TenantRef(r, cfg.ManagedProjectRef))
+	return restcache.RestKeyPrefix(restcache.TenantRef(r, cfg.ManagedProjectRef, cfg.VerifiesTenantHeader()))
 }
 
 func listCacheEntries(w http.ResponseWriter, r *http.Request, vc keyspace.Client, prefix string) {

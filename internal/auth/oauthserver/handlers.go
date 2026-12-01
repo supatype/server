@@ -39,9 +39,12 @@ type OAuthServerClientResponse struct {
 	LogoURI                 string   `json:"logo_uri,omitempty"`
 
 	// Metadata fields
-	RegistrationType string    `json:"registration_type,omitempty"`
-	CreatedAt        time.Time `json:"created_at,omitempty"`
-	UpdatedAt        time.Time `json:"updated_at,omitempty"`
+	RegistrationType string `json:"registration_type,omitempty"`
+	// MetadataURL is the client_id URL of a metadata document client, so an admin can see which URL a
+	// row is.
+	MetadataURL string    `json:"metadata_url,omitempty"`
+	CreatedAt   time.Time `json:"created_at,omitempty"`
+	UpdatedAt   time.Time `json:"updated_at,omitempty"`
 }
 
 // OAuthServerClientListResponse represents the response for listing OAuth clients
@@ -66,6 +69,7 @@ func oauthServerClientToResponse(client *models.OAuthServerClient) *OAuthServerC
 
 		// Metadata fields
 		RegistrationType: client.RegistrationType,
+		MetadataURL:      utilities.StringValue(client.MetadataURL),
 		CreatedAt:        client.CreatedAt,
 		UpdatedAt:        client.UpdatedAt,
 	}

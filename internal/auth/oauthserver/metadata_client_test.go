@@ -192,3 +192,13 @@ func TestAuthorizeWithAMetadataDocumentClient(t *testing.T) {
 	_, err = models.FindOAuthServerClientByID(conn, row.ID)
 	require.True(t, models.IsNotFoundError(err))
 }
+
+func TestClientResponseShowsTheMetadataURL(t *testing.T) {
+	u := cimdClientURL
+	doc := oauthServerClientToResponse(&models.OAuthServerClient{RegistrationType: models.OAuthServerRegistrationMetadataDocument, MetadataURL: &u})
+	require.Equal(t, "metadata_document", doc.RegistrationType)
+	require.Equal(t, cimdClientURL, doc.MetadataURL)
+
+	dynamic := oauthServerClientToResponse(&models.OAuthServerClient{RegistrationType: models.OAuthServerRegistrationDynamic})
+	require.Empty(t, dynamic.MetadataURL)
+}

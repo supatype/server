@@ -179,7 +179,7 @@ func TestFileMCPSwitchStoreRefusesWhatItCannotRead(t *testing.T) {
 	if err := s.Set(ctx, "a", MCPSwitch{"*": {All: true}}); err == nil {
 		t.Error("Set over a corrupt file returned no error, so it would overwrite what it could not read")
 	}
-	if raw, _ := os.ReadFile(bad); string(raw) != "{not json" {
+	if raw, _ := os.ReadFile(filepath.Clean(bad)); string(raw) != "{not json" {
 		t.Errorf("the corrupt file was rewritten to %q", raw)
 	}
 }

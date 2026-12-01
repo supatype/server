@@ -324,7 +324,8 @@ func apiConfigStore(cfg *config.Config, platform keyspace.Client) apiconfig.Stor
 // keeps each tenant's switch apart.
 func mcpSwitchStore(cfg *config.Config, platform keyspace.Client) apiconfig.MCPSwitchStore {
 	var kv apiconfig.KV
-	key := func(string) string { return "" }
+	// With no keyspace the store is unavailable before it ever names a key, so there is none to build.
+	var key func(string) string
 	if platform != nil {
 		layout := platform.Layout()
 		kv = platform

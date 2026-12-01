@@ -2,11 +2,15 @@ package gateway
 
 import (
 	"context"
+	"errors"
 	"net/http"
+	"os"
 	"path/filepath"
 	"testing"
 
 	"github.com/supatype/server/internal/apiconfig"
+	"github.com/supatype/server/internal/config"
+	"github.com/supatype/server/internal/data/keyspace/keyspacetest"
 	"github.com/supatype/server/internal/proxy"
 )
 
@@ -101,4 +105,97 @@ func bodyModelOps(t *testing.T, raw []byte, model string) []string {
 		return ops
 	}
 	return nil
+}
+
+type failingSwitchStore struct{}
+
+func (failingSwitchStore) Get(context.Context, string) (apiconfig.MCPSwitch, error) {
+	return nil, errors.New("keyspace down")
+}
+func (failingSwitchStore) Set(context.Context, string, apiconfig.MCPSwitch) error {
+	return errors.New("keyspace down")
+}
+
+// A switch that cannot be read serves nothing rather than what an operator may have narrowed.
+func TestAnUnreadableSwitchTurnsEveryOperationOff(t *testing.T) {
+	a := &appMCP{
+		manifestFor: func(*http.Request) *proxy.RouteManifest { return appManifest() },
+		switches:    failingSwitchStore{},
+		tenantOf:    func(*http.Request) string { return "local" },
+	}
+	r, _ := http.NewRequest(http.MethodGet, "/", nil)
+	app, ok := a.app(r)
+	if !ok || app == nil {
+		t.Fatalf("app = %v, %v, want the section with everything off", app, ok)
+	}
+	if got := app.Served(); len(got) != 0 {
+		t.Errorf("served %d models with the switch unreadable, want none", len(got))
+	}
+}
+
+// Where the switch is kept follows the deployment: the platform keyspace on a managed pod, a file
+// beside the API config otherwise, and never a file on a managed pod, whether or not it has a keyspace.
+func TestTheSwitchIsKeptWhereTheDeploymentCanKeepIt(t *testing.T) {
+	ctx := context.Background()
+	on := apiconfig.MCPSwitch{"*": {All: true}}
+
+	managed := &config.Config{Mode: "managed", ManagedProjectRef: "abcdef", ApiConfigPath: filepath.Join(t.TempDir(), "api.json")}
+	store := mcpSwitchStore(managed, keyspacetest.New())
+	if _, ok := store.(*apiconfig.KeyspaceMCPSwitchStore); !ok {
+		t.Fatalf("managed store = %T, want the keyspace one", store)
+	}
+	if err := store.Set(ctx, "abcdef", on); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := store.Get(ctx, "abcdef"); err != nil || !got["*"].All {
+		t.Errorf("tenant abcdef read back %v, %v", got, err)
+	}
+	if got, err := store.Get(ctx, "other"); err != nil || len(got) != 0 {
+		t.Errorf("tenant other saw %v, %v", got, err)
+	}
+
+	// No keyspace on a managed pod: the store is still the keyspace one and refuses, so every
+	// operation is off, instead of reading an empty file as an empty switch.
+	noKeyspace := mcpSwitchStore(managed, nil)
+	if _, err := noKeyspace.Get(ctx, "abcdef"); !errors.Is(err, apiconfig.ErrUnavailable) {
+		t.Errorf("managed with no keyspace: err = %v, want ErrUnavailable", err)
+	}
+
+	dir := t.TempDir()
+	dev := &config.Config{Mode: "dev", ApiConfigPath: filepath.Join(dir, "api.json")}
+	file := mcpSwitchStore(dev, keyspacetest.New())
+	if _, ok := file.(*apiconfig.FileMCPSwitchStore); !ok {
+		t.Fatalf("dev store = %T, want the file one", file)
+	}
+	if err := file.Set(ctx, "local", on); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "mcp-switch.json")); err != nil {
+		t.Errorf("the switch file is not beside the API config: %v", err)
+	}
+}
+
+// pushedAppMCP is what the schema declares, with no switch laid over it, and nothing when there is
+// no manifest to ask.
+func TestPushedAppMCPIsTheSectionAsPushed(t *testing.T) {
+	req, _ := http.NewRequest(http.MethodGet, "/", nil)
+	pushed := appManifest()
+	pushed.MCPApp.DisabledOperations = map[string]proxy.DisabledOps{"Task": {All: true}}
+
+	cases := []struct {
+		name string
+		d    *Deps
+		want *proxy.AppMCP
+	}{
+		{"no deps", nil, nil},
+		{"no manifest source", &Deps{}, nil},
+		{"no manifest for the request", &Deps{ManifestFor: func(*http.Request) *proxy.RouteManifest { return nil }}, nil},
+		{"a manifest without the section", &Deps{ManifestFor: func(*http.Request) *proxy.RouteManifest { return &proxy.RouteManifest{} }}, nil},
+		{"a manifest with the section", &Deps{ManifestFor: func(*http.Request) *proxy.RouteManifest { return pushed }}, pushed.MCPApp},
+	}
+	for _, c := range cases {
+		if got := c.d.pushedAppMCP(req); got != c.want {
+			t.Errorf("%s: pushedAppMCP = %v, want %v", c.name, got, c.want)
+		}
+	}
 }

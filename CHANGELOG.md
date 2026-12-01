@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.9.0](https://github.com/supatype/server/compare/v2.8.1...v2.9.0) (2026-12-01)
+
+
+### Features
+
+* **app-mcp:** phase 2: read hints, output cap, keyset cursor, per-project limits, runtime switch, CIMD ([#152](https://github.com/supatype/server/issues/152)) ([a38cc24](https://github.com/supatype/server/commit/a38cc24af6312829ac143eb0c90569cbba35b7a4))
+
 ## [2.8.1](https://github.com/supatype/server/compare/v2.8.0...v2.8.1) (2026-11-30)
 
 

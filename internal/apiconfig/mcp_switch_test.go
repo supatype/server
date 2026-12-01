@@ -118,3 +118,36 @@ func TestKeyspaceMCPSwitchStoreNeverExpires(t *testing.T) {
 		t.Errorf("keys = %v", kv.data)
 	}
 }
+
+// On a managed deployment whose keyspace is missing or down at startup the switch is unreadable, which
+// turns every operation off, not unset, which would turn them all on.
+func TestManagedSwitchStoreFailsClosedWithoutAKeyspace(t *testing.T) {
+	ctx := context.Background()
+	key := func(tenant string) string { return "tenant:" + tenant + ":mcp_switch" }
+	down := newKV()
+	down.available = false
+	for name, kv := range map[string]KV{"no keyspace": nil, "keyspace down": down} {
+		s := SelectMCPSwitchStore(true, kv, key, filepath.Join(t.TempDir(), "sw.json"))
+		if _, err := s.Get(ctx, "t"); !errors.Is(err, ErrUnavailable) {
+			t.Errorf("%s: Get err = %v, want ErrUnavailable", name, err)
+		}
+		if err := s.Set(ctx, "t", MCPSwitch{"Task": {All: true}}); !errors.Is(err, ErrUnavailable) {
+			t.Errorf("%s: Set err = %v, want ErrUnavailable", name, err)
+		}
+		app, err := Overlay(ctx, s, "t", appFixture())
+		if err == nil || !app.DisabledOperations["*"].All {
+			t.Errorf("%s: overlay = %+v, %v, want every operation off with the error", name, app, err)
+		}
+	}
+	// The keyspace coming up later is picked up, since availability is checked per call.
+	late := newKV()
+	late.available = false
+	s := SelectMCPSwitchStore(true, late, key, "")
+	late.available = true
+	if err := s.Set(ctx, "t", MCPSwitch{"Task": {All: true}}); err != nil {
+		t.Errorf("a keyspace that came up late was not used: %v", err)
+	}
+	if _, ok := SelectMCPSwitchStore(false, nil, key, filepath.Join(t.TempDir(), "sw.json")).(*FileMCPSwitchStore); !ok {
+		t.Error("self-host should keep the file store")
+	}
+}

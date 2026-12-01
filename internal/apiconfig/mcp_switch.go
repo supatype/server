@@ -135,3 +135,16 @@ func Overlay(ctx context.Context, store MCPSwitchStore, tenant string, app *prox
 	}
 	return app.Narrowed(sw), nil
 }
+
+// SelectMCPSwitchStore picks where the switch is kept. A managed deployment always uses the keyspace
+// store, whether or not the keyspace was reachable when the process started: the store checks
+// availability on every call and fails closed (Overlay then turns every operation off), so a keyspace
+// that is down or comes up late never leaves the switch silently unapplied. A file there would be per
+// replica and lost on restart, which reads as an empty switch and turns everything back on. Only dev
+// and self-host use the file. kv may be nil.
+func SelectMCPSwitchStore(managed bool, kv KV, key func(tenant string) string, filePath string) MCPSwitchStore {
+	if managed {
+		return NewKeyspaceMCPSwitchStore(kv, key)
+	}
+	return NewFileMCPSwitchStore(filePath)
+}

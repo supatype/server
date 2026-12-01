@@ -318,17 +318,20 @@ func apiConfigStore(cfg *config.Config, platform keyspace.Client) apiconfig.Stor
 }
 
 // mcpSwitchStore picks where the app MCP's runtime switch is kept: the platform keyspace on a managed
-// deployment that has one, under the tenant the request names, and a file otherwise. Unlike
-// apiConfigStore it is keyed per request, so one server answering many tenants under header tenancy
+// deployment that has one, under the tenant the request names, and a file otherwise. A managed deployment never falls back
+// to the file, even with no keyspace at start: the keyspace store fails closed per call (see
+// apiconfig.SelectMCPSwitchStore). Unlike apiConfigStore it is keyed per request, so one server answering many tenants under header tenancy
 // keeps each tenant's switch apart.
 func mcpSwitchStore(cfg *config.Config, platform keyspace.Client) apiconfig.MCPSwitchStore {
-	if strings.TrimSpace(cfg.Mode) == "managed" && platform != nil && platform.Available() {
+	var kv apiconfig.KV
+	key := func(string) string { return "" }
+	if platform != nil {
 		layout := platform.Layout()
-		return apiconfig.NewKeyspaceMCPSwitchStore(platform, func(tenant string) string {
-			return layout.Tenant(tenant, keyspace.KeyMCPSwitch)
-		})
+		kv = platform
+		key = func(tenant string) string { return layout.Tenant(tenant, keyspace.KeyMCPSwitch) }
 	}
-	return apiconfig.NewFileMCPSwitchStore(filepath.Join(filepath.Dir(cfg.ApiConfigPath), "mcp-switch.json"))
+	managed := strings.TrimSpace(cfg.Mode) == "managed"
+	return apiconfig.SelectMCPSwitchStore(managed, kv, key, filepath.Join(filepath.Dir(cfg.ApiConfigPath), "mcp-switch.json"))
 }
 
 // KeyspaceMonitor hands out the admin pool as the read path to pg_keyspace's

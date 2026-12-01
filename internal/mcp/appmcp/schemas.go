@@ -84,11 +84,7 @@ func writeProps(fields []Field) (schema, []string) {
 func listSchema(m Model) schema {
 	filter := schema{}
 	for _, f := range m.Fields {
-		filter[f.Name] = schema{
-			"type": "string",
-			"description": "<operator>.<value> with the operator one of " + strings.Join(mcpserver.FilterOperators(), ", ") +
-				", for example eq.value or in.(a,b)",
-		}
+		filter[f.Name] = schema{"type": "string", "description": filterHint(f)}
 	}
 	return objectSchema(schema{
 		"filter": schema{
@@ -100,6 +96,7 @@ func listSchema(m Model) schema {
 			"type": "integer", "minimum": 1, "maximum": mcpserver.MaxListLimit, "description": "records to return, 1 to 100. Default 20",
 		},
 		"offset": schema{"type": "integer", "minimum": 0, "description": "records to skip, for paging"},
+		"cursor": schema{"type": "string", "description": "nextCursor from the previous answer, to get the records after it. Not with offset. Valid for 15 minutes, with the same filter and order"},
 	}, nil)
 }
 

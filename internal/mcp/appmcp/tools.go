@@ -19,7 +19,7 @@ var errNoRecord = errors.New("no record matched: it does not exist, or the app's
 // Studio MCP, ordered and paged.
 func listSpec(ts toolSet, c mcpserver.Caller, m Model) toolSpec {
 	return toolSpec{
-		name: m.tool("list"), model: m.Model, op: OpRead, schema: listSchema(m), hints: hints(true, false, false),
+		name: m.tool("list"), model: m.Model, op: OpRead, schema: listSchema(m), output: listOutputSchema(m), hints: hints(true, false, false),
 		description: fmt.Sprintf("List %s records you can see, filtered, ordered and paged (limit 1 to 100). %s", m.Model, m.Description),
 		run: func(ctx context.Context, a toolArgs) (any, error) {
 			return runList(ctx, ts, c, m, a)
@@ -32,14 +32,15 @@ type listArgs struct {
 	order  string
 	limit  *int
 	offset *int
+	cursor string
 }
 
 func readListArgs(a toolArgs) (listArgs, error) {
 	var in listArgs
-	if err := a.only("filter", "order", "limit", "offset"); err != nil {
+	if err := a.only("filter", "order", "limit", "offset", "cursor"); err != nil {
 		return in, err
 	}
-	for name, dst := range map[string]any{"filter": &in.filter, "order": &in.order, "limit": &in.limit, "offset": &in.offset} {
+	for name, dst := range map[string]any{"filter": &in.filter, "order": &in.order, "limit": &in.limit, "offset": &in.offset, "cursor": &in.cursor} {
 		if err := a.decode(name, dst); err != nil {
 			return in, err
 		}
@@ -52,29 +53,30 @@ func runList(ctx context.Context, ts toolSet, c mcpserver.Caller, m Model, a too
 	if err != nil {
 		return nil, err
 	}
+	if err := checkListFields(m, in); err != nil {
+		return nil, err
+	}
 	q, err := mcpserver.BuildListQuery(m.Model, m.FieldNames(), in.filter, in.order, in.limit, in.offset)
 	if err != nil {
 		return nil, err
 	}
+	plan, err := planList(ts, c, m, in, q)
+	if err != nil {
+		return nil, err
+	}
+	plan.apply(q)
 	q.Set("select", m.Select())
 	resp, err := ts.gw.rest(ctx, c, m, restCall{method: http.MethodGet, query: q, header: http.Header{"Prefer": {"count=exact"}}})
 	if err != nil {
 		return nil, err
 	}
-	if !json.Valid(resp.Body) {
-		return nil, errors.New("the gateway's answer was not JSON")
-	}
-	out := map[string]any{"records": json.RawMessage(resp.Body)}
-	if total := mcpserver.ParseTotal(resp.Header); total != nil {
-		out["count"] = *total
-	}
-	return out, nil
+	return plan.answer(ts, c, resp)
 }
 
 // getSpec is <prefix>_get: one record by its key.
 func getSpec(ts toolSet, c mcpserver.Caller, m Model) toolSpec {
 	return toolSpec{
-		name: m.tool("get"), model: m.Model, op: OpRead, schema: getSchema(m), hints: hints(true, false, false),
+		name: m.tool("get"), model: m.Model, op: OpRead, schema: getSchema(m), output: getOutputSchema(m), hints: hints(true, false, false),
 		description: fmt.Sprintf("Get one %s record by its key. %s", m.Model, m.Description),
 		run: func(ctx context.Context, a toolArgs) (any, error) {
 			if err := a.only(m.Key...); err != nil {

@@ -2,12 +2,14 @@ package appmcp
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
+	logtest "github.com/sirupsen/logrus/hooks/test"
 	"github.com/supatype/server/internal/mcp/mcpserver"
 )
 
@@ -161,5 +163,155 @@ func TestAGatewayDenialIsAuditedAsDenied(t *testing.T) {
 	call(t, r.connect(t, token(t, "u1", nil)), "task_list", nil)
 	if e := r.audit.all(); len(e) != 1 || e[0].Result != mcpserver.ResultDenied {
 		t.Fatalf("audit = %+v, want one denied", e)
+	}
+}
+
+// manifestWithLimits is the test manifest with the project's own limits, as the gateway answers them.
+func manifestWithLimits(limits string) string {
+	return strings.Replace(testManifest, `"models":`, `"limits": `+limits+`, "models":`, 1)
+}
+
+func TestAProjectsOwnPerUserInFlightCapReplacesTheDefault(t *testing.T) {
+	r := newRig(t, nil) // the deployment default is 2 in flight per user
+	r.gw.manifest = manifestWithLimits(`{"per_user_in_flight": 1}`)
+	tok := token(t, "u1", nil)
+	cs := r.connect(t, tok)
+	release, done := blocked(t, r, cs, tok, 1)
+	defer func() { release(); done.Wait() }()
+	if res := call(t, cs, "task_list", nil); !res.IsError || !strings.Contains(textOf(res), "this user") {
+		t.Fatalf("second call = %v %q, want the project's cap of 1 to turn it away", res.IsError, textOf(res))
+	}
+}
+
+func TestAProjectsOwnPerProjectInFlightCapReplacesTheDefault(t *testing.T) {
+	r := newRig(t, nil) // the deployment default is 64 in flight per project
+	r.gw.manifest = manifestWithLimits(`{"per_project_in_flight": 1}`)
+	r.gw.verifyBody = `{"sub":"u2","email":"e","client_id":"c","scopes":["mcp:read"]}`
+	other := r.connect(t, token(t, "u2", nil))
+	r.gw.verifyBody = `{"sub":"u1","email":"e","client_id":"c","scopes":["mcp:read"]}`
+	tok := token(t, "u1", nil)
+	cs := r.connect(t, tok)
+	release, done := blocked(t, r, cs, tok, 1)
+	defer func() { release(); done.Wait() }()
+	if res := call(t, other, "task_list", nil); !res.IsError || !strings.Contains(textOf(res), "project") {
+		t.Fatalf("a second user = %v %q, want the project's cap of 1", res.IsError, textOf(res))
+	}
+}
+
+func TestAProjectsOwnPerMinuteRateReplacesTheDefault(t *testing.T) {
+	r := newRig(t, nil) // the deployment default is 60 a minute
+	r.gw.manifest = manifestWithLimits(`{"per_user_per_minute": 2}`)
+	cs := r.connect(t, token(t, "u1", nil))
+	for i := range 2 {
+		if res := call(t, cs, "task_list", nil); res.IsError {
+			t.Fatalf("call %d inside the rate was refused: %s", i, textOf(res))
+		}
+	}
+	if res := call(t, cs, "task_list", nil); !res.IsError || !strings.Contains(textOf(res), "more than 2 tool calls a minute") {
+		t.Fatalf("third call = %v %q, want the project's rate of 2", res.IsError, textOf(res))
+	}
+}
+
+func TestAProjectAboveTheCeilingIsHeldAtItAndLoggedOnce(t *testing.T) {
+	logger, hook := logtest.NewNullLogger()
+	r := newRig(t, func(d *Deps) {
+		d.Ceilings = Limits{PerUserInFlight: 1, PerUserPerMinute: 100, PerProjectInFlight: 10}
+		d.Log = logger
+	})
+	r.gw.manifest = manifestWithLimits(`{"per_user_in_flight": 50}`)
+	tok := token(t, "u1", nil)
+	cs := r.connect(t, tok)
+	release, done := blocked(t, r, cs, tok, 1)
+	defer func() { release(); done.Wait() }()
+	for range 3 {
+		if res := call(t, cs, "task_list", nil); !res.IsError {
+			t.Fatal("a call over the ceiling of 1 was admitted")
+		}
+	}
+	var clamped int
+	for _, e := range hook.AllEntries() {
+		if strings.Contains(e.Message, "ceiling") && strings.Contains(e.Message, "per_user_in_flight 50 held at 1") {
+			clamped++
+		}
+	}
+	if clamped != 1 {
+		t.Fatalf("clamp log lines = %d, want 1 for the project", clamped)
+	}
+}
+
+func TestLimitPolicyPicksAskedThenDefaultAndHoldsAtTheCeiling(t *testing.T) {
+	defaults := Limits{PerUserInFlight: 2, PerUserPerMinute: 60, PerProjectInFlight: 64}
+	ceilings := Limits{PerUserInFlight: 4, PerUserPerMinute: 300, PerProjectInFlight: 64}
+	logger, hook := logtest.NewNullLogger()
+	p := newLimitPolicy(defaults, ceilings, logger)
+	cases := map[string]struct {
+		ask  ManifestLimits
+		want Limits
+	}{
+		"nothing asked":          {ManifestLimits{}, defaults},
+		"asked within":           {ManifestLimits{PerUserInFlight: 3, PerUserPerMinute: 10, PerProjectInFlight: 5}, Limits{3, 10, 5}},
+		"a bad value is ignored": {ManifestLimits{PerUserInFlight: -1, PerUserPerMinute: 0}, defaults},
+		"asked above":            {ManifestLimits{PerUserInFlight: 9, PerUserPerMinute: 900, PerProjectInFlight: 65}, Limits{4, 300, 64}},
+	}
+	for name, c := range cases {
+		if got := p.effective(mcpserver.Tenant("t-"+name), c.ask); got != c.want {
+			t.Errorf("%s: %+v, want %+v", name, got, c.want)
+		}
+	}
+	if n := len(hook.AllEntries()); n != 1 {
+		t.Errorf("log lines = %d, want only the project that asked above its ceiling", n)
+	}
+	if got := newLimitPolicy(defaults, Limits{}, nil).effective(mcpserver.Tenant("t"), ManifestLimits{PerUserInFlight: 1000}); got.PerUserInFlight != 1000 {
+		t.Errorf("with no ceiling a project's ask stands, got %+v", got)
+	}
+}
+
+func TestLimitPolicyLogsAgainWhenTheAskChangesAndForgetsPastItsBound(t *testing.T) {
+	logger, hook := logtest.NewNullLogger()
+	p := newLimitPolicy(DefaultLimits(), Limits{PerUserInFlight: 1}, logger)
+	p.effective(mcpserver.Tenant("t"), ManifestLimits{PerUserInFlight: 5})
+	p.effective(mcpserver.Tenant("t"), ManifestLimits{PerUserInFlight: 5})
+	p.effective(mcpserver.Tenant("t"), ManifestLimits{PerUserInFlight: 6})
+	if n := len(hook.AllEntries()); n != 2 {
+		t.Fatalf("log lines = %d, want 2 (one per distinct ask)", n)
+	}
+	for i := range clampLogLimit * 3 {
+		p.effective(mcpserver.Tenant(fmt.Sprintf("tenant-%d", i)), ManifestLimits{PerUserInFlight: 5})
+	}
+	if len(p.logged) > clampLogLimit {
+		t.Fatalf("remembered %d projects, memory must stay under %d", len(p.logged), clampLogLimit)
+	}
+}
+
+func TestInFlightCountsLeaveNothingBehindOnceCallsFinish(t *testing.T) {
+	f := newInFlight()
+	var releases []func()
+	for i := range 1000 {
+		release, ok := f.acquire(fmt.Sprintf("k%d", i), 1)
+		if !ok {
+			t.Fatal("refused under the cap")
+		}
+		releases = append(releases, release)
+	}
+	if _, ok := f.acquire("k0", 1); ok {
+		t.Fatal("admitted over the cap")
+	}
+	for _, release := range releases {
+		release()
+	}
+	if len(f.n) != 0 {
+		t.Fatalf("%d keys held after every call finished", len(f.n))
+	}
+}
+
+func TestInFlightWithNoCapAdmitsEverythingAndKeepsNoCount(t *testing.T) {
+	f := newInFlight()
+	for range 100 {
+		if _, ok := f.acquire("k", 0); !ok {
+			t.Fatal("refused with no cap")
+		}
+	}
+	if len(f.n) != 0 {
+		t.Fatal("an uncapped key was counted")
 	}
 }

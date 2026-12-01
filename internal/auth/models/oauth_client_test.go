@@ -74,7 +74,7 @@ func (ts *OAuthServerClientTestSuite) TestOAuthServerClientValidation() {
 	invalidClient.RegistrationType = "invalid"
 	err = invalidClient.Validate()
 	assert.Error(ts.T(), err)
-	assert.Contains(ts.T(), err.Error(), "registration_type must be 'dynamic' or 'manual'")
+	assert.Contains(ts.T(), err.Error(), "registration_type must be 'dynamic', 'manual' or 'metadata_document'")
 
 	// Test missing redirect URIs
 	invalidClient = *validClient
@@ -143,7 +143,7 @@ func (ts *OAuthServerClientTestSuite) TestCreateOAuthServerClientValidation() {
 
 	err := CreateOAuthServerClient(ts.db, invalidClient)
 	assert.Error(ts.T(), err)
-	assert.Contains(ts.T(), err.Error(), "registration_type must be 'dynamic' or 'manual'")
+	assert.Contains(ts.T(), err.Error(), "registration_type must be 'dynamic', 'manual' or 'metadata_document'")
 }
 
 func (ts *OAuthServerClientTestSuite) TestFindOAuthServerClientByID() {

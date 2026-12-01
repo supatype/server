@@ -68,14 +68,16 @@ func badGateway(w http.ResponseWriter, message string) {
 
 func buildAdminAPI(d *Deps) http.Handler {
 	return admin.Handler(admin.Deps{
-		Store:    d.APIStore,
-		Config:   d.Config,
-		Cache:    d.Cache,
-		Platform: d.PlatformCache,
-		Stats:    d.CacheStats,
-		Monitor:  d.KeyspaceMonitor(),
-		Declared: d.DeclaredCache,
-		Site:     d.SiteSettings,
+		Store:     d.APIStore,
+		Config:    d.Config,
+		Cache:     d.Cache,
+		Platform:  d.PlatformCache,
+		Stats:     d.CacheStats,
+		Monitor:   d.KeyspaceMonitor(),
+		Declared:  d.DeclaredCache,
+		Site:      d.SiteSettings,
+		MCPSwitch: d.MCPSwitch,
+		MCPApp:    d.pushedAppMCP,
 	})
 }
 

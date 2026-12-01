@@ -178,3 +178,14 @@ func TestVerifyTakesOnlyGET(t *testing.T) {
 		t.Errorf("POST verify answered 200")
 	}
 }
+
+func TestModelsAnswersTheProjectsOwnLimits(t *testing.T) {
+	m := appManifest()
+	m.MCPApp.Limits = &proxy.AppMCPLimits{PerUserInFlight: 3}
+	a := newAppRig(t, m)
+	rec := a.do(http.MethodGet, "/app-mcp/models", proven(signApp(t, appClaims()), testMCPKey, ""))
+	limits, _ := bodyOf(rec.Body.Bytes())["limits"].(map[string]any)
+	if limits["per_user_in_flight"] != float64(3) {
+		t.Fatalf("limits = %v, want per_user_in_flight 3", limits)
+	}
+}

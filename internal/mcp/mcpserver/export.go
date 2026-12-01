@@ -78,3 +78,6 @@ func ParseTotal(h http.Header) *int64 { return parseTotal(h) }
 
 // TenantHeadersOf copies the Kong tenant headers a request carries.
 func TenantHeadersOf(r *http.Request) http.Header { return tenantHeadersOf(r) }
+
+// TenantHeadersFor is the tenant headers to send the gateway for a call made for p.
+func TenantHeadersFor(p Project, r *http.Request) http.Header { return tenantHeadersFor(p, r) }

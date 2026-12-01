@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/supatype/server/internal/pgrstlogic"
 	"github.com/supatype/server/internal/proxy"
 )
 
@@ -187,8 +188,10 @@ func checkParam(model proxy.AppMCPModel, key, value string) *appRefusal {
 		return checkNames(model, strings.Split(value, ","), orderColumn)
 	case key == "limit" || key == "offset":
 		return nil
-	case key == "and" || key == "or" || strings.HasPrefix(key, "not."):
-		return &appRefusal{status: http.StatusBadRequest, code: "invalid_query", message: "and, or and not filters are not available on the app MCP"}
+	case key == "and" || key == "or":
+		return checkLogic(model, value)
+	case strings.HasPrefix(key, "not."):
+		return &appRefusal{status: http.StatusBadRequest, code: "invalid_query", message: "not filters are not available on the app MCP"}
 	}
 	return checkNames(model, []string{key}, filterKeyColumn)
 }
@@ -351,4 +354,19 @@ func requireKeyFilters(raw string, model proxy.AppMCPModel) *appRefusal {
 		}
 	}
 	return nil
+}
+
+// checkLogic admits an `or=` or `and=` parameter only as the keyset cursor's logic tree: every column
+// an exposed field, every operator on the filter allow-list, every value a plain literal, at most
+// two groups deep (pgrstlogic.Check). Anything else is the same not_exposed refusal an unexposed
+// column gets, naming the part that was refused.
+func checkLogic(model proxy.AppMCPModel, value string) *appRefusal {
+	offender, ok := pgrstlogic.Check(value, func(column string) bool {
+		_, exposed := model.Field(column)
+		return exposed
+	})
+	if ok {
+		return nil
+	}
+	return notExposed(http.StatusBadRequest, offender)
 }

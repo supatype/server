@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/supatype/server/internal/pgrstlogic"
 )
 
 // List limits. An agent that wants more pages through with offset.
@@ -19,7 +21,7 @@ const (
 // filterOperators are the PostgREST operators a filter may use. Anything else,
 // negation and quantifiers included, is refused so a value can only ever be a
 // comparison on one column.
-var filterOperators = []string{"eq", "neq", "gt", "gte", "lt", "lte", "like", "ilike", "is", "in", "cs", "cd"}
+var filterOperators = pgrstlogic.Operators
 
 // reservedParams are query parameters with a meaning of their own to PostgREST.
 // A column called one of these cannot be filtered, since its filter would be

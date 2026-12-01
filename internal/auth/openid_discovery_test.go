@@ -57,3 +57,14 @@ func TestDiscoveryAdvertisesAppMCPScopes(t *testing.T) {
 	}
 	require.NotContains(t, models.SupportedOAuthScopes, models.ScopeMCPRead, "the shared list is not mutated")
 }
+
+func TestDiscoveryAdvertisesClientIDMetadataDocuments(t *testing.T) {
+	cfg := &conf.GlobalConfiguration{}
+	cfg.JWT.Secret = "secret"
+	cfg.API.ExternalURL = "http://localhost:18474"
+	require.NoError(t, cfg.ApplyDefaults())
+
+	body, err := json.Marshal(buildOpenIDConfiguration(cfg))
+	require.NoError(t, err)
+	require.Contains(t, string(body), `"client_id_metadata_document_supported":true`)
+}

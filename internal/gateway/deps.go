@@ -3,6 +3,7 @@ package gateway
 import (
 	"context"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -49,6 +50,8 @@ type Deps struct {
 	// APIStore is the on-disk API configuration the admin API edits and the REST
 	// mount reads.
 	APIStore apiconfig.Store
+	// MCPSwitch is the app MCP's runtime switch, per tenant, laid over the pushed manifest.
+	MCPSwitch apiconfig.MCPSwitchStore
 	// Cache is the project's keyspace, where cached responses are stored. Never
 	// nil; see data.Resources.Cache.
 	Cache keyspace.Client
@@ -166,6 +169,7 @@ func NewDeps(
 		Resources:     resources,
 		SendEmail:     sendEmailHook,
 		APIStore:      apiConfigStore(cfg, resources.PlatformCache()),
+		MCPSwitch:     mcpSwitchStore(cfg, resources.PlatformCache()),
 		Cache:         resources.Cache(),
 		PlatformCache: resources.PlatformCache(),
 		CacheStats:    restcache.NewCounter(),
@@ -313,6 +317,24 @@ func apiConfigStore(cfg *config.Config, platform keyspace.Client) apiconfig.Stor
 	return apiconfig.NewFileStore(cfg.ApiConfigPath)
 }
 
+// mcpSwitchStore picks where the app MCP's runtime switch is kept: the platform keyspace on a managed
+// deployment that has one, under the tenant the request names, and a file otherwise. A managed deployment never falls back
+// to the file, even with no keyspace at start: the keyspace store fails closed per call (see
+// apiconfig.SelectMCPSwitchStore). Unlike apiConfigStore it is keyed per request, so one server answering many tenants under header tenancy
+// keeps each tenant's switch apart.
+func mcpSwitchStore(cfg *config.Config, platform keyspace.Client) apiconfig.MCPSwitchStore {
+	var kv apiconfig.KV
+	// With no keyspace the store is unavailable before it ever names a key, so there is none to build.
+	var key func(string) string
+	if platform != nil {
+		layout := platform.Layout()
+		kv = platform
+		key = func(tenant string) string { return layout.Tenant(tenant, keyspace.KeyMCPSwitch) }
+	}
+	managed := strings.TrimSpace(cfg.Mode) == "managed"
+	return apiconfig.SelectMCPSwitchStore(managed, kv, key, filepath.Join(filepath.Dir(cfg.ApiConfigPath), "mcp-switch.json"))
+}
+
 // KeyspaceMonitor hands out the admin pool as the read path to pg_keyspace's
 // monitoring views, or nothing when this deployment has no database.
 //
@@ -381,4 +403,21 @@ const adminConfigCacheTTL = 5 * time.Second
 // leave it.
 func WithConsentCaptcha(captcha func() *conf.CaptchaConfiguration) DepsOption {
 	return func(d *Deps) { d.ConsentCaptcha = captcha }
+}
+
+// pushedAppMCP is this request's app MCP section as the last push wrote it, without the runtime
+// switch: what the admin API reports the schema declares.
+func (d *Deps) pushedAppMCP(req *http.Request) *proxy.AppMCP {
+	if d == nil || d.ManifestFor == nil {
+		return nil
+	}
+	if m := d.ManifestFor(req); m != nil {
+		return m.MCPApp
+	}
+	return nil
+}
+
+// WithMCPSwitch replaces where the app MCP's runtime switch is kept.
+func WithMCPSwitch(store apiconfig.MCPSwitchStore) DepsOption {
+	return func(d *Deps) { d.MCPSwitch = store }
 }

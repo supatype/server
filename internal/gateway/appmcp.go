@@ -13,10 +13,13 @@ import (
 	"time"
 
 	jwt "github.com/golang-jwt/jwt/v5"
+	"github.com/sirupsen/logrus"
+	"github.com/supatype/server/internal/apiconfig"
 	"github.com/supatype/server/internal/mcpproof"
 	"github.com/supatype/server/internal/modes"
 	"github.com/supatype/server/internal/origins"
 	"github.com/supatype/server/internal/proxy"
+	"github.com/supatype/server/internal/restcache"
 	"github.com/supatype/server/internal/studioauth"
 	"github.com/supatype/server/internal/utilities"
 )
@@ -54,8 +57,12 @@ type appMCP struct {
 	restSchema  func(*http.Request) string
 	sessions    studioauth.SessionCheck
 	keys        MCPKeyStore
-	keyLimit    *clientLimiter
-	now         func() time.Time
+	// switches is the runtime switch, read on every call so a change takes effect at once, as the REST
+	// overrides do; tenantOf names whose switch this request is under. Nil switches lays nothing over.
+	switches apiconfig.MCPSwitchStore
+	tenantOf func(*http.Request) string
+	keyLimit *clientLimiter
+	now      func() time.Time
 }
 
 func newAppMCP(d *Deps) *appMCP {
@@ -71,8 +78,12 @@ func newAppMCP(d *Deps) *appMCP {
 		restSchema:  d.RestSchema,
 		sessions:    d.Studio.SessionCheck,
 		keys:        d.MCPKeys,
-		keyLimit:    newClientLimiter(keyExchangeBurst, keyExchangeRefill),
-		now:         time.Now,
+		switches:    d.MCPSwitch,
+		tenantOf: func(r *http.Request) string {
+			return restcache.TenantRef(r, d.Config.ManagedProjectRef, d.Config.VerifiesTenantHeader())
+		},
+		keyLimit: newClientLimiter(keyExchangeBurst, keyExchangeRefill),
+		now:      time.Now,
 	}
 }
 
@@ -86,13 +97,19 @@ type appCaller struct {
 	exp      time.Time
 }
 
-// app is the manifest's app MCP section when it is on.
+// app is the manifest's app MCP section when it is on, with the runtime switch laid over it. Every
+// read of the section for the app MCP comes through here, so the gateway's exposure checks and
+// /app-mcp/models cannot disagree about what is switched off.
 func (a *appMCP) app(r *http.Request) (*proxy.AppMCP, bool) {
 	m := a.manifestFor(r)
 	if m == nil || m.MCPApp == nil || !m.MCPApp.Enabled {
 		return nil, false
 	}
-	return m.MCPApp, true
+	app, err := apiconfig.Overlay(r.Context(), a.switches, a.tenantOf(r), m.MCPApp)
+	if err != nil {
+		logrus.WithError(err).Warn("app MCP: runtime switch unreadable, serving nothing")
+	}
+	return app, true
 }
 
 // authenticate verifies the bearer: signature, expiry, issuer, audience and subject, then the session

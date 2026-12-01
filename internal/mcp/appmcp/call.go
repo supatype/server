@@ -22,6 +22,10 @@ type toolSet struct {
 	usage  mcpserver.SurfaceCounter
 	clock  func() time.Time
 	limits *callLimits
+	// keys is where the gateway key comes from, for signing list cursors. Nil leaves cursors off.
+	keys mcpserver.GatewayKeys
+	// caps are the limits this call is held to: the project's own, within the platform ceiling.
+	caps Limits
 }
 
 // toolSpec is one tool: how it is described to a client and what it does. model and op say what a
@@ -31,9 +35,11 @@ type toolSpec struct {
 	description string
 	hints       *sdk.ToolAnnotations
 	schema      schema
-	model       string
-	op          string
-	run         func(ctx context.Context, args toolArgs) (any, error)
+	// output is the schema of the structured answer, nil for a tool that does not declare one.
+	output schema
+	model  string
+	op     string
+	run    func(ctx context.Context, args toolArgs) (any, error)
 }
 
 // hints builds the annotations a client shows before it asks to run a tool. The MCP default for a
@@ -49,9 +55,11 @@ func hints(readOnly, destructive, idempotent bool) *sdk.ToolAnnotations {
 
 // add registers the tool on the server, behind the guard every call runs under.
 func (ts toolSet) add(s *sdk.Server, c mcpserver.Caller, spec toolSpec) {
-	s.AddTool(&sdk.Tool{
-		Name: spec.name, Description: spec.description, Annotations: spec.hints, InputSchema: spec.schema,
-	}, func(ctx context.Context, req *sdk.CallToolRequest) (*sdk.CallToolResult, error) {
+	tool := &sdk.Tool{Name: spec.name, Description: spec.description, Annotations: spec.hints, InputSchema: spec.schema}
+	if spec.output != nil {
+		tool.OutputSchema = spec.output
+	}
+	s.AddTool(tool, func(ctx context.Context, req *sdk.CallToolRequest) (*sdk.CallToolResult, error) {
 		return ts.invoke(ctx, c, spec, req.Params.Arguments), nil
 	})
 }
@@ -76,7 +84,7 @@ func (ts toolSet) invoke(ctx context.Context, c mcpserver.Caller, spec toolSpec,
 		ts.audit.Record(entry)
 	}()
 
-	release, refused := ts.limits.admit(c, start)
+	release, refused := ts.limits.admit(c, start, ts.caps)
 	if refused != "" {
 		entry.Result = mcpserver.ResultThrottled
 		return toolError(errors.New(refused))
@@ -121,6 +129,9 @@ func toolResult(out any) *sdk.CallToolResult {
 	text, err := json.Marshal(out)
 	if err != nil {
 		return toolError(fmt.Errorf("encode the result: %w", err))
+	}
+	if len(text) > maxOutputBytes {
+		return toolError(errors.New(overCapMessage(len(text))))
 	}
 	return &sdk.CallToolResult{StructuredContent: out, Content: []sdk.Content{&sdk.TextContent{Text: string(text)}}}
 }

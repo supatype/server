@@ -73,9 +73,7 @@ func respondVerify(w http.ResponseWriter, _ *appMCP, c appCaller, _ *http.Reques
 
 func respondModels(w http.ResponseWriter, a *appMCP, _ appCaller, r *http.Request) {
 	app, _ := a.app(r)
-	utilities.WriteJSON(w, http.StatusOK, map[string]any{
-		"name": app.Name, "instructions": app.Instructions, "models": app.Served(),
-	})
+	utilities.WriteJSON(w, http.StatusOK, app.ModelsAnswer())
 }
 
 // keyRequest is the body of POST /app-mcp/auth/key.

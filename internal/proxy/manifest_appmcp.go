@@ -22,6 +22,25 @@ type AppMCP struct {
 	// never add to it.
 	DisabledOperations map[string]DisabledOps `json:"disabled_operations,omitempty"`
 	Models             []AppMCPModel          `json:"models"`
+	// Limits are the caps this project asks for on its app MCP (contract section 8.4). The MCP service
+	// holds each to its platform ceiling.
+	Limits *AppMCPLimits `json:"limits,omitempty"`
+}
+
+// AppMCPLimits is `mcp_app.limits`. A key that is absent, or below 1, is the deployment default.
+type AppMCPLimits struct {
+	PerUserInFlight    int `json:"per_user_in_flight,omitempty"`
+	PerUserPerMinute   int `json:"per_user_per_minute,omitempty"`
+	PerProjectInFlight int `json:"per_project_in_flight,omitempty"`
+}
+
+// ModelsAnswer is the body of GET /app-mcp/models: what the MCP serves, and the caps the project asks for.
+func (a *AppMCP) ModelsAnswer() map[string]any {
+	out := map[string]any{"name": a.Name, "instructions": a.Instructions, "models": a.Served()}
+	if a.Limits != nil {
+		out["limits"] = a.Limits
+	}
+	return out
 }
 
 // AppMCPModel is one model the developer opted in to the app MCP.
@@ -156,4 +175,35 @@ func mergeAppMCP(base, overlay *RouteManifest) {
 	if overlay.MCPApp != nil {
 		base.MCPApp = cloneAppMCP(overlay.MCPApp)
 	}
+}
+
+// Narrowed is a if extra adds nothing, else a copy with extra's switched-off operations added to
+// a's own. It is a union and so can only remove what the schema declares: an entry for an operation
+// or model the schema does not declare changes nothing a caller can reach, which is how an operation
+// a later push drops simply disappears from the switch.
+func (a *AppMCP) Narrowed(extra map[string]DisabledOps) *AppMCP {
+	if a == nil || len(extra) == 0 {
+		return a
+	}
+	cp := cloneAppMCP(a)
+	if cp.DisabledOperations == nil {
+		cp.DisabledOperations = make(map[string]DisabledOps, len(extra))
+	}
+	for model, add := range extra {
+		cp.DisabledOperations[model] = unionDisabled(cp.DisabledOperations[model], add)
+	}
+	return cp
+}
+
+func unionDisabled(a, b DisabledOps) DisabledOps {
+	if a.All || b.All {
+		return DisabledOps{All: true}
+	}
+	ops := slices.Clone(a.Operations)
+	for _, op := range b.Operations {
+		if !slices.Contains(ops, op) {
+			ops = append(ops, op)
+		}
+	}
+	return DisabledOps{Operations: ops}
 }

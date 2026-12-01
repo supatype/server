@@ -76,7 +76,7 @@ func TestHeaderTenancyFillsTheTemplates(t *testing.T) {
 func TestFixedTenancyIgnoresTheHeader(t *testing.T) {
 	fixed := projectOf("mine")
 	got, err := FixedTenancy(fixed).Project(requestWithTenant("someone-else", true))
-	if err != nil || got != fixed {
+	if err != nil || got.Tenant != fixed.Tenant || got.Origin != fixed.Origin || !got.Fixed {
 		t.Fatalf("got (%+v, %v), want %+v", got, err, fixed)
 	}
 }
@@ -91,5 +91,39 @@ func TestTenantHeadersOfCopiesOnlyKongHeaders(t *testing.T) {
 	got := tenantHeadersOf(r)
 	if len(got) != 3 || got.Get(modes.TenantSigHeader) != kongSig(testTenant) || got.Get(projectHeader) != string(testTenant) {
 		t.Fatalf("forwarded = %v, want exactly the three Kong tenant headers", got)
+	}
+}
+
+// Under FixedTenancy nothing stands in front of the service, so the tenant header a caller sends is
+// theirs. It must not reach the gateway: the one fixed gateway key proves any tenant.
+func TestFixedTenancySendsItsOwnTenantNotTheCallers(t *testing.T) {
+	r := requestWithTenant("x", true)
+	r.Header.Set(modes.TenantSigHeader, "forged")
+	r.Header.Set(projectHeader, "x")
+
+	p, err := FixedTenancy{Tenant: "mine", Origin: "https://mine.example"}.Project(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := tenantHeadersFor(p, r)
+	if got.Get(modes.TenantHeader) != "mine" || got.Get(modes.TenantSigHeader) != "" || got.Get(projectHeader) != "" {
+		t.Errorf("fixed tenancy forwarded %v", got)
+	}
+
+	p, _ = FixedTenancy{Origin: "https://mine.example"}.Project(r)
+	if got := tenantHeadersFor(p, r); len(got) != 0 {
+		t.Errorf("a fixed tenancy with no tenant forwarded %v", got)
+	}
+}
+
+func TestHeaderTenancyStillForwardsKongsHeaders(t *testing.T) {
+	r := requestWithTenant("proj1", true)
+	r.Header.Set(modes.TenantSigHeader, "sig")
+	p, err := HeaderTenancy{OriginTemplate: "https://{tenant}.x.io", GatewayTemplate: "http://{tenant}.svc"}.Project(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := tenantHeadersFor(p, r); got.Get(modes.TenantHeader) != "proj1" || got.Get(modes.TenantSigHeader) != "sig" {
+		t.Errorf("header tenancy forwarded %v", got)
 	}
 }

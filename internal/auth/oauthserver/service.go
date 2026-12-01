@@ -9,13 +9,13 @@ import (
 	"fmt"
 	"net/url"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/gofrs/uuid"
 	"github.com/pkg/errors"
 	"github.com/supatype/server/internal/auth/apierrors"
 	"github.com/supatype/server/internal/auth/models"
+	"github.com/supatype/server/internal/redirecturi"
 	"github.com/supatype/server/internal/utilities"
 )
 
@@ -184,44 +184,7 @@ func (p *OAuthServerClientRegisterParams) validate() error {
 //     absolute-URI  = scheme ":" hier-part [ "?" query ]
 //   - https://tools.ietf.org/html/rfc6819#section-5.1.1
 func validateRedirectURI(uri string) error {
-	if uri == "" {
-		return fmt.Errorf("redirect URI cannot be empty")
-	}
-
-	parsedURL, err := url.Parse(uri)
-	if err != nil {
-		return fmt.Errorf("invalid URL format")
-	}
-
-	// Must have scheme and host
-	if parsedURL.Scheme == "" || parsedURL.Host == "" {
-		return fmt.Errorf("must have scheme and host")
-	}
-
-	// Block dangerous URI schemes that can lead to XSS or token leakage
-	dangerousSchemes := []string{"javascript", "data", "file", "vbscript", "about", "blob"}
-	for _, dangerous := range dangerousSchemes {
-		if strings.EqualFold(parsedURL.Scheme, dangerous) {
-			return fmt.Errorf("scheme '%s' is not allowed for security reasons", parsedURL.Scheme)
-		}
-	}
-
-	// Only restrict HTTP (not HTTPS or custom schemes)
-	// HTTP is only allowed for localhost/loopback addresses
-	if parsedURL.Scheme == "http" {
-		host := parsedURL.Hostname()
-		if host != "localhost" && host != "127.0.0.1" && host != "::1" {
-			return fmt.Errorf("HTTP scheme only allowed for localhost")
-		}
-	}
-	// All other schemes (https, custom schemes like myapp://* etc.) are allowed
-
-	// Must not have fragment
-	if parsedURL.Fragment != "" {
-		return fmt.Errorf("fragment not allowed in redirect URI")
-	}
-
-	return nil
+	return redirecturi.Validate(uri)
 }
 
 // generateClientSecret generates a secure random client secret

@@ -1148,8 +1148,14 @@ func TestTenantCachePrefix(t *testing.T) {
 		t.Errorf("with a configured project: %q", got)
 	}
 	req.Header.Set("X-Supatype-Tenant", "routed")
-	if got := tenantCachePrefix(&config.Config{ManagedProjectRef: "proj-1"}, req); got != "cache:rest:routed:" {
-		t.Errorf("with a routed tenant: %q", got)
+	if got := tenantCachePrefix(&config.Config{ManagedProjectRef: "proj-1"}, req); got != "cache:rest:proj-1:" {
+		t.Errorf("a project gateway took the header over its own ref: %q", got)
+	}
+	if got := tenantCachePrefix(&config.Config{}, req); got != "cache:rest:local:" {
+		t.Errorf("a self-host gateway took a caller-controlled header: %q", got)
+	}
+	if got := tenantCachePrefix(&config.Config{Mode: "managed", TenantMasterSecret: "m"}, req); got != "cache:rest:routed:" {
+		t.Errorf("with a routed tenant on the platform server: %q", got)
 	}
 }
 

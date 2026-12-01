@@ -134,7 +134,7 @@ func (d Deps) planFor(req *http.Request) (p plan, cacheable, bypassed bool) {
 	// Resolved before the first refusal so a bypass can be attributed. Both are
 	// string work on what is already in hand, and the tenant ref is what every
 	// count is filed under.
-	tenant := TenantRef(req, d.Config.ManagedProjectRef)
+	tenant := TenantRef(req, d.Config.ManagedProjectRef, d.Config.VerifiesTenantHeader())
 	table := RestTableFromPath(req.URL.Path)
 
 	// A request that did not ask to be cached is not counted anywhere below:

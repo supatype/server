@@ -117,3 +117,27 @@ func TestParseDocumentCleansDisplayFields(t *testing.T) {
 		t.Errorf("client_name length = %d, want %d", n, MaxNameRunes)
 	}
 }
+
+// A document's redirect URIs get the rule registered clients get: http only for loopback (whatever
+// the scheme's case), and none of the dangerous schemes.
+func TestParseDocumentRedirectURIsFollowTheRegisteredClientRule(t *testing.T) {
+	const id = "https://client.example/meta.json"
+	for uri, ok := range map[string]bool{
+		"https://client.example/cb":  true,
+		"myapp://cb":                 true,
+		"http://localhost:8080/cb":   true,
+		"http://evil.example/cb":     false,
+		"HTTP://evil/cb":             false,
+		"about:blank":                false,
+		"blob:x":                     false,
+		"blob://x":                   false,
+		"https://client.example/a,b": false,
+		"https://client.example/#x":  false,
+	} {
+		body := `{"client_id":"` + id + `","redirect_uris":["` + uri + `"]}`
+		_, err := ParseDocument([]byte(body), id)
+		if (err == nil) != ok {
+			t.Errorf("redirect_uri %q: err = %v, want ok=%v", uri, err, ok)
+		}
+	}
+}

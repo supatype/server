@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 	"unicode"
+
+	"github.com/supatype/server/internal/redirecturi"
 )
 
 const (
@@ -150,7 +152,7 @@ func checkJWKS(jwks json.RawMessage) error {
 	return nil
 }
 
-// checkRedirectURIs requires at least one absolute, fragment-free redirect URI. A comma is refused
+// checkRedirectURIs requires at least one redirect URI that passes the rule every client gets (redirecturi.Validate). A comma is refused
 // because the client table stores the list comma separated.
 func checkRedirectURIs(uris []string) ([]string, error) {
 	if len(uris) == 0 {
@@ -168,18 +170,10 @@ func checkRedirectURIs(uris []string) ([]string, error) {
 }
 
 func usableRedirectURI(s string) bool {
-	u, err := url.Parse(s)
-	if err != nil || !u.IsAbs() || len(s) > maxFieldLength {
+	if len(s) > maxFieldLength || strings.ContainsAny(s, "#, \t\r\n") {
 		return false
 	}
-	if u.Fragment != "" || strings.ContainsAny(s, "#, \t\r\n") {
-		return false
-	}
-	switch strings.ToLower(u.Scheme) {
-	case "javascript", "data", "vbscript", "file":
-		return false
-	}
-	return true
+	return redirecturi.Validate(s) == nil
 }
 
 // filterTypes keeps the members of listed the server supports. An absent list gets the default; a

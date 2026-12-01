@@ -17,7 +17,7 @@
 # in it. Renaming SUPATYPE_* to SUPATYPE_* should rewrite this file wholesale and
 # change nothing else about what the service reads.
 #
-# total: 623 names
+# total: 626 names
 
 DATABASE_URL
     struct internal/conf.GlobalConfiguration
@@ -869,9 +869,15 @@ SUPATYPE_MCP_ALLOWED_ORIGINS
     struct internal/config.MCP
 SUPATYPE_MCP_APP_CALLS_PER_USER_PER_MINUTE
     struct internal/config.MCP
+SUPATYPE_MCP_APP_CALLS_PER_USER_PER_MINUTE_CEILING
+    struct internal/config.MCP
 SUPATYPE_MCP_APP_MAX_CALLS_PER_PROJECT
     struct internal/config.MCP
+SUPATYPE_MCP_APP_MAX_CALLS_PER_PROJECT_CEILING
+    struct internal/config.MCP
 SUPATYPE_MCP_APP_MAX_CALLS_PER_USER
+    struct internal/config.MCP
+SUPATYPE_MCP_APP_MAX_CALLS_PER_USER_CEILING
     struct internal/config.MCP
 SUPATYPE_MCP_GATEWAY_KEY
     struct internal/config.Config

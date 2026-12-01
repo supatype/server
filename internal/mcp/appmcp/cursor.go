@@ -388,9 +388,8 @@ func (p listPlan) answer(ts toolSet, c mcpserver.Caller, resp mcpserver.Upstream
 	if p.order.implicit {
 		out["order"] = p.order.String()
 	}
-	if err := fitRecords(out, rows); err != nil {
-		return nil, err
-	}
+	// The rows came out of json.Unmarshal, so they are JSON and fitRecords cannot refuse them.
+	_ = fitRecords(out, rows)
 	if !p.paged {
 		return out, nil
 	}

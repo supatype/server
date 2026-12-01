@@ -150,18 +150,22 @@ func orderParam(m Model, o listOrder) string {
 	return strings.Join(parts, ",")
 }
 
-// filterHash is the hash of the order and filter a cursor is valid for. Limit is left out, so a
-// walk can change its page size.
-func filterHash(o listOrder, filter map[string]string) string {
+// filterHash is the hash of the model, order and filter a cursor is valid for. Limit is left out, so a
+// walk can change its page size. The model and its table are in it so a cursor from one model is
+// refused on another.
+func filterHash(m Model, o listOrder, filter map[string]string) string {
 	if filter == nil {
 		filter = map[string]string{}
 	}
 	// A map of strings sorts its keys when encoded, so the encoding is canonical.
 	canon, _ := json.Marshal(struct {
+		M string            `json:"m"`
+		S string            `json:"s"`
+		T string            `json:"t"`
 		O string            `json:"o"`
 		D string            `json:"d"`
 		F map[string]string `json:"f"`
-	}{o.field, o.dir, filter})
+	}{m.Model, m.Schema, m.Table, o.field, o.dir, filter})
 	sum := sha256.Sum256(canon)
 	return hex.EncodeToString(sum[:])
 }
@@ -190,7 +194,7 @@ func planList(ts toolSet, c mcpserver.Caller, m Model, in listArgs, q url.Values
 	if !ok || (in.cursor == "" && in.offset != nil) {
 		return plan, nil
 	}
-	plan.hash = filterHash(order, in.filter)
+	plan.hash = filterHash(m, order, in.filter)
 	if in.cursor == "" {
 		return plan, nil
 	}

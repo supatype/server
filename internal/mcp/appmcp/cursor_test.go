@@ -721,7 +721,7 @@ func TestACursorIsSignedWithTheKeyDerivedFromTheGatewayKey(t *testing.T) {
 	}
 	want := cursorPayload{
 		V: 1, T: string(testCaller.Tenant), Sub: testCaller.Sub, CID: testCaller.ClientID, Exp: now.Add(900 * time.Second).Unix(),
-		O: "id", D: "asc", H: filterHash(listOrder{field: "id", dir: asc}, nil),
+		O: "id", D: "asc", H: filterHash(modelNamed(t, "Task"), listOrder{field: "id", dir: asc}, nil),
 		LV: json.RawMessage(`"t001"`), LK: map[string]json.RawMessage{"id": json.RawMessage(`"t001"`)},
 	}
 	if got, _ := json.Marshal(p); string(got) != string(mustJSON(want)) {
@@ -740,16 +740,16 @@ func mustJSON(v cursorPayload) []byte { b, _ := json.Marshal(v); return b }
 // The hash is of the order and filter, whatever order the filter's names are written in, and not of
 // the page size.
 func TestTheFilterHashIsCanonical(t *testing.T) {
-	o := listOrder{field: "points", dir: asc}
-	a := filterHash(o, map[string]string{"a": "eq.1", "b": "eq.2"})
-	b := filterHash(o, map[string]string{"b": "eq.2", "a": "eq.1"})
+	m, o := modelNamed(t, "Task"), listOrder{field: "points", dir: asc}
+	a := filterHash(m, o, map[string]string{"a": "eq.1", "b": "eq.2"})
+	b := filterHash(m, o, map[string]string{"b": "eq.2", "a": "eq.1"})
 	if a != b || len(a) != 64 {
 		t.Errorf("hashes %s and %s", a, b)
 	}
-	if filterHash(o, nil) != filterHash(o, map[string]string{}) {
+	if filterHash(m, o, nil) != filterHash(m, o, map[string]string{}) {
 		t.Error("no filter and an empty filter must hash alike")
 	}
-	if filterHash(o, nil) == filterHash(listOrder{field: "points", dir: desc}, nil) {
+	if filterHash(m, o, nil) == filterHash(m, listOrder{field: "points", dir: desc}, nil) {
 		t.Error("the direction must be in the hash")
 	}
 }
@@ -933,4 +933,29 @@ func newChurnRand(seed int) *churnRand { return &churnRand{state: seed} }
 func (r *churnRand) Intn(n int) int {
 	r.state = (r.state*1103515245 + 12345) & 0x7fffffff
 	return (r.state >> 8) % n
+}
+
+// A cursor holds the last row's order values and key, which mean nothing on another model, so it is
+// refused there even when the order and filter are the same.
+func TestACursorFromOneModelIsRefusedOnAnother(t *testing.T) {
+	tb := newTable(t, taskKinds())
+	seedTasks(tb, 6)
+	ts, _ := cursorTools(tb)
+	cur := issueFor(t, ts, testCaller, listCall{Limit: 2})
+
+	task := modelNamed(t, "Task")
+	if _, err := listAs(ts, testCaller, task, listCall{Limit: 2, Cursor: cur}); err != nil {
+		t.Fatalf("the cursor does not work on its own model: %v", err)
+	}
+	for name, edit := range map[string]func(*Model){
+		"another model name": func(m *Model) { m.Model = "Job" },
+		"another table":      func(m *Model) { m.Table = "jobs" },
+		"another schema":     func(m *Model) { m.Schema = "other" },
+	} {
+		other := task
+		edit(&other)
+		if _, err := listAs(ts, testCaller, other, listCall{Limit: 2, Cursor: cur}); err == nil || !strings.Contains(err.Error(), "different order or filter") {
+			t.Errorf("%s: err = %v, want the cursor refused", name, err)
+		}
+	}
 }

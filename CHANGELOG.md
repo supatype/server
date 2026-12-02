@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.10.0](https://github.com/supatype/server/compare/v2.9.0...v2.10.0) (2026-12-02)
+
+
+### Features
+
+* **app-mcp:** phase 3: custom tools, SQL tools, bulk upsert, confirmation by input request ([#156](https://github.com/supatype/server/issues/156)) ([31a3404](https://github.com/supatype/server/commit/31a3404fc42d0a86c4e374e5a199770904d1979c))
+
 ## [2.9.0](https://github.com/supatype/server/compare/v2.8.1...v2.9.0) (2026-12-01)
 
 

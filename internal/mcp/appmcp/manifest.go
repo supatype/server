@@ -70,6 +70,8 @@ type Manifest struct {
 	Name         string  `json:"name"`
 	Instructions string  `json:"instructions"`
 	Models       []Model `json:"models"`
+	// Tools are the custom tools, in the order the schema declared them.
+	Tools []Tool `json:"tools"`
 	// Limits are the caps the project asked for. Absent keys are the deployment default.
 	Limits ManifestLimits `json:"limits"`
 }
@@ -134,3 +136,18 @@ func (m Model) fieldsWhere(keep func(Field) bool) []Field {
 
 // tool is the name of the model's tool for a kind: list, get, create, update, delete or publish.
 func (m Model) tool(kind string) string { return m.Prefix() + "_" + kind }
+
+// Tool is one custom tool as the gateway lists it: what the MCP needs to show and call it. What runs it
+// and who may call it stay with the gateway, which judges every call.
+type Tool struct {
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	// Input is the tool's input schema as the developer declared it, without the confirm argument.
+	Input       schema `json:"input"`
+	ReadOnly    bool   `json:"read_only"`
+	Destructive bool   `json:"destructive"`
+	// Confirm is true when the tool asks the person first.
+	Confirm bool `json:"confirm"`
+	// MaxOutputBytes is the most one answer may hold. Zero means the default.
+	MaxOutputBytes int `json:"max_output_bytes"`
+}

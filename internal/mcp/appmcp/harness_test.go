@@ -117,7 +117,7 @@ func (g *fakeGateway) serve(w http.ResponseWriter, r *http.Request) {
 		g.answer(w, g.originsStatus, g.origins, nil)
 	case r.URL.Path == "/app-mcp/auth/key":
 		g.answer(w, g.keyStatus, `{"access_token":"`+g.keyToken+`","expires_in":300}`, nil)
-	case strings.HasPrefix(r.URL.Path, "/rest/v1/"):
+	case strings.HasPrefix(r.URL.Path, "/rest/v1/"), strings.HasPrefix(r.URL.Path, "/app-mcp/tools/"):
 		g.rest(w, token)
 	default:
 		w.WriteHeader(http.StatusNotFound)

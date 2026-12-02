@@ -15,12 +15,14 @@ import (
 	jwt "github.com/golang-jwt/jwt/v5"
 	"github.com/sirupsen/logrus"
 	"github.com/supatype/server/internal/apiconfig"
+	"github.com/supatype/server/internal/config"
 	"github.com/supatype/server/internal/mcpproof"
 	"github.com/supatype/server/internal/modes"
 	"github.com/supatype/server/internal/origins"
 	"github.com/supatype/server/internal/proxy"
 	"github.com/supatype/server/internal/restcache"
 	"github.com/supatype/server/internal/studioauth"
+	"github.com/supatype/server/internal/txwrite"
 	"github.com/supatype/server/internal/utilities"
 )
 
@@ -63,6 +65,13 @@ type appMCP struct {
 	tenantOf func(*http.Request) string
 	keyLimit *clientLimiter
 	now      func() time.Time
+	// cfg and inProcessDeno resolve where a function tool is sent, as the invocation proxy does.
+	cfg           *config.Config
+	inProcessDeno bool
+	// tx runs SQL tools. Its Available says whether this server can.
+	tx *txwrite.Executor
+	// toolHTTP calls function tools, which are never followed through a redirect.
+	toolHTTP *http.Client
 }
 
 func newAppMCP(d *Deps) *appMCP {
@@ -82,8 +91,12 @@ func newAppMCP(d *Deps) *appMCP {
 		tenantOf: func(r *http.Request) string {
 			return restcache.TenantRef(r, d.Config.ManagedProjectRef, d.Config.VerifiesTenantHeader())
 		},
-		keyLimit: newClientLimiter(keyExchangeBurst, keyExchangeRefill),
-		now:      time.Now,
+		keyLimit:      newClientLimiter(keyExchangeBurst, keyExchangeRefill),
+		now:           time.Now,
+		cfg:           d.Config,
+		inProcessDeno: d.Deno != nil,
+		tx:            d.txExecutor(),
+		toolHTTP:      newToolHTTPClient(),
 	}
 }
 

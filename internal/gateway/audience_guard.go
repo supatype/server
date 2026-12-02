@@ -113,6 +113,9 @@ func isAppMCPRoute(method, path string) bool {
 	case "/app-mcp/auth/key":
 		return method == http.MethodPost
 	}
+	if isAppToolPath(path) {
+		return method == http.MethodPost
+	}
 	return isAppDataPath(path)
 }
 
@@ -144,8 +147,7 @@ func (g tokenGuard) middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// The markers say a call came through the app MCP, so only the gateway may set them, on a call it
 		// admitted (appMCP.forward). Whatever a caller sent is dropped before a hook or an upstream sees it.
-		r.Header.Del(viaHeader)
-		r.Header.Del(mcpClientHeader)
+		stripMCPMarkers(r.Header)
 		if !g.carriesForeignToken(r, "") {
 			next.ServeHTTP(w, r)
 			return
@@ -217,4 +219,11 @@ func refuseAudience(w http.ResponseWriter) {
 		"code":    "token_audience",
 		"message": "This token was issued for another service and is not accepted here.",
 	})
+}
+
+// isAppToolPath is /app-mcp/tools/<name>: one segment, with no dot segment or escape to resolve
+// differently below.
+func isAppToolPath(path string) bool {
+	name, ok := strings.CutPrefix(path, "/app-mcp/tools/")
+	return ok && name != "" && !strings.ContainsAny(name, "/%\\") && name != "." && name != ".."
 }

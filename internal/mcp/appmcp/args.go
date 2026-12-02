@@ -189,3 +189,23 @@ func unknownFields(m Model, a toolArgs, fields []Field, withKey bool, extra ...s
 	}
 	return a.only(allowed...)
 }
+
+// without is the arguments minus the named ones.
+func (a toolArgs) without(names ...string) toolArgs {
+	out := make(toolArgs, len(a))
+	for name, raw := range a {
+		if !slices.Contains(names, name) {
+			out[name] = raw
+		}
+	}
+	return out
+}
+
+// encode is the arguments as the JSON object they came as.
+func (a toolArgs) encode() ([]byte, error) {
+	body, err := json.Marshal(map[string]json.RawMessage(a))
+	if err != nil {
+		return nil, fmt.Errorf("the arguments could not be encoded: %w", err)
+	}
+	return body, nil
+}

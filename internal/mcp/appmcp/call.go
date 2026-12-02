@@ -132,6 +132,9 @@ func toolError(err error) *sdk.CallToolResult {
 // toolResult answers with the output as structured content and, for a client that reads only
 // text, the same JSON as text. Record data is only ever in these fields, never in a description.
 func toolResult(out any) *sdk.CallToolResult {
+	if custom, ok := out.(customAnswer); ok {
+		return custom.result()
+	}
 	text, err := json.Marshal(out)
 	if err != nil {
 		return toolError(fmt.Errorf("encode the result: %w", err))

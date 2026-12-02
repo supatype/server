@@ -26,6 +26,7 @@ import (
 	"github.com/supatype/server/internal/studioauth"
 	"github.com/supatype/server/internal/studiobootstrap"
 	"github.com/supatype/server/internal/studiomembers"
+	"github.com/supatype/server/internal/txwrite"
 )
 
 // Deps is everything the mounts need.
@@ -109,6 +110,9 @@ type Deps struct {
 	MCPHosts []string
 	// AppMCP verifies and serves app MCP calls. Built by Build, or on first use by a route.
 	AppMCP *appMCP
+	// TxWrite is the app MCP's transaction path: SQL tools run on it. Built from the data pool on first use,
+	// unless WithTxWrite set it.
+	TxWrite *txwrite.Executor
 	// ConsentCaptcha reads the auth service's captcha settings for the consent page config. Nil means none.
 	ConsentCaptcha func() *conf.CaptchaConfiguration
 }
@@ -420,4 +424,28 @@ func (d *Deps) pushedAppMCP(req *http.Request) *proxy.AppMCP {
 // WithMCPSwitch replaces where the app MCP's runtime switch is kept.
 func WithMCPSwitch(store apiconfig.MCPSwitchStore) DepsOption {
 	return func(d *Deps) { d.MCPSwitch = store }
+}
+
+// txExecutor is the app MCP's transaction path: the data pool the deployment configured, or none, which
+// leaves SQL tools unavailable. A WithTxWrite executor wins, for a test or a deployment that builds its own.
+func (d *Deps) txExecutor() *txwrite.Executor {
+	if d.TxWrite != nil {
+		return d.TxWrite
+	}
+	cfg := txwrite.Config{
+		ExtraSearchPath: d.Config.DataExtraSearchPathList(),
+		Managed:         strings.TrimSpace(d.Config.Mode) == "managed",
+		ProjectRef:      d.Config.ManagedProjectRef,
+	}
+	if pool, err := d.Resources.DataPool(); err == nil {
+		cfg.Pool = pool
+	}
+	d.TxWrite = txwrite.New(cfg)
+	return d.TxWrite
+}
+
+// WithTxWrite gives the app MCP routes the executor of their transaction path in place of the one built
+// from the data pool.
+func WithTxWrite(e *txwrite.Executor) DepsOption {
+	return func(d *Deps) { d.TxWrite = e }
 }

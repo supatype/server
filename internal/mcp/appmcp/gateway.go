@@ -210,11 +210,19 @@ func (g gatewayClient) send(ctx context.Context, c mcpserver.Caller, method, pat
 // refusalText says what each code of the gateway's refusals means, in words an agent can act on.
 // A code not listed falls back to the status and the gateway's own body.
 var refusalText = map[string]string{
-	"not_exposed":         "this is not exposed over the app MCP",
-	"invalid_body":        "the gateway did not accept the request body",
-	"invalid_query":       "the gateway did not accept the query",
-	"invalid_token":       "the connection is no longer valid: sign in again",
-	"session_unavailable": "the gateway could not check the session just now, try again shortly",
+	"not_exposed":           "this is not exposed over the app MCP",
+	"invalid_body":          "the gateway did not accept the request body",
+	"invalid_query":         "the gateway did not accept the query",
+	"invalid_token":         "the connection is no longer valid: sign in again",
+	"session_unavailable":   "the gateway could not check the session just now, try again shortly",
+	"forbidden":             "your role may not call this tool",
+	"timeout":               "the tool took too long and was stopped",
+	"busy":                  "the database is busy just now, try again shortly",
+	"tx_path_unavailable":   "this tool cannot run on this server just now",
+	"function_not_found":    "the function behind this tool is not deployed",
+	"functions_unavailable": "functions are not running for this project",
+	"upstream_unavailable":  "the function behind this tool did not answer",
+	"tool_misconfigured":    "this tool is not set up correctly: tell the app's developer",
 }
 
 // refusal says what the gateway did not allow.
@@ -223,10 +231,15 @@ func refusal(resp mcpserver.UpstreamResponse, token string) *gatewayError {
 		return &gatewayError{Status: resp.Status, Msg: "this connection can only read: writing needs the mcp:write scope, so sign in again and approve write access"}
 	}
 	var e struct {
-		Error  string `json:"error"`
-		Column string `json:"column"`
+		Error   string `json:"error"`
+		Column  string `json:"column"`
+		Path    string `json:"path"`
+		Message string `json:"message"`
 	}
 	if json.Unmarshal(resp.Body, &e) == nil {
+		if text, ok := toolRefusal(e.Error, e.Path, e.Message); ok {
+			return &gatewayError{Status: resp.Status, Msg: mcpserver.Redact(fmt.Sprintf("%s [%s]", text, e.Error), token)}
+		}
 		if text, ok := refusalText[e.Error]; ok {
 			if e.Column != "" {
 				text += fmt.Sprintf(" (field %q)", e.Column)
@@ -236,4 +249,45 @@ func refusal(resp mcpserver.UpstreamResponse, token string) *gatewayError {
 	}
 	msg := fmt.Sprintf("the gateway answered %d %s: %s", resp.Status, http.StatusText(resp.Status), mcpserver.TrimBody(resp.Body))
 	return &gatewayError{Status: resp.Status, Msg: mcpserver.Redact(msg, token)}
+}
+
+// toolPath is the gateway route a custom tool is called on, below the tool's name.
+const toolPath = "/app-mcp/tools/"
+
+// outputCutHeader is how the gateway says it left rows off an answer to fit the tool's cap.
+const outputCutHeader = "X-Supatype-Output-Cut"
+
+// toolReply is what the gateway answered a custom tool call with.
+type toolReply struct {
+	body []byte
+	cut  bool
+}
+
+// tool calls a custom tool as the caller: the gateway checks the caller's access, validates the
+// arguments and runs the tool, and answers with what it returned.
+func (g gatewayClient) tool(ctx context.Context, c mcpserver.Caller, name string, body []byte) (toolReply, error) {
+	resp, err := g.send(ctx, c, http.MethodPost, toolPath+url.PathEscape(name), body, http.Header{"Content-Type": {"application/json"}})
+	if err != nil {
+		return toolReply{}, err
+	}
+	return toolReply{body: resp.Body, cut: resp.Header.Get(outputCutHeader) != ""}, nil
+}
+
+// toolRefusal words the refusals only a custom tool gives: the arguments were not valid, or the tool's
+// SQL failed. The gateway sends a database error's primary message and never the SQL.
+func toolRefusal(code, path, message string) (string, bool) {
+	switch code {
+	case "invalid_input":
+		text := "the arguments are not valid"
+		if path != "" {
+			text += " at " + path
+		}
+		if message != "" {
+			text += ": " + message
+		}
+		return text, true
+	case "tool_failed":
+		return "the tool failed: " + message, true
+	}
+	return "", false
 }

@@ -340,8 +340,8 @@ func TestConfirmRefusesWhatItCannotReadOrSign(t *testing.T) {
 	if _, err := confirmArgsHash(toolArgs{"id": json.RawMessage(`{`)}); err == nil {
 		t.Error("arguments that are not JSON must be refused")
 	}
-	if _, err := outcomeOf(&sdk.CreateMessageResult{}); err == nil {
-		t.Error("an answer that is not a form answer must be refused")
+	if _, err := outcomeOf(nil); err == nil {
+		t.Error("an answer that is not a form answer (here none at all) must be refused")
 	}
 	ts := toolSet{keys: mcpserver.FixedGatewayKey(gatewayKey), clock: time.Now}
 	if _, err := ts.confirm(t.Context(), testCaller, "t", toolArgs{"confirm": json.RawMessage(`"yes"`)}, "?"); err == nil {

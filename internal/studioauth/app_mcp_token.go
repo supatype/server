@@ -20,11 +20,21 @@ import (
 // mintStudioToken does, and `scope` is dropped because it describes the MCP grant and means nothing
 // to the data API.
 func MintAppMCPUserToken(secret, wantAud string, caller jwt.MapClaims, now time.Time) (string, error) {
+	claims, err := AppMCPUserClaims(wantAud, caller, now)
+	if err != nil {
+		return "", err
+	}
+	return jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString([]byte(secret))
+}
+
+// AppMCPUserClaims is what MintAppMCPUserToken signs. The transaction path sets the same map as the
+// database session's request.jwt.claims, so the two cannot differ.
+func AppMCPUserClaims(wantAud string, caller jwt.MapClaims, now time.Time) (jwt.MapClaims, error) {
 	if len(caller) == 0 {
-		return "", errNoCallerClaims
+		return nil, errNoCallerClaims
 	}
 	if role, _ := caller["role"].(string); role != AppMCPRole {
-		return "", ErrAppMCPRole
+		return nil, ErrAppMCPRole
 	}
 	claims := maps.Clone(caller)
 	claims["aud"] = tokenaud.Want(wantAud)
@@ -36,7 +46,7 @@ func MintAppMCPUserToken(secret, wantAud string, caller jwt.MapClaims, now time.
 	delete(claims, "scope")
 	claims["iat"] = now.Unix()
 	claims["exp"] = studioTokenExpiry(caller, now).Unix()
-	return jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString([]byte(secret))
+	return claims, nil
 }
 
 // AppMCPRole is the one database role an app MCP call runs as: the end user's own. anon is never

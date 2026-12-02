@@ -19,6 +19,8 @@ const (
 	modelsPath = "/app-mcp/models"
 	keyPath    = "/app-mcp/auth/key"
 	restPrefix = "/rest/v1/"
+	// bulkPrefix is where a _bulk call is posted, followed by the table.
+	bulkPrefix = "/app-mcp/bulk/"
 	// publishFn is the function a versioned model's publish tool calls, and publishProfile the schema it lives in.
 	publishFn      = "publish"
 	publishProfile = "supatype"
@@ -214,6 +216,16 @@ var refusalText = map[string]string{
 	"invalid_body":        "the gateway did not accept the request body",
 	"invalid_query":       "the gateway did not accept the query",
 	"invalid_token":       "the connection is no longer valid: sign in again",
+	"duplicate_key":       "two records in the call have the same key",
+	"conflict":            "a record conflicts with one that already exists, so nothing was written",
+	"changed":             "a record was created or removed by someone else while this call ran, so nothing was written: send the call again",
+	"forbidden":           "the app's access rules do not let you write this record, so nothing was written",
+	"invalid_record":      "the database refused a record, so nothing was written",
+	"busy":                "the server is busy, try again in a moment",
+	"timeout":             "the call took too long and was rolled back, so nothing was written",
+	"hook_unavailable":    "a hook for this table could not be reached, so nothing was written",
+	"hook_invalid":        "a hook for this table answered with something that could not be applied, so nothing was written",
+	"tx_path_unavailable": "bulk writes are not available on this server",
 	"session_unavailable": "the gateway could not check the session just now, try again shortly",
 }
 
@@ -223,13 +235,25 @@ func refusal(resp mcpserver.UpstreamResponse, token string) *gatewayError {
 		return &gatewayError{Status: resp.Status, Msg: "this connection can only read: writing needs the mcp:write scope, so sign in again and approve write access"}
 	}
 	var e struct {
-		Error  string `json:"error"`
-		Column string `json:"column"`
+		Error      string `json:"error"`
+		Column     string `json:"column"`
+		Key        string `json:"key"`
+		Constraint string `json:"constraint"`
+		Message    string `json:"message"`
 	}
 	if json.Unmarshal(resp.Body, &e) == nil {
 		if text, ok := refusalText[e.Error]; ok {
 			if e.Column != "" {
 				text += fmt.Sprintf(" (field %q)", e.Column)
+			}
+			if e.Key != "" {
+				text += fmt.Sprintf(" (record %q)", e.Key)
+			}
+			if e.Constraint != "" {
+				text += fmt.Sprintf(" (constraint %q)", e.Constraint)
+			}
+			if e.Message != "" {
+				text += ": " + e.Message
 			}
 			return &gatewayError{Status: resp.Status, Msg: mcpserver.Redact(fmt.Sprintf("%s [%s]", text, e.Error), token)}
 		}

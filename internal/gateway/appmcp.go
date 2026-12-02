@@ -21,6 +21,7 @@ import (
 	"github.com/supatype/server/internal/proxy"
 	"github.com/supatype/server/internal/restcache"
 	"github.com/supatype/server/internal/studioauth"
+	"github.com/supatype/server/internal/txwrite"
 	"github.com/supatype/server/internal/utilities"
 )
 
@@ -62,7 +63,9 @@ type appMCP struct {
 	switches apiconfig.MCPSwitchStore
 	tenantOf func(*http.Request) string
 	keyLimit *clientLimiter
-	now      func() time.Time
+	// writes is the transaction path bulk calls run on.
+	writes func() *txwrite.Executor
+	now    func() time.Time
 }
 
 func newAppMCP(d *Deps) *appMCP {
@@ -83,6 +86,7 @@ func newAppMCP(d *Deps) *appMCP {
 			return restcache.TenantRef(r, d.Config.ManagedProjectRef, d.Config.VerifiesTenantHeader())
 		},
 		keyLimit: newClientLimiter(keyExchangeBurst, keyExchangeRefill),
+		writes:   d.txExecutor,
 		now:      time.Now,
 	}
 }
@@ -226,6 +230,11 @@ func (a *appMCP) forward(r *http.Request, caller appCaller, call *dataCall) (*ht
 	if err != nil {
 		return nil, err
 	}
+	return a.forwardWith(r, token, caller, call), nil
+}
+
+// forwardWith is forward with the token already minted.
+func (a *appMCP) forwardWith(r *http.Request, token string, caller appCaller, call *dataCall) *http.Request {
 	out := r.Clone(r.Context())
 	out.Header.Set("Authorization", "Bearer "+token)
 	if a.anonKey != "" {
@@ -246,7 +255,7 @@ func (a *appMCP) forward(r *http.Request, caller appCaller, call *dataCall) (*ht
 		out.ContentLength = int64(len(call.body))
 		out.Header.Set("Content-Length", strconv.Itoa(len(call.body)))
 	}
-	return out, nil
+	return out
 }
 
 func joinQuery(existing, added string) string {

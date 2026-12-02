@@ -47,3 +47,7 @@ func hookDepth(req *http.Request) int {
 	}
 	return depth
 }
+
+// DepthOf is how many hooks deep req already is, for a caller that runs hooks itself (the app MCP's bulk
+// write path) and so has to apply the same limit the middleware does.
+func DepthOf(req *http.Request) int { return hookDepth(req) }

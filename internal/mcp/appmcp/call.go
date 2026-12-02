@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -92,6 +93,10 @@ func (ts toolSet) invoke(ctx context.Context, c mcpserver.Caller, spec toolSpec,
 	defer release()
 
 	out, err := runSpec(ctx, spec, raw)
+	if n, ok := out.(auditNoter); ok {
+		records, outcomes := n.auditNote()
+		entry.Records, entry.Outcomes = records, strings.Join(outcomes, ",")
+	}
 	var pending pendingInput
 	if errors.As(err, &pending) {
 		// The person is being asked: nothing has run, and this is not a failure.
@@ -113,6 +118,15 @@ func runSpec(ctx context.Context, spec toolSpec, raw json.RawMessage) (any, erro
 	return spec.run(ctx, args)
 }
 
+// auditNoter is an answer that tells the audit line more than the tool and the result: a _bulk call says
+// how many records it held and what became of each. It may come back beside an error.
+type auditNoter interface {
+	auditNote() (records int, outcomes []string)
+}
+
+// textResult is an answer given as text alone, for one that cannot carry its structured form.
+type textResult interface{ text() string }
+
 // resultOf is how a failed call is audited: a refusal by the gateway is a denial, anything else
 // an error.
 func resultOf(err error) string {
@@ -132,6 +146,9 @@ func toolError(err error) *sdk.CallToolResult {
 // toolResult answers with the output as structured content and, for a client that reads only
 // text, the same JSON as text. Record data is only ever in these fields, never in a description.
 func toolResult(out any) *sdk.CallToolResult {
+	if t, ok := out.(textResult); ok {
+		return &sdk.CallToolResult{Content: []sdk.Content{&sdk.TextContent{Text: t.text()}}}
+	}
 	text, err := json.Marshal(out)
 	if err != nil {
 		return toolError(fmt.Errorf("encode the result: %w", err))

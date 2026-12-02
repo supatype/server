@@ -64,6 +64,9 @@ func modelSpecs(ts toolSet, c mcpserver.Caller, m Model) []toolSpec {
 	if m.Has(OpUpdate) {
 		specs = append(specs, updateSpec(ts, c, m))
 	}
+	if m.bulkEnabled() {
+		specs = append(specs, bulkSpec(ts, c, m))
+	}
 	if m.Has(OpDelete) {
 		specs = append(specs, deleteSpec(ts, c, m))
 	}

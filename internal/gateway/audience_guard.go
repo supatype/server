@@ -104,8 +104,8 @@ func isMCPRoute(method, path string) bool {
 	return strings.HasPrefix(path, mcpProxyPrefix) && !strings.Contains(path, "..")
 }
 
-// isAppMCPRoute reports whether method and path are a call the app MCP makes: its three gateway routes
-// and the data API. What may be done on the data API is judged per call (appMCP.serveData).
+// isAppMCPRoute reports whether method and path are a call the app MCP makes: its gateway routes
+// (a bulk write names its table below /app-mcp/bulk/) and the data API. What may be done on the data API is judged per call (appMCP.serveData).
 func isAppMCPRoute(method, path string) bool {
 	switch path {
 	case "/app-mcp/auth/verify", "/app-mcp/models":
@@ -113,8 +113,14 @@ func isAppMCPRoute(method, path string) bool {
 	case "/app-mcp/auth/key":
 		return method == http.MethodPost
 	}
+	if table, ok := strings.CutPrefix(path, appBulkPrefix); ok {
+		return method == http.MethodPost && table != "" && !strings.ContainsAny(table, "/.\\")
+	}
 	return isAppDataPath(path)
 }
+
+// appBulkPrefix is where a bulk write to one exposed table is posted.
+const appBulkPrefix = "/app-mcp/bulk/"
 
 // isAppDataPath is the data API: /rest/v1 and everything under it, with no dot segment.
 func isAppDataPath(path string) bool {

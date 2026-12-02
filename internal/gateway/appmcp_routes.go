@@ -13,6 +13,7 @@ import (
 	jwt "github.com/golang-jwt/jwt/v5"
 	"github.com/supatype/server/internal/mcpproof"
 	"github.com/supatype/server/internal/origins"
+	"github.com/supatype/server/internal/proxy"
 	"github.com/supatype/server/internal/studioauth"
 	"github.com/supatype/server/internal/utilities"
 )
@@ -73,7 +74,11 @@ func respondVerify(w http.ResponseWriter, _ *appMCP, c appCaller, _ *http.Reques
 
 func respondModels(w http.ResponseWriter, a *appMCP, _ appCaller, r *http.Request) {
 	app, _ := a.app(r)
-	utilities.WriteJSON(w, http.StatusOK, app.ModelsAnswer())
+	answer := app.ModelsAnswer()
+	if models, ok := answer["models"].([]proxy.AppMCPModel); ok {
+		answer["models"] = withBulkOnlyWhereItRuns(models, a.writes().Available() == nil)
+	}
+	utilities.WriteJSON(w, http.StatusOK, answer)
 }
 
 // keyRequest is the body of POST /app-mcp/auth/key.

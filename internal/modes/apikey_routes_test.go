@@ -51,6 +51,8 @@ var keyExemptRoutes = map[string]string{
 	"/app-mcp/models":                                 "app MCP exposure list, the MCP gateway proof and the user token are the credentials",
 	"/app-mcp/auth/key":                               "app MCP key exchange, the MCP gateway proof and the MCP key are the credentials",
 	"/app-mcp/origins":                                "app MCP origin list, the MCP gateway proof is the credential",
+	"/app-mcp/bulk/{table}":                           "app MCP bulk upsert, the MCP gateway proof and the user token are the credentials",
+	"/app-mcp/tools/{name}":                           "app MCP custom tool call, the MCP gateway proof and the user token are the credentials",
 }
 
 func gatedWithoutKey(pattern string) bool {

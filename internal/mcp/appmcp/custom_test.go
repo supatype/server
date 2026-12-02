@@ -16,7 +16,7 @@ import (
 // readFixture reads a file the monorepo's tests share with this one.
 func readFixture(t *testing.T, name string) []byte {
 	t.Helper()
-	raw, err := os.ReadFile("testdata/" + name)
+	raw, err := os.ReadFile("testdata/" + name) // #nosec G304 -- a fixture name this test file passes
 	if err != nil {
 		t.Fatal(err)
 	}

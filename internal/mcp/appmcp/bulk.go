@@ -1,6 +1,7 @@
 package appmcp
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -114,11 +115,7 @@ func runBulk(ctx context.Context, ts toolSet, c mcpserver.Caller, m Model, a too
 	if err != nil {
 		return bulkFailed{len(records)}, err
 	}
-	body, err := json.Marshal(map[string]any{"records": records})
-	if err != nil {
-		return bulkFailed{len(records)}, err
-	}
-	resp, err := ts.gw.bulk(ctx, c, m, body)
+	resp, err := ts.gw.bulk(ctx, c, m, bulkRequestBody(records))
 	if err != nil {
 		return bulkFailed{len(records)}, err
 	}
@@ -127,6 +124,20 @@ func runBulk(ctx context.Context, ts toolSet, c mcpserver.Caller, m Model, a too
 		return bulkFailed{len(records)}, errors.New("the gateway's answer did not say what became of each record")
 	}
 	return fitBulk(m, ans), nil
+}
+
+// bulkRequestBody is {"records":[...]} around records the call has already checked are valid JSON, so it is
+// built by joining them rather than by a marshal that could not fail.
+func bulkRequestBody(records []json.RawMessage) []byte {
+	return []byte(`{"records":[` + string(bytes.Join(bulkRecordBytes(records), []byte(","))) + `]}`)
+}
+
+func bulkRecordBytes(records []json.RawMessage) [][]byte {
+	out := make([][]byte, len(records))
+	for i, r := range records {
+		out[i] = r
+	}
+	return out
 }
 
 // readBulkRecords reads and checks the records argument: 1 to 50 objects, each naming only writable fields

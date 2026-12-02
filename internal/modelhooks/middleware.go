@@ -297,22 +297,6 @@ func rejectionRefusal(log *logrus.Entry, outcome Outcome) *Refusal {
 	return &Refusal{Status: outcome.Status, Body: outcome.Body}
 }
 
-// unavailable applies the per-hook policy for a hook that did not answer. The bool reports whether
-// to continue.
-func unavailable(
-	w http.ResponseWriter,
-	view HookConfigView,
-	event string,
-	reason string,
-	log *logrus.Entry,
-) (Outcome, bool) {
-	outcome, refusal := unavailableRefusal(view, event, reason, log)
-	if refusal != nil {
-		refusal.write(w)
-	}
-	return outcome, refusal == nil
-}
-
 // unavailableRefusal is the per-hook policy for a hook that did not answer, as a value.
 func unavailableRefusal(
 	view HookConfigView,

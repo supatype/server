@@ -71,6 +71,7 @@ func (r *Runner) TargetFor(req *http.Request, table string, op Operation) Target
 //
 // A depth at MaxHookDepth is refused before anything is called.
 func (r *Runner) Before(req *http.Request, t Target, body []byte, filter string, depth int) ([]byte, *Refusal) {
+	req = withSurface(req) // the hook is told an agent made the write, as it is on the request path
 	if depth >= MaxHookDepth {
 		return nil, tooDeepRefusal(t, depth)
 	}
@@ -110,6 +111,7 @@ func (r *Runner) After(req *http.Request, t Target, body []byte, filter string, 
 	if t.After == nil {
 		return
 	}
+	req = withSurface(req)
 	shape, shaped, _ := r.opts.AfterRows.FiresHere(req, t.Table)
 	callAfter(req, t, r.opts, hookLog(t), depth, func(ctx context.Context) afterBody {
 		out := afterBody{

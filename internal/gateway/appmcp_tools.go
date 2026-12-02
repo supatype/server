@@ -246,7 +246,7 @@ func (a *appMCP) callSQL(w http.ResponseWriter, call toolCall) {
 		utilities.WriteJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "mint_failed"})
 		return
 	}
-	res, err := a.tx.Read(call.req.Context(), a.readCall(call, fn, claims))
+	res, err := a.writes().Read(call.req.Context(), a.readCall(call, fn, claims))
 	if err != nil {
 		writeToolTxError(w, txwrite.MapError(err, "", ""))
 		return

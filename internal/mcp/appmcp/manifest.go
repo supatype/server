@@ -51,6 +51,8 @@ type Model struct {
 	Fields        []Field  `json:"fields"`
 	ConfirmDelete bool     `json:"confirm_delete"`
 	Versions      bool     `json:"versions"`
+	// UpsertKey is the unique field the model's _bulk tool matches records by. Empty, there is no _bulk tool.
+	UpsertKey string `json:"upsert_key"`
 }
 
 // UnmarshalJSON reads a model, where a missing confirm_delete means true, as it does in the project's

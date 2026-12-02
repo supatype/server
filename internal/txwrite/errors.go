@@ -41,6 +41,14 @@ const (
 	CodeInvalidInput  = "invalid_input"
 	CodeToolFailed    = "tool_failed"
 	CodeInternal      = "internal"
+
+	// The codes the write path adds.
+	CodeDuplicateKey    = "duplicate_key"
+	CodeChanged         = "changed"
+	CodeRefused         = "refused"
+	CodeValidation      = "validation_failed"
+	CodeHookUnavailable = "hook_unavailable"
+	CodeHookInvalid     = "hook_invalid"
 )
 
 func errUnavailable(why string) *Error {

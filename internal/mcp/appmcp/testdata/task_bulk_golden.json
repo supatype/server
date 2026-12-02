@@ -1,0 +1,118 @@
+{
+  "name": "task_bulk",
+  "description": "Create or update 1 to 50 Task records in one transaction, matched by external_id. All succeed or none do. A to-do item that belongs to the signed-in user",
+  "annotations": {
+    "idempotentHint": true,
+    "destructiveHint": false,
+    "openWorldHint": false
+  },
+  "inputSchema": {
+    "type": "object",
+    "properties": {
+      "records": {
+        "type": "array",
+        "minItems": 1,
+        "maxItems": 50,
+        "items": {
+          "type": "object",
+          "properties": {
+            "external_id": {
+              "type": "string",
+              "description": "The id in the system the task came from"
+            },
+            "title": {
+              "type": "string"
+            },
+            "status": {
+              "type": "string",
+              "enum": [
+                "open",
+                "done"
+              ],
+              "description": "open or done"
+            }
+          },
+          "required": [
+            "external_id"
+          ],
+          "additionalProperties": false
+        },
+        "description": "the records to create or update, each with its external_id"
+      }
+    },
+    "required": [
+      "records"
+    ],
+    "additionalProperties": false
+  },
+  "outputSchema": {
+    "type": "object",
+    "required": [
+      "results"
+    ],
+    "properties": {
+      "results": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "key": {
+              "type": "string",
+              "description": "The id in the system the task came from"
+            },
+            "outcome": {
+              "type": "string",
+              "enum": [
+                "created",
+                "updated"
+              ]
+            },
+            "record": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "external_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "The id in the system the task came from"
+                },
+                "title": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "status": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "enum": [
+                    "open",
+                    "done",
+                    null
+                  ],
+                  "description": "open or done"
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "key",
+            "outcome",
+            "record"
+          ],
+          "additionalProperties": false
+        }
+      }
+    }
+  }
+}

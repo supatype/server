@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"strconv"
 	"strings"
 	"time"
@@ -25,6 +26,10 @@ type Identity struct {
 	Depth     int
 	// Schema is the profile schema PostgREST would use for this request (Deps.RestSchema). Default public.
 	Schema string
+	// Request is the synthetic REST-shaped request hooks are called with: the minted bearer, the MCP
+	// headers and the caller's tenant. modelhooks reads the tenant, the surface and previous() from it. Nil
+	// is a bare request, which suits a hook map that does not depend on one.
+	Request *http.Request
 	// AfterPath is the signed x-supatype-after-path mark, set when the request path fires the after
 	// hook of this write itself, so the change-log listener skips it.
 	AfterPath string
@@ -68,6 +73,13 @@ func (t *Tx) Commit(ctx context.Context) error {
 // before an update).
 func (t *Tx) SetMethod(ctx context.Context, method string) error {
 	_, err := t.tx.Exec(ctx, "SELECT pg_catalog.set_config('request.method', $1, true)", method)
+	return err
+}
+
+// SetWrite changes request.method and request.path together for the statements that follow, as
+// PostgREST would have them for a POST or PATCH to the table.
+func (t *Tx) SetWrite(ctx context.Context, method, path string) error {
+	_, err := t.tx.Exec(ctx, "SELECT pg_catalog.set_config('request.method', $1, true), pg_catalog.set_config('request.path', $2, true)", method, path)
 	return err
 }
 

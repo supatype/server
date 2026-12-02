@@ -19,6 +19,8 @@ const (
 	modelsPath = "/app-mcp/models"
 	keyPath    = "/app-mcp/auth/key"
 	restPrefix = "/rest/v1/"
+	// bulkPrefix is where a _bulk call is posted, followed by the table.
+	bulkPrefix = "/app-mcp/bulk/"
 	// publishFn is the function a versioned model's publish tool calls, and publishProfile the schema it lives in.
 	publishFn      = "publish"
 	publishProfile = "supatype"
@@ -215,14 +217,20 @@ var refusalText = map[string]string{
 	"invalid_query":         "the gateway did not accept the query",
 	"invalid_token":         "the connection is no longer valid: sign in again",
 	"session_unavailable":   "the gateway could not check the session just now, try again shortly",
-	"forbidden":             "your role may not call this tool",
-	"timeout":               "the tool took too long and was stopped",
+	"forbidden":             "your role may not call this tool, or the app's access rules do not let you write this record, so nothing was written",
+	"timeout":               "the tool took too long and was stopped, and a write was rolled back so nothing was written",
 	"busy":                  "the database is busy just now, try again shortly",
 	"tx_path_unavailable":   "this tool cannot run on this server just now",
 	"function_not_found":    "the function behind this tool is not deployed",
 	"functions_unavailable": "functions are not running for this project",
 	"upstream_unavailable":  "the function behind this tool did not answer",
 	"tool_misconfigured":    "this tool is not set up correctly: tell the app's developer",
+	"duplicate_key":         "two records in the call have the same key",
+	"conflict":              "a record conflicts with one that already exists, so nothing was written",
+	"changed":               "a record was created or removed by someone else while this call ran, so nothing was written: send the call again",
+	"invalid_record":        "the database refused a record, so nothing was written",
+	"hook_unavailable":      "a hook for this table could not be reached, so nothing was written",
+	"hook_invalid":          "a hook for this table answered with something that could not be applied, so nothing was written",
 }
 
 // refusal says what the gateway did not allow.
@@ -231,10 +239,12 @@ func refusal(resp mcpserver.UpstreamResponse, token string) *gatewayError {
 		return &gatewayError{Status: resp.Status, Msg: "this connection can only read: writing needs the mcp:write scope, so sign in again and approve write access"}
 	}
 	var e struct {
-		Error   string `json:"error"`
-		Column  string `json:"column"`
-		Path    string `json:"path"`
-		Message string `json:"message"`
+		Error      string `json:"error"`
+		Column     string `json:"column"`
+		Path       string `json:"path"`
+		Key        string `json:"key"`
+		Constraint string `json:"constraint"`
+		Message    string `json:"message"`
 	}
 	if json.Unmarshal(resp.Body, &e) == nil {
 		if text, ok := toolRefusal(e.Error, e.Path, e.Message); ok {
@@ -243,6 +253,15 @@ func refusal(resp mcpserver.UpstreamResponse, token string) *gatewayError {
 		if text, ok := refusalText[e.Error]; ok {
 			if e.Column != "" {
 				text += fmt.Sprintf(" (field %q)", e.Column)
+			}
+			if e.Key != "" {
+				text += fmt.Sprintf(" (record %q)", e.Key)
+			}
+			if e.Constraint != "" {
+				text += fmt.Sprintf(" (constraint %q)", e.Constraint)
+			}
+			if e.Message != "" {
+				text += ": " + e.Message
 			}
 			return &gatewayError{Status: resp.Status, Msg: mcpserver.Redact(fmt.Sprintf("%s [%s]", text, e.Error), token)}
 		}

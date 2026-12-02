@@ -322,3 +322,32 @@ func TestRunnerAfterDerivesKeysFromTheFilterWhenNoneAreGiven(t *testing.T) {
 		t.Fatalf("read-back query = %q, want a lookup of key 7", query)
 	}
 }
+
+// A write the Runner judges for an app MCP caller tells its hooks so, as the request path does:
+// both the before hook and the after hook carry X-Supatype-Via and the client.
+func TestRunnerHooksAreToldTheWriteCameThroughTheMCP(t *testing.T) {
+	var mu sync.Mutex
+	seen := map[string]string{}
+	g := newRunnerRig(t, map[string]TableHooksView{"posts": {
+		EventBeforeChange: {Function: "check"}, EventAfterChange: {Function: "react"},
+	}}, nil, nil, func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		seen[r.Header.Get("X-Supatype-Hook")] = r.Header.Get("X-Supatype-Via") + "/" + r.Header.Get("X-Supatype-Mcp-Client")
+		mu.Unlock()
+	})
+	req := postsReq()
+	req.Header.Set("X-Supatype-Via", "mcp")
+	req.Header.Set("X-Supatype-Mcp-Client", "client-9")
+	target := g.runner.TargetFor(req, "posts", OpInsert)
+	if _, refusal := g.runner.Before(req, target, manyRows(1), "", 0); refusal != nil {
+		t.Fatalf("refused: %+v", refusal)
+	}
+	g.runner.After(req, target, manyRows(1), "", nil, 0)
+	mu.Lock()
+	defer mu.Unlock()
+	for _, event := range []string{EventBeforeChange, EventAfterChange} {
+		if seen[event] != "mcp/client-9" {
+			t.Errorf("%s hook saw via/client %q, want mcp/client-9", event, seen[event])
+		}
+	}
+}

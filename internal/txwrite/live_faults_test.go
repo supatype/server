@@ -1,0 +1,165 @@
+package txwrite
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+// breakOn is a pgx query tracer that closes the connection's socket when a statement it is told to watch
+// starts, so that statement fails the way a database that went away mid-call does. It is how the error
+// branches of the transaction path are made to run against a real database, deterministically: arm it, run
+// the call, and the watched statement is the one that fails.
+type breakOn struct {
+	match func(sql string) bool
+	armed atomic.Bool
+	hits  atomic.Int32
+}
+
+func (b *breakOn) TraceQueryStart(ctx context.Context, conn *pgx.Conn, d pgx.TraceQueryStartData) context.Context {
+	if b.armed.Load() && b.match(strings.ToLower(strings.TrimSpace(d.SQL))) {
+		b.hits.Add(1)
+		_ = conn.PgConn().Conn().Close()
+	}
+	return ctx
+}
+
+func (*breakOn) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func contains(part string) func(string) bool {
+	return func(sql string) bool { return strings.Contains(sql, part) }
+}
+
+// faultPool is a pool of one connection on dsn with the tracer installed. With checkOnConnect it has the
+// path's own AfterConnect; without it the first call checks the login itself, which is what happens to a
+// connection the pool handed over unchecked.
+func faultPool(l *live, dsn string, tr *breakOn, checkOnConnect bool) *pgxpool.Pool {
+	l.t.Helper()
+	cfg, err := pgxpool.ParseConfig(dsn)
+	if err != nil {
+		l.t.Fatal(err)
+	}
+	cfg.MaxConns = 1
+	cfg.ConnConfig.Tracer = tr
+	cfg.BeforeClose = forget
+	if checkOnConnect {
+		cfg.AfterConnect = CheckLogin
+	}
+	pool, err := pgxpool.NewWithConfig(context.Background(), cfg)
+	if err != nil {
+		l.t.Fatal(err)
+	}
+	l.t.Cleanup(pool.Close)
+	return pool
+}
+
+func (l *live) begin(ex *Executor, readOnly bool) (*Tx, error) {
+	return ex.Begin(context.Background(), l.identity(alice), BeginOptions{ReadOnly: readOnly, Method: "POST", Path: "/t"})
+}
+
+// Every statement Begin sends can fail, and each failure ends the call with the connection and the user's
+// slot given back: the next call by the same user, on the same one-connection pool, runs.
+func TestLiveBeginFailsCleanlyAtEachStatement(t *testing.T) {
+	l := newLive(t)
+	l.exec(`create or replace function auth.emit_hook_actor() returns void language sql as 'select 1'`,
+		`grant execute on function auth.emit_hook_actor() to authenticated`)
+	t.Cleanup(func() { l.exec(`drop function if exists auth.emit_hook_actor()`) })
+
+	for name, match := range map[string]func(string) bool{
+		"begin":           func(s string) bool { return strings.HasPrefix(s, "begin") },
+		"reset":           func(s string) bool { return s == "reset all" },
+		"settings":        contains("set_config($1, $2, true)"),
+		"hook actor mark": contains("auth.emit_hook_actor()"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			tr := &breakOn{match: match}
+			ex := l.executor(faultPool(l, l.dataDSN, tr, true), func(c *Config) { c.AcquireTimeout = 5e9 })
+			tx, err := l.begin(ex, false)
+			if err != nil {
+				t.Fatalf("an unarmed Begin failed: %v", err)
+			}
+			tx.Close()
+
+			tr.armed.Store(true)
+			if _, err := l.begin(ex, false); err == nil {
+				t.Fatal("Begin succeeded although its statement failed")
+			}
+			if tr.hits.Load() == 0 {
+				t.Fatal("the watched statement was never sent")
+			}
+			tr.armed.Store(false)
+			tx, err = l.begin(ex, true)
+			if err != nil {
+				t.Fatalf("the next call, same user, same one connection pool: %v", err)
+			}
+			tx.Close()
+		})
+	}
+}
+
+// A connection handed over unchecked is checked by the first call. A login the check refuses is closed and
+// answers unavailable, and a check that cannot run at all is an error that does not leak the slot.
+func TestLiveAnUncheckedConnectionIsCheckedByTheFirstCall(t *testing.T) {
+	l := newLive(t)
+	refused := l.createLogin("p3tx_fault_super", "superuser")
+	ex := l.executor(faultPool(l, refused, &breakOn{match: contains("never")}, false))
+	_, err := l.begin(ex, false)
+	var login *LoginError
+	if !errors.As(err, &login) {
+		t.Fatalf("want *LoginError, got %v", err)
+	}
+
+	for name, part := range map[string]string{"the login query": "pg_auth_members", "the role settings read": "pg_db_role_setting"} {
+		t.Run(name, func(t *testing.T) {
+			tr := &breakOn{match: contains(part)}
+			tr.armed.Store(true)
+			ex := l.executor(faultPool(l, l.dataDSN, tr, false))
+			if _, err := l.begin(ex, false); err == nil || tr.hits.Load() == 0 {
+				t.Fatalf("Begin = %v after %d hits, want its failure", err, tr.hits.Load())
+			}
+		})
+	}
+}
+
+// SetMethod, SetWrite, Commit and Close each report the failure of their own statement, and a transaction
+// whose rollback or commit failed is destroyed, not returned to the pool.
+func TestLiveATransactionWhoseConnectionDiesIsDestroyed(t *testing.T) {
+	l := newLive(t)
+	cases := map[string]struct {
+		match func(string) bool
+		run   func(*Tx) error
+	}{
+		"SetMethod": {contains("request.method"), func(tx *Tx) error { return tx.SetMethod(context.Background(), "PATCH") }},
+		"SetWrite":  {contains("request.path"), func(tx *Tx) error { return tx.SetWrite(context.Background(), "PATCH", "/t") }},
+		"Commit":    {func(s string) bool { return s == "commit" }, func(tx *Tx) error { return tx.Commit(context.Background()) }},
+		"Close":     {func(s string) bool { return s == "rollback" }, func(tx *Tx) error { tx.Close(); return nil }},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			tr := &breakOn{match: c.match}
+			pool := faultPool(l, l.dataDSN, tr, true)
+			ex := l.executor(pool)
+			tx, err := l.begin(ex, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			tr.armed.Store(true)
+			err = c.run(tx)
+			if name != "Close" && err == nil {
+				t.Fatalf("%s succeeded although its statement failed", name)
+			}
+			tx.Close()
+			tr.armed.Store(false)
+			again, err := l.begin(ex, true)
+			if err != nil {
+				t.Fatalf("the next call must get a fresh connection: %v", err)
+			}
+			again.Close()
+		})
+	}
+}

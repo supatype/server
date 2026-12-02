@@ -48,6 +48,9 @@ type Tx struct {
 	conn   *pgxpool.Conn
 	done   bool
 	broken bool
+	// closed is set by the first Close, so a second one (a deferred Close after an explicit one) does
+	// nothing: the connection has been released and is not the Tx's to touch.
+	closed bool
 	// release gives back the caller's one-connection slot (userSlots) once the connection is returned.
 	release func()
 }
@@ -88,6 +91,10 @@ func (t *Tx) SetWrite(ctx context.Context, method, path string) error {
 // Close rolls back what is still open and returns the connection. A connection whose transaction did
 // not end cleanly is destroyed, not returned.
 func (t *Tx) Close() {
+	if t.closed {
+		return
+	}
+	t.closed = true
 	if !t.done {
 		rctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		if err := t.tx.Rollback(rctx); err != nil && !errors.Is(err, pgx.ErrTxClosed) {

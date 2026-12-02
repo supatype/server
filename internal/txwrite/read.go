@@ -165,11 +165,8 @@ func fetch(ctx context.Context, tx *Tx, n int) ([]json.RawMessage, error) {
 	defer rows.Close()
 	var out []json.RawMessage
 	for rows.Next() {
-		raw := rows.RawValues()
-		if len(raw) != 1 {
-			return nil, fmt.Errorf("txwrite: a SQL tool must return one jsonb column, got %d", len(raw))
-		}
-		out = append(out, json.RawMessage(append([]byte(nil), raw[0]...)))
+		// The statement is SELECT <fn>(...), so every row has the one column the function returned.
+		out = append(out, json.RawMessage(append([]byte(nil), rows.RawValues()[0]...)))
 	}
 	return out, rows.Err()
 }

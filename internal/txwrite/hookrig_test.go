@@ -109,3 +109,5 @@ func postRows(titles ...string) []Row {
 	}
 	return rows
 }
+
+func httptestRequest() *http.Request { return httptest.NewRequest(http.MethodPost, "/t", nil) }

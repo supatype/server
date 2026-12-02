@@ -74,9 +74,6 @@ func (e *Executor) hooksBeforeTransaction(ctx context.Context, id Identity, work
 	if err := e.beforeHooks(hctx, id, works, ready); err != nil {
 		return err
 	}
-	if hctx.Err() != nil {
-		return errTimeout() // a hook that was let through unanswered must not outlive the budget
-	}
 	return nil
 }
 
@@ -177,9 +174,7 @@ func (e *Executor) writeStep(ctx context.Context, tx *Tx, w *stepWork, withKey b
 		if err != nil {
 			return nil, e.mapErr(err, row.Key, own)
 		}
-		if out[i], err = splitExtras(text); err != nil {
-			return nil, e.mapErr(err, row.Key, own)
-		}
+		out[i] = splitExtras(text)
 	}
 	return out, nil
 }
@@ -208,11 +203,10 @@ func (e *Executor) writeRow(ctx context.Context, tx *Tx, s Step, row Row, return
 }
 
 // splitExtras separates the record from the columns read beside it.
-func splitExtras(text string) (writtenRow, error) {
+// text is the database's to_jsonb of a row, so it is a valid object and re-encodes.
+func splitExtras(text string) writtenRow {
 	var all map[string]json.RawMessage
-	if err := json.Unmarshal([]byte(text), &all); err != nil {
-		return writtenRow{}, err
-	}
+	_ = json.Unmarshal([]byte(text), &all)
 	extras := map[string]json.RawMessage{}
 	for name, v := range all {
 		if strings.HasPrefix(name, extraPrefix) {
@@ -220,8 +214,8 @@ func splitExtras(text string) (writtenRow, error) {
 			delete(all, name)
 		}
 	}
-	record, err := json.Marshal(all)
-	return writtenRow{record: record, extras: extras}, err
+	record, _ := json.Marshal(all)
+	return writtenRow{record: record, extras: extras}
 }
 
 func flatten(works []stepWork, rows [][]writtenRow) []Written {

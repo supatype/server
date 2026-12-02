@@ -142,38 +142,34 @@ func (p *upsertPrep) readCatalog(ctx context.Context, tx pgx.Tx) error {
 	return err
 }
 
+// columnType is one row of the column catalog.
+type columnType struct{ Name, Type string }
+
 func catalogColumns(ctx context.Context, tx pgx.Tx, t Table) (map[string]string, error) {
-	rows, err := tx.Query(ctx, catalogColumnsSQL, t.qualified())
+	// A failed Query is reported through the rows, so CollectRows returns it with any read error.
+	rows, _ := tx.Query(ctx, catalogColumnsSQL, t.qualified())
+	pairs, err := pgx.CollectRows(rows, pgx.RowToStructByPos[columnType])
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	cols := map[string]string{}
-	for rows.Next() {
-		var name, typ string
-		if err := rows.Scan(&name, &typ); err != nil {
-			return nil, err
-		}
-		cols[name] = typ
+	cols := make(map[string]string, len(pairs))
+	for _, p := range pairs {
+		cols[p.Name] = p.Type
 	}
-	return cols, rows.Err()
+	return cols, nil
 }
 
 func catalogUnique(ctx context.Context, tx pgx.Tx, t Table) (map[string]bool, error) {
-	rows, err := tx.Query(ctx, catalogUniqueSQL, t.qualified(), t.UpsertKey)
+	rows, _ := tx.Query(ctx, catalogUniqueSQL, t.qualified(), t.UpsertKey)
+	names, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	own := map[string]bool{}
-	for rows.Next() {
-		var name string
-		if err := rows.Scan(&name); err != nil {
-			return nil, err
-		}
+	own := make(map[string]bool, len(names))
+	for _, name := range names {
 		own[name] = true
 	}
-	return own, rows.Err()
+	return own, nil
 }
 
 // canonicalKeys is each key as Postgres prints the typed value, with a key two records share as
@@ -197,24 +193,26 @@ func canonicalKeys(ctx context.Context, tx pgx.Tx, t Table, raw []string) ([]str
 	return canon, nil
 }
 
+// canonKey is one row of canonSQL: the key's position, its canonical text and how many keys equal it.
+type canonKey struct {
+	Index int
+	Text  string
+	Same  int
+}
+
 func queryCanon(ctx context.Context, tx pgx.Tx, t Table, raw []string) (canon []string, dup string, err error) {
-	rows, err := tx.Query(ctx, canonSQL(t), raw)
+	rows, _ := tx.Query(ctx, canonSQL(t), raw)
+	keys, err := pgx.CollectRows(rows, pgx.RowToStructByPos[canonKey])
 	if err != nil {
 		return nil, "", err
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var i, same int
-		var text string
-		if err := rows.Scan(&i, &text, &same); err != nil {
-			return nil, "", err
-		}
-		canon = append(canon, text)
-		if same > 1 && dup == "" {
-			dup = text
+	for _, k := range keys {
+		canon = append(canon, k.Text)
+		if k.Same > 1 && dup == "" {
+			dup = k.Text
 		}
 	}
-	return canon, dup, rows.Err()
+	return canon, dup, nil
 }
 
 // keyError says which record's key the database refused. The batch could not, since the first bad
@@ -240,20 +238,16 @@ func keyError(ctx context.Context, tx pgx.Tx, t Table, raw []string, batch error
 
 // existingKeys is the set of canonical keys a statement over $1 returns.
 func existingKeys(ctx context.Context, tx pgx.Tx, sql string, keys []string) (map[string]bool, error) {
-	rows, err := tx.Query(ctx, sql, keys)
+	rows, _ := tx.Query(ctx, sql, keys)
+	found, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	out := map[string]bool{}
-	for rows.Next() {
-		var k string
-		if err := rows.Scan(&k); err != nil {
-			return nil, err
-		}
+	out := make(map[string]bool, len(found))
+	for _, k := range found {
 		out[k] = true
 	}
-	return out, rows.Err()
+	return out, nil
 }
 
 // plan sorts the records into an insert step and an update step, and says which step holds which

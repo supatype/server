@@ -19,10 +19,13 @@ type breakOn struct {
 	match func(sql string) bool
 	armed atomic.Bool
 	hits  atomic.Int32
+	// skip is how many matching statements pass before the next one is broken.
+	skip atomic.Int32
+	seen atomic.Int32
 }
 
 func (b *breakOn) TraceQueryStart(ctx context.Context, conn *pgx.Conn, d pgx.TraceQueryStartData) context.Context {
-	if b.armed.Load() && b.match(strings.ToLower(strings.TrimSpace(d.SQL))) {
+	if b.armed.Load() && b.match(strings.ToLower(strings.TrimSpace(d.SQL))) && b.seen.Add(1) > b.skip.Load() {
 		b.hits.Add(1)
 		_ = conn.PgConn().Conn().Close()
 	}

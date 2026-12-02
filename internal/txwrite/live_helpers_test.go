@@ -76,6 +76,13 @@ func newLive(t *testing.T) *live {
 	return l
 }
 
+// sub is l as seen by a subtest, so a failure ends the subtest and not the test around it.
+func (l *live) sub(t *testing.T) *live {
+	c := *l
+	c.t = t
+	return &c
+}
+
 func (l *live) exec(stmts ...string) {
 	l.t.Helper()
 	for _, s := range stmts {

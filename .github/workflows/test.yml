@@ -121,9 +121,12 @@ jobs:
           psql -v ON_ERROR_STOP=1 postgresql://supatype_admin:root@localhost:5433/supatype <<'SQL'
           DO $$ BEGIN
             IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'supatype_mcp_data') THEN
-              CREATE ROLE supatype_mcp_data LOGIN NOINHERIT PASSWORD 'root';
+              CREATE ROLE supatype_mcp_data LOGIN NOINHERIT;
             END IF;
           END $$;
+          -- The image (17.2.19 on) creates the role itself with no password unless SUPATYPE_MCP_DATA_PASSWORD
+          -- is set, so the password is set every time, not only when this step creates the role.
+          ALTER ROLE supatype_mcp_data PASSWORD 'root';
           GRANT authenticated TO supatype_mcp_data WITH SET TRUE, INHERIT FALSE;
           SQL
       # A second Valkey that refuses anyone but the supatype user with its

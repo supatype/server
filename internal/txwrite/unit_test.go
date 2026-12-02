@@ -101,6 +101,7 @@ func TestErrorMappingTable(t *testing.T) {
 		code   string
 	}{
 		{"serialization", pg("40001", ""), 503, CodeBusy},
+		{"too many connections for the login", pg("53300", ""), 503, CodeBusy},
 		{"deadlock", pg("40P01", ""), 503, CodeBusy},
 		{"lock not available", pg("55P03", ""), 503, CodeBusy},
 		{"statement timeout", pg("57014", ""), 504, CodeTimeout},

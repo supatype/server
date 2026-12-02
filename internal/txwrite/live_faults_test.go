@@ -41,11 +41,11 @@ func contains(part string) func(string) bool {
 // faultPool is a pool of one connection on dsn with the tracer installed. With checkOnConnect it has the
 // path's own AfterConnect; without it the first call checks the login itself, which is what happens to a
 // connection the pool handed over unchecked.
-func faultPool(l *live, dsn string, tr *breakOn, checkOnConnect bool) *pgxpool.Pool {
-	l.t.Helper()
+func faultPool(t *testing.T, l *live, dsn string, tr *breakOn, checkOnConnect bool) *pgxpool.Pool {
+	t.Helper()
 	cfg, err := pgxpool.ParseConfig(dsn)
 	if err != nil {
-		l.t.Fatal(err)
+		t.Fatal(err)
 	}
 	cfg.MaxConns = 1
 	cfg.ConnConfig.Tracer = tr
@@ -55,9 +55,11 @@ func faultPool(l *live, dsn string, tr *breakOn, checkOnConnect bool) *pgxpool.P
 	}
 	pool, err := pgxpool.NewWithConfig(context.Background(), cfg)
 	if err != nil {
-		l.t.Fatal(err)
+		t.Fatal(err)
 	}
-	l.t.Cleanup(pool.Close)
+	// Closed with the test that made it: the login allows 4 connections, and a pool left open for the
+	// whole parent test would hold one for every subtest.
+	t.Cleanup(pool.Close)
 	return pool
 }
 
@@ -80,8 +82,9 @@ func TestLiveBeginFailsCleanlyAtEachStatement(t *testing.T) {
 		"hook actor mark": contains("auth.emit_hook_actor()"),
 	} {
 		t.Run(name, func(t *testing.T) {
+			l := l.sub(t)
 			tr := &breakOn{match: match}
-			ex := l.executor(faultPool(l, l.dataDSN, tr, true), func(c *Config) { c.AcquireTimeout = 5e9 })
+			ex := l.executor(faultPool(t, l, l.dataDSN, tr, true), func(c *Config) { c.AcquireTimeout = 5e9 })
 			tx, err := l.begin(ex, false)
 			if err != nil {
 				t.Fatalf("an unarmed Begin failed: %v", err)
@@ -110,7 +113,7 @@ func TestLiveBeginFailsCleanlyAtEachStatement(t *testing.T) {
 func TestLiveAnUncheckedConnectionIsCheckedByTheFirstCall(t *testing.T) {
 	l := newLive(t)
 	refused := l.createLogin("p3tx_fault_super", "superuser")
-	ex := l.executor(faultPool(l, refused, &breakOn{match: contains("never")}, false))
+	ex := l.executor(faultPool(t, l, refused, &breakOn{match: contains("never")}, false))
 	_, err := l.begin(ex, false)
 	var login *LoginError
 	if !errors.As(err, &login) {
@@ -119,9 +122,10 @@ func TestLiveAnUncheckedConnectionIsCheckedByTheFirstCall(t *testing.T) {
 
 	for name, part := range map[string]string{"the login query": "pg_auth_members", "the role settings read": "pg_db_role_setting"} {
 		t.Run(name, func(t *testing.T) {
+			l := l.sub(t)
 			tr := &breakOn{match: contains(part)}
 			tr.armed.Store(true)
-			ex := l.executor(faultPool(l, l.dataDSN, tr, false))
+			ex := l.executor(faultPool(t, l, l.dataDSN, tr, false))
 			if _, err := l.begin(ex, false); err == nil || tr.hits.Load() == 0 {
 				t.Fatalf("Begin = %v after %d hits, want its failure", err, tr.hits.Load())
 			}
@@ -144,8 +148,9 @@ func TestLiveATransactionWhoseConnectionDiesIsDestroyed(t *testing.T) {
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
+			l := l.sub(t)
 			tr := &breakOn{match: c.match}
-			pool := faultPool(l, l.dataDSN, tr, true)
+			pool := faultPool(t, l, l.dataDSN, tr, true)
 			ex := l.executor(pool)
 			tx, err := l.begin(ex, false)
 			if err != nil {
@@ -179,8 +184,9 @@ func TestLiveReadFailsCleanlyAtEachStatement(t *testing.T) {
 		"commit":  func(s string) bool { return s == "commit" },
 	} {
 		t.Run(name, func(t *testing.T) {
+			l := l.sub(t)
 			tr := &breakOn{match: match}
-			ex := l.executor(faultPool(l, l.dataDSN, tr, true))
+			ex := l.executor(faultPool(t, l, l.dataDSN, tr, true))
 			if _, err := l.read(ex, alice, fn); err != nil {
 				t.Fatalf("an unarmed call failed: %v", err)
 			}
@@ -222,8 +228,9 @@ func TestLiveUpsertFailsCleanlyAtEachStatement(t *testing.T) {
 		"the first begin":   {func(s string) bool { return strings.HasPrefix(s, "begin") }, tbl},
 	} {
 		t.Run(name, func(t *testing.T) {
+			l := l.sub(t)
 			tr := &breakOn{match: c.match}
-			ex := l.executor(faultPool(l, l.dataDSN, tr, true))
+			ex := l.executor(faultPool(t, l, l.dataDSN, tr, true))
 			key := strings.ReplaceAll(name, " ", "_")
 			l.mustUpsert(ex, alice, tbl, `{"external_id":"`+key+`","title":"seed"}`)
 			tr.armed.Store(true)

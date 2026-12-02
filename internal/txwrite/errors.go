@@ -104,7 +104,9 @@ func mapError(err error, key, upsertConstraint string, mode mapMode) *Error {
 		return &Error{Status: http.StatusInternalServerError, Code: CodeInternal}
 	}
 	switch pg.Code {
-	case "40001", "40P01", "55P03":
+	// 53300: the login's own connection limit, which is the pool's size, so a connection another call has
+	// not finished closing is a reason to retry, not a fault of ours.
+	case "40001", "40P01", "55P03", "53300":
 		return errBusy()
 	case "57014":
 		return errTimeout()

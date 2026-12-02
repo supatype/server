@@ -2,6 +2,7 @@ package appmcp
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strings"
 	"sync/atomic"
@@ -250,7 +251,7 @@ func TestTheQuestionDoesNotRunTheDeleteAndIsAudited(t *testing.T) {
 		t.Errorf("a question carries no content and runs nothing: %+v, deletes %d", res, deletes(r))
 	}
 	entries := r.audit.all()
-	if last := entries[len(entries)-1]; last.Tool != "task_delete" || last.Result != resultAwaiting {
+	if last := entries[len(entries)-1]; last.Tool != "task_delete" || last.Result != "awaiting_confirmation" {
 		t.Errorf("audit = %+v", last)
 	}
 }
@@ -266,21 +267,59 @@ func TestConfirmStaysOptionalInTheSchema(t *testing.T) {
 	}
 }
 
-func TestConfirmNeedsAGatewayKeyToSignAState(t *testing.T) {
-	r := newRig(t, func(d *Deps) { d.Keys = nil })
-	r.gw.restBody = `[{"id":"n1"}]`
-	cs := r.connectAs(t, token(t, "u1", nil), clientOpts{version: newProtocol, handler: (&asked{}).handler(yes)})
-	res, err := deleteCall(cs, args{"id": "n1"})
-	if err != nil || !res.IsError || deletes(r) != 0 {
-		t.Errorf("without a key there is no state to sign, so the old refusal stands: %+v err %v", res, err)
-	}
-}
-
 func TestTheConfirmKeyIsNotTheCursorKey(t *testing.T) {
 	ts := toolSet{keys: mcpserver.FixedGatewayKey(gatewayKey)}
 	ck, _ := cursorKey(ts, testCaller)
 	sk, ok := confirmKey(ts, testCaller)
 	if !ok || string(ck) == string(sk) {
 		t.Error("a cursor and a confirmation state must not be signed with the same key")
+	}
+}
+
+func TestWithoutAGatewayKeyAnElicitingClientGetsTheOldRefusal(t *testing.T) {
+	ctx := context.WithValue(t.Context(), callInputKey{}, callInput{canElicit: true})
+	ts := toolSet{clock: time.Now}
+	_, err := ts.confirm(ctx, testCaller, "task_delete", toolArgs{}, "Delete?")
+	if err == nil || !strings.Contains(err.Error(), "confirm: true") {
+		t.Errorf("err = %v, want the refusal asking for confirm: true", err)
+	}
+	var p pendingInput
+	if errors.As(err, &p) {
+		t.Error("no key, so no state can be signed and no question may be sent")
+	}
+}
+
+func TestOnlyAFormCapableClientOnTheNewProtocolCanBeAsked(t *testing.T) {
+	form := &sdk.ClientCapabilities{Elicitation: &sdk.ElicitationCapabilities{Form: &sdk.FormElicitationCapabilities{}}}
+	urlOnly := &sdk.ClientCapabilities{Elicitation: &sdk.ElicitationCapabilities{URL: &sdk.URLElicitationCapabilities{}}}
+	empty := &sdk.ClientCapabilities{Elicitation: &sdk.ElicitationCapabilities{}}
+	cases := map[string]struct {
+		p    *sdk.InitializeParams
+		want bool
+	}{
+		"nil":              {nil, false},
+		"no capabilities":  {&sdk.InitializeParams{ProtocolVersion: newProtocol}, false},
+		"no elicitation":   {&sdk.InitializeParams{ProtocolVersion: newProtocol, Capabilities: &sdk.ClientCapabilities{}}, false},
+		"form, old":        {&sdk.InitializeParams{ProtocolVersion: oldProtocol, Capabilities: form}, false},
+		"form, new":        {&sdk.InitializeParams{ProtocolVersion: newProtocol, Capabilities: form}, true},
+		"empty means form": {&sdk.InitializeParams{ProtocolVersion: newProtocol, Capabilities: empty}, true},
+		"url only":         {&sdk.InitializeParams{ProtocolVersion: newProtocol, Capabilities: urlOnly}, false},
+	}
+	for name, c := range cases {
+		if got := canElicitForm(c.p); got != c.want {
+			t.Errorf("%s: canElicitForm = %v, want %v", name, got, c.want)
+		}
+	}
+}
+
+func TestAStateWithAnAlteredSignatureIsRefused(t *testing.T) {
+	key := []byte("k")
+	want := confirmPayload{V: confirmVersion, Sub: "u", Tool: "t", ArgsHash: "h", Exp: time.Now().Add(time.Minute).Unix()}
+	tok := sealConfirm(key, want)
+	if !stateMatches(key, tok, want, time.Now()) {
+		t.Fatal("a fresh state for the same call must match")
+	}
+	if stateMatches([]byte("other"), tok, want, time.Now()) {
+		t.Error("a state signed with another key must not match")
 	}
 }

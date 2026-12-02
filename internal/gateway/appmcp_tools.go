@@ -171,13 +171,7 @@ func (a *appMCP) callFunction(w http.ResponseWriter, call toolCall) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), toolFunctionTimeout)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, bytes.NewReader(call.body))
-	if err != nil {
-		utilities.WriteJSON(w, http.StatusBadGateway, map[string]string{"error": "upstream_unavailable"})
-		return
-	}
-	a.setFunctionHeaders(req.Header, call)
-	resp, err := a.toolHTTP.Do(req)
+	resp, err := a.sendToFunction(ctx, target, call)
 	if err != nil {
 		writeUpstreamFailure(w, err)
 		return
@@ -191,6 +185,17 @@ func (a *appMCP) callFunction(w http.ResponseWriter, call toolCall) {
 	w.Header().Set("Content-Type", contentTypeOf(resp.Header))
 	w.WriteHeader(resp.StatusCode)
 	_, _ = w.Write(answer)
+}
+
+// sendToFunction posts the arguments to the function. A request that cannot be built is answered as an
+// upstream that cannot be reached: the target was made from a parsed worker URL and an escaped name.
+func (a *appMCP) sendToFunction(ctx context.Context, target string, call toolCall) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, bytes.NewReader(call.body))
+	if err != nil {
+		return nil, err
+	}
+	a.setFunctionHeaders(req.Header, call)
+	return a.toolHTTP.Do(req)
 }
 
 // functionTarget is the URL of the function on the worker that serves it, as the invocation proxy resolves

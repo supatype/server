@@ -175,10 +175,7 @@ func (a *appMCP) bulkIdentity(r *http.Request, caller appCaller) (txwrite.Identi
 	if err != nil {
 		return txwrite.Identity{}, err
 	}
-	token, err := jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString([]byte(a.secret))
-	if err != nil {
-		return txwrite.Identity{}, err
-	}
+	token, _ := jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString([]byte(a.secret)) // an HMAC key is bytes: this cannot fail
 	forwarded := a.forwardWith(r, token, caller, &dataCall{})
 	return txwrite.Identity{
 		Claims: claims, ClientID: caller.clientID, RequestID: utilities.GetRequestID(r.Context()),

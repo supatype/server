@@ -117,7 +117,9 @@ func TestLiveAMissedLockIsExplainedAndTheExplanationCanFail(t *testing.T) {
 	l := newLive(t)
 	tbl := l.task(`create policy see_all on %s for select using (true)`)
 	l.exec(fmt.Sprintf(`insert into %s.%s (external_id, owner, title) values ('theirs', '%s', 'before')`, tbl.Schema, tbl.Name, bob))
-	classify := func(s string) bool { return strings.Contains(s, "= any($1::text[]::") && !strings.HasSuffix(s, "for update") }
+	classify := func(s string) bool {
+		return strings.Contains(s, "= any($1::text[]::") && !strings.HasSuffix(s, "for update")
+	}
 
 	_, err := l.upsert(l.executor(l.pool(1)), alice, tbl, `{"external_id":"theirs","title":"after"}`)
 	if e := answer(t, err); e.Status != http.StatusForbidden {

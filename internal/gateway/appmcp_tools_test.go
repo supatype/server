@@ -614,3 +614,33 @@ func TestNestingJustWithinTheLimitIsAccepted(t *testing.T) {
 		t.Error("nine levels were accepted")
 	}
 }
+
+// A function that never answers is given up on at the client's timeout and answered 504, with the caller's
+// connection freed. The test injects a short timeout where the route uses toolFunctionTimeout.
+func TestAFunctionThatNeverAnswersTimesOut(t *testing.T) {
+	if toolFunctionTimeout != 30*time.Second {
+		t.Fatalf("toolFunctionTimeout = %v, want 30s", toolFunctionTimeout)
+	}
+	release := make(chan struct{})
+	stub := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		select {
+		case <-release:
+		case <-time.After(10 * time.Second):
+		}
+	}))
+	defer stub.Close()
+	defer close(release)
+	m := toolManifest()
+	a := &appMCP{
+		cfg:         &config.Config{FunctionsWorkerURL: stub.URL},
+		manifestFor: func(*http.Request) *proxy.RouteManifest { return m },
+		toolHTTP:    &http.Client{Timeout: 150 * time.Millisecond},
+	}
+	req := httptest.NewRequest(http.MethodPost, "/app-mcp/tools/summarise_week", nil)
+	rec := httptest.NewRecorder()
+	start := time.Now()
+	a.callFunction(rec, toolCall{tool: m.MCPApp.Tools[0], token: "t", body: []byte(`{}`), req: req})
+	if rec.Code != http.StatusGatewayTimeout || bodyOf(rec.Body.Bytes())["error"] != "timeout" || time.Since(start) > 3*time.Second {
+		t.Errorf("status %d %s after %v, want 504 timeout quickly", rec.Code, rec.Body, time.Since(start))
+	}
+}

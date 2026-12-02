@@ -60,8 +60,7 @@ func toolsRig(t *testing.T, mutate func(*Deps)) *rig {
 
 // The server's tool list for the monorepo's manifest is the monorepo's golden list: names,
 // descriptions, input schemas, annotations and output schemas, for every tool but _bulk, which the
-// bulk upsert work adds. Two known differences remain on the generated delete tool, named below, and
-// nothing else may differ.
+// bulk upsert work adds. Nothing may differ.
 func TestTheToolListMatchesTheMonorepoGolden(t *testing.T) {
 	var golden []goldenTool
 	if err := json.Unmarshal(readFixture(t, "mcp-app-tools-golden.json"), &golden); err != nil {
@@ -85,7 +84,7 @@ func TestTheToolListMatchesTheMonorepoGolden(t *testing.T) {
 		if g, w := hintsOf(t, got.Annotations), hintsOf(t, want.Annotations); g != w {
 			t.Errorf("%s annotations = %s, want %s", want.Name, g, w)
 		}
-		if g, w := canonical(t, got.InputSchema), canonicalRaw(t, want.InputSchema); g != w && !isKnownDeleteDifference(want.Name, g, w) {
+		if g, w := canonical(t, got.InputSchema), canonicalRaw(t, want.InputSchema); g != w {
 			t.Errorf("%s input schema = %s, want %s", want.Name, g, w)
 		}
 		if want.OutputSchema != nil {
@@ -120,16 +119,6 @@ func inGolden(golden []goldenTool, name string) bool {
 		}
 	}
 	return false
-}
-
-// isKnownDeleteDifference is the one place the server and the monorepo's golden list disagree, kept
-// visible here so it cannot widen unseen. The monorepo derivation still lists delete's confirm as
-// required with its older wording; this server keeps confirm optional (spec 6.2), so a client that can
-// be asked is asked, and words it for the person who must answer.
-func isKnownDeleteDifference(name, got, want string) bool {
-	return name == "task_delete" &&
-		strings.Contains(want, `"required":["id","confirm"]`) && strings.Contains(got, `"required":["id"]`) &&
-		strings.Contains(want, "must be true: deleting cannot be undone")
 }
 
 func TestCustomToolsFollowTheScopesAndTheDeclaredHints(t *testing.T) {

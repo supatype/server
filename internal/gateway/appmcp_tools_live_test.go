@@ -337,3 +337,90 @@ func TestLiveToolPostgRESTDoesNotServeTheToolFunctions(t *testing.T) {
 		}
 	}
 }
+
+// R4.4: a view with security_invoker reads the table as the caller, so the table's row rule holds through
+// it. Alice sees her two rows and Bob's rule hides hers.
+func TestLiveToolAnInvokerViewKeepsTheRowRules(t *testing.T) {
+	l := newLiveTools(t, 2)
+	l.exec(`create view `+l.schema+`.task_view with (security_invoker = true) as select id, title from `+l.schema+`.task`,
+		`grant select on `+l.schema+`.task_view to authenticated`)
+	fn := l.fn("through_view", "", "sql", "stable", `select to_jsonb(v) from `+l.schema+`.task_view v order by id`)
+	a := l.rig(sqlTool("through_view", fn, nil, noInput, 4096, loggedInAccess))
+	alice := a.callTool(t, "through_view", `{}`, asUser(liveAlice))
+	if alice.Code != http.StatusOK || strings.Count(alice.Body.String(), `"title"`) != 2 || strings.Contains(alice.Body.String(), "bob one") {
+		t.Errorf("alice: status %d %s", alice.Code, alice.Body)
+	}
+	bob := a.callTool(t, "through_view", `{}`, asUser(liveBob))
+	if strings.Count(bob.Body.String(), `"title"`) != 1 || strings.Contains(bob.Body.String(), "alice") {
+		t.Errorf("bob: status %d %s", bob.Code, bob.Body)
+	}
+}
+
+// R4.2: a masked field read through a SQL tool comes back as it does through PostgREST for the same
+// caller: the owner's value, and null for everyone else's.
+func TestLiveToolAMaskedFieldComesBackMaskedAsOnREST(t *testing.T) {
+	rest := os.Getenv(livePostgRESTEnv)
+	if rest == "" {
+		t.Skip("set " + livePostgRESTEnv + " to compare with a real PostgREST")
+	}
+	l := newLiveTools(t, 2)
+	table := "public." + l.schema + "_masked"
+	l.exec(`create extension if not exists supatype_mask`,
+		`create table `+table+` (id int primary key, owner uuid, note text)`,
+		`insert into `+table+` values (1, '`+liveAlice+`', 'alice-note'), (2, '`+liveBob+`', 'bob-note')`,
+		`grant select on `+table+` to authenticated`,
+		`create function `+table+`_can_read(t `+table+`) returns boolean language sql stable as $$ select $1.owner = auth.uid() $$`,
+		`security label for supatype on column `+table+`.note is 'MASK READ `+table+`_can_read'`,
+		`notify pgrst, 'reload schema'`)
+	t.Cleanup(func() { l.exec(`drop table if exists ` + table + ` cascade`) })
+	fn := l.fn("masked", "", "sql", "stable", `select to_jsonb(t) - 'owner' from `+table+` t order by id`)
+	a := l.rig(sqlTool("masked", fn, nil, noInput, 4096, loggedInAccess))
+	time.Sleep(time.Second)
+	for _, sub := range []string{liveAlice, liveBob} {
+		viaTool := notesOf(t, a.callTool(t, "masked", `{}`, asUser(sub)).Body.Bytes())
+		viaREST := notesOf(t, getFromPostgREST(t, rest, "/"+strings.TrimPrefix(table, "public.")+"?select=id,note&order=id", sub))
+		if fmt.Sprint(viaTool) != fmt.Sprint(viaREST) || len(viaTool) != 2 {
+			t.Errorf("%s: tool %v, REST %v", sub, viaTool, viaREST)
+		}
+		own := map[string]int{liveAlice: 1, liveBob: 2}[sub]
+		other := 3 - own
+		if viaTool[own] == nil || viaTool[other] != nil {
+			t.Errorf("%s: the owner's note should show and the other's be null: %v", sub, viaTool)
+		}
+	}
+}
+
+// notesOf reads id and note out of a JSON array of rows.
+func notesOf(t *testing.T, body []byte) map[int]any {
+	t.Helper()
+	var rows []struct {
+		ID   int `json:"id"`
+		Note any `json:"note"`
+	}
+	if err := json.Unmarshal(body, &rows); err != nil {
+		t.Fatalf("%s: %v", body, err)
+	}
+	out := map[int]any{}
+	for _, r := range rows {
+		out[r.ID] = r.Note
+	}
+	return out
+}
+
+func getFromPostgREST(t *testing.T, base, path, sub string) []byte {
+	t.Helper()
+	token, err := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{"role": "authenticated", "sub": sub, "exp": time.Now().Add(time.Hour).Unix()}).
+		SignedString([]byte(livePostgRESTKey))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, _ := http.NewRequest(http.MethodGet, base+path, nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	body, _ := io.ReadAll(resp.Body)
+	return body
+}

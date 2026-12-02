@@ -75,9 +75,8 @@ type rejectionBody struct {
 	Message string `json:"message"`
 }
 
-// runValidators calls every declared field validator for this write.
-//
-// Returns false when the write must not proceed, having already written the response.
+// runValidators is validateFields for a request that answers over HTTP: it writes the refusal, if
+// any, and reports whether the write may go on.
 func runValidators(
 	w http.ResponseWriter,
 	req *http.Request,
@@ -87,6 +86,23 @@ func runValidators(
 	log *logrus.Entry,
 	depth int,
 ) bool {
+	refusal := validateFields(req, target, body, opts, log, depth)
+	if refusal != nil {
+		refusal.write(w)
+	}
+	return refusal == nil
+}
+
+// validateFields calls every declared field validator for this write. It returns the refusal the
+// caller must answer with, or nil when the write may go on.
+func validateFields(
+	req *http.Request,
+	target Target,
+	body []byte,
+	opts Options,
+	log *logrus.Entry,
+	depth int,
+) *Refusal {
 	for _, field := range target.ValidatorFields {
 		cfg := target.Validators[field]
 		view := HookConfigView{TimeoutMs: cfg.TimeoutMs, OnUnavailable: cfg.OnUnavailable}
@@ -103,9 +119,8 @@ func runValidators(
 
 		url, err := opts.ResolveURL(req, cfg.Function)
 		if err != nil {
-			_, ok := unavailable(w, view, validatorEvent, "resolving the function URL: "+err.Error(), fieldLog)
-			if !ok {
-				return false
+			if _, refusal := unavailableRefusal(view, validatorEvent, "resolving the function URL: "+err.Error(), fieldLog); refusal != nil {
+				return refusal
 			}
 			continue
 		}
@@ -120,9 +135,8 @@ func runValidators(
 				User:      opts.Claims(req),
 			})
 			if err != nil {
-				_, ok := unavailable(w, view, validatorEvent, "encoding the payload: "+err.Error(), fieldLog)
-				if !ok {
-					return false
+				if _, refusal := unavailableRefusal(view, validatorEvent, "encoding the payload: "+err.Error(), fieldLog); refusal != nil {
+					return refusal
 				}
 				break
 			}
@@ -131,16 +145,15 @@ func runValidators(
 			switch outcome.Kind {
 			case OutcomeReject:
 				fieldLog.WithField("status", outcome.Status).Info("field validator rejected the write")
-				writeFieldRejection(w, field, outcome)
-				return false
+				return fieldRefusal(field, outcome)
 			case OutcomeUnavailable:
-				if _, ok := unavailable(w, view, validatorEvent, outcome.Reason, fieldLog); !ok {
-					return false
+				if _, refusal := unavailableRefusal(view, validatorEvent, outcome.Reason, fieldLog); refusal != nil {
+					return refusal
 				}
 			}
 		}
 	}
-	return true
+	return nil
 }
 
 // validatorEvent is the event name a validator sees, and the key `RejectsWhenUnavailable` reads.
@@ -156,6 +169,11 @@ const validatorEvent = EventBeforeValidate
 // The validator's own body is preferred when it already names a field, so a handler that wants to
 // say something more specific is not overwritten by this.
 func writeFieldRejection(w http.ResponseWriter, field string, outcome Outcome) {
+	fieldRefusal(field, outcome).write(w)
+}
+
+// fieldRefusal is writeFieldRejection's answer as a value.
+func fieldRefusal(field string, outcome Outcome) *Refusal {
 	status := outcome.Status
 	if status == 0 {
 		status = http.StatusUnprocessableEntity
@@ -166,10 +184,7 @@ func writeFieldRejection(w http.ResponseWriter, field string, outcome Outcome) {
 		var existing rejectionBody
 		if err := json.Unmarshal(outcome.Body, &existing); err == nil {
 			if existing.Field != "" {
-				w.Header().Set("Content-Type", "application/json")
-				w.WriteHeader(status)
-				_, _ = w.Write(outcome.Body)
-				return
+				return &Refusal{Status: status, Body: outcome.Body, Field: field}
 			}
 			message = utilities.FirstNonEmpty(existing.Message, existing.Error)
 		}
@@ -180,7 +195,5 @@ func writeFieldRejection(w http.ResponseWriter, field string, outcome Outcome) {
 
 	// Three strings, so this cannot fail to encode.
 	encoded, _ := json.Marshal(rejectionBody{Error: message, Field: field, Message: message})
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_, _ = w.Write(encoded)
+	return &Refusal{Status: status, Body: encoded, Field: field}
 }

@@ -117,3 +117,16 @@ func TestAFunctionToolTokenRefusesWhatAnyAppTokenRefuses(t *testing.T) {
 		t.Errorf("no scopes must be an empty list, got %v", scopes)
 	}
 }
+
+// A caller with no claims has nothing to mint a token from, for any of the app MCP's tokens.
+func TestNoCallerClaimsMintNothing(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	for _, claims := range []jwt.MapClaims{nil, {}} {
+		if _, err := MintAppMCPUserToken(toolTestSecret, "authenticated", claims, now); err == nil {
+			t.Error("a user token was minted from no claims")
+		}
+		if _, err := MintAppMCPToolToken(toolTestSecret, "authenticated", claims, "t", nil, now); err == nil {
+			t.Error("a tool token was minted from no claims")
+		}
+	}
+}

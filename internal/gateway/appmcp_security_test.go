@@ -29,7 +29,10 @@ func TestAFunctionIsCalledWithATokenNamingItsToolAndScopes(t *testing.T) {
 	r := newToolRig(t, nil)
 	rec := r.callToolAs(t, "summarise_week", `{}`, signApp(t, appClaims(
 		withScope("mcp:read mcp:write"),
-		func(c jwt.MapClaims) { c[studioauth.AppMCPToolClaim] = "admin_report"; c[studioauth.AppMCPScopesClaim] = []string{"mcp:admin"} },
+		func(c jwt.MapClaims) {
+			c[studioauth.AppMCPToolClaim] = "admin_report"
+			c[studioauth.AppMCPScopesClaim] = []string{"mcp:admin"}
+		},
 	)))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status %d %s", rec.Code, rec.Body)
@@ -153,5 +156,35 @@ func TestTheOneTransactionPathIsBuiltWithHooksForBulkAndSQLTools(t *testing.T) {
 	}
 	if (&Deps{Config: &config.Config{}, TxWrite: ex}).txExecutor() != ex {
 		t.Error("an executor given to Deps is replaced")
+	}
+}
+
+// L5: a manifest that asks for more output than the ceiling, or for none, is read to the ceiling or the
+// default. A function's answer is never buffered past it.
+func TestAToolOutputCapIsKeptWithinTheCeiling(t *testing.T) {
+	for cap, want := range map[int]int{0: 131072, -5: 131072, 1: 1, 1000: 1000, 131072: 131072, 1 << 30: 131072} {
+		if got := (toolCall{tool: proxy.AppMCPTool{MaxOutputBytes: cap}}).maxOutput(); got != want {
+			t.Errorf("max_output_bytes %d is read to %d, want %d", cap, got, want)
+		}
+	}
+	r := newToolRig(t, func(m *proxy.RouteManifest) {
+		for i := range m.MCPApp.Tools {
+			m.MCPApp.Tools[i].MaxOutputBytes = 1 << 30
+		}
+	})
+	r.worker.body = strings.Repeat("x", 400_000)
+	rec := r.callTool(t, "summarise_week", `{}`)
+	if rec.Code != http.StatusOK || rec.Body.Len() > 131072+1 {
+		t.Errorf("status %d, %d bytes answered for a tool that asked for a gigabyte, want at most the ceiling", rec.Code, rec.Body.Len())
+	}
+}
+
+// A caller whose role is not the end user's cannot be minted a tool token: the call is refused, and the
+// function is not reached.
+func TestAToolCallByAnotherRoleIsRefusedBeforeTheFunction(t *testing.T) {
+	r := newToolRig(t, nil)
+	rec := r.callTool(t, "summarise_week", `{}`, func(c jwt.MapClaims) { c["role"] = "service_role" })
+	if rec.Code != http.StatusForbidden || len(r.worker.seen()) != 0 {
+		t.Errorf("status %d %s, function calls %d, want 403 and none", rec.Code, rec.Body, len(r.worker.seen()))
 	}
 }

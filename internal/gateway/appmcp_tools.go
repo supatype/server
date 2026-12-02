@@ -43,8 +43,6 @@ const (
 	toolFunctionTimeout = 13 * time.Second
 	// sqlToolSchema is the one schema a SQL tool's function may live in.
 	sqlToolSchema = "supatype_mcp"
-	// defaultToolOutput is max_output_bytes when a manifest names none.
-	defaultToolOutput = 131072
 )
 
 func buildAppMCPTool(d *Deps) http.Handler { return d.appMCP().callerHandler(respondTool) }
@@ -131,12 +129,10 @@ type toolCall struct {
 	req  *http.Request
 }
 
-func (t toolCall) maxOutput() int {
-	if t.tool.MaxOutputBytes > 0 {
-		return t.tool.MaxOutputBytes
-	}
-	return defaultToolOutput
-}
+// maxOutput is the byte cap of this call: the manifest's, kept in 1..txwrite.MaxOutputBytes. The CLI holds
+// the same ceiling, but a manifest edited by hand must not make the gateway buffer a function's answer
+// without limit (review L5).
+func (t toolCall) maxOutput() int { return txwrite.ClampOutput(t.tool.MaxOutputBytes) }
 
 // readToolInput reads the body, capped, and judges it against the tool's input schema (step 4).
 func (a *appMCP) readToolInput(w http.ResponseWriter, r *http.Request, tool proxy.AppMCPTool) (map[string]json.RawMessage, []byte, bool) {

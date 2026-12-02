@@ -71,21 +71,46 @@ func TestOnlyAFunctionToolTokenNamesATool(t *testing.T) {
 	}
 }
 
-// H1: a client cannot get the claim into a token the data plane or a function accepts. A token carrying it
-// is refused on the routes into functions and the data API, as any reserved claim is.
-func TestATokenCarryingTheToolClaimIsRefusedOnTheDataPlane(t *testing.T) {
+// H1: a function tool runs as the signed-in user and calls the data API with the bearer it was given. The
+// tool claim in that token is inert there: the call is let through with the token as it is, while a token
+// carrying any other reserved claim, or a look-alike of this one, is still refused.
+func TestTheToolClaimIsInertOnTheDataPlaneAndEveryOtherReservedClaimIsRefused(t *testing.T) {
 	r := newRig(t, "dev")
-	forged, err := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{
-		"sub": "u1", "role": "authenticated", "aud": "authenticated", "exp": time.Now().Add(time.Hour).Unix(),
-		studioauth.AppMCPToolClaim: "refund_order",
-	}).SignedString([]byte(testJWTSecret))
+	sign := func(extra map[string]any) string {
+		claims := jwt.MapClaims{"sub": "u1", "role": "authenticated", "aud": "authenticated", "exp": time.Now().Add(time.Hour).Unix()}
+		for k, v := range extra {
+			claims[k] = v
+		}
+		tok, err := jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString([]byte(testJWTSecret))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return tok
+	}
+	minted, err := studioauth.MintAppMCPToolToken(testJWTSecret, "authenticated",
+		jwt.MapClaims{"sub": "u1", "role": "authenticated", "exp": time.Now().Add(time.Hour).Unix()}, "refund_order", []string{"mcp:read"}, time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, path := range []string{"/functions/v1/echo", "/rest/v1/task", "/storage/v1/object/b/o"} {
-		rec := r.do(http.MethodPost, path, func(req *http.Request) { req.Header.Set("Authorization", "Bearer "+forged) })
-		if rec.Code != http.StatusUnauthorized || !strings.Contains(rec.Body.String(), "reserved_claim") {
-			t.Errorf("%s: %d %s, want 401 reserved_claim", path, rec.Code, rec.Body)
+	for _, path := range []string{"/functions/v1/echo", "/rest/v1/task"} {
+		rec := r.do(http.MethodPost, path, func(req *http.Request) { req.Header.Set("Authorization", "Bearer "+minted) })
+		if rec.Code == http.StatusUnauthorized {
+			t.Errorf("%s: a minted function-tool token was refused: %s", path, rec.Body)
+		}
+		got, ok := r.lastHit()
+		if !ok || got.header.Get("Authorization") != "Bearer "+minted {
+			t.Errorf("%s: the upstream did not get the token as it was (reached %v)", path, ok)
+		}
+		for name, extra := range map[string]map[string]any{
+			"another reserved claim":   {"supatype_studio": "read"},
+			"both":                     {studioauth.AppMCPToolClaim: "t", "supatype_studio": "read"},
+			"an upper case look-alike": {"SUPATYPE_MCP_TOOL": "t"},
+			"a longer name":            {"supatype_mcp_tool_x": "t"},
+		} {
+			rec := r.do(http.MethodPost, path, func(req *http.Request) { req.Header.Set("Authorization", "Bearer "+sign(extra)) })
+			if rec.Code != http.StatusUnauthorized || !strings.Contains(rec.Body.String(), "reserved_claim") {
+				t.Errorf("%s with %s: %d %s, want 401 reserved_claim", path, name, rec.Code, rec.Body)
+			}
 		}
 	}
 }

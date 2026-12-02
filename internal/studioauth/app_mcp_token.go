@@ -52,9 +52,10 @@ func AppMCPUserClaims(wantAud string, caller jwt.MapClaims, now time.Time) (jwt.
 // AppMCPToolClaim names the tool a function's token was minted for. It is in the reserved `supatype_`
 // namespace, so every other issuer drops it or refuses it: MintAppMCPUserToken and mintStudioToken scrub
 // it from a caller's claims, the sign-in server refuses a custom access token hook that sets it, and the
-// data plane refuses a token that carries it (studioctx.RefuseForgedClaim). Only MintAppMCPToolToken puts
+// data plane lets it through as an inert claim (studioctx.ToolClaim), so a function can call the data API as the
+// user with the token it was given. Only MintAppMCPToolToken puts
 // it in a token.
-const AppMCPToolClaim = "supatype_mcp_tool"
+const AppMCPToolClaim = studioctx.ToolClaim
 
 // AppMCPScopesClaim carries the MCP scopes the caller's grant holds, as a list, in a function's token.
 const AppMCPScopesClaim = "scopes"

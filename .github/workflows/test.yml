@@ -114,6 +114,18 @@ jobs:
         run: psql -f hack/init_postgres.sql postgresql://postgres:root@localhost:55440/postgres
       - name: Run migrations
         run: make migrate_dev
+      # The app MCP's data login: a member of authenticated and of nothing else. The released image does
+      # not carry it yet, so it is made here, on the Supatype image the live txwrite tests run against.
+      - name: Create the app MCP data login
+        run: |
+          psql -v ON_ERROR_STOP=1 postgresql://supatype_admin:root@localhost:5433/supatype <<'SQL'
+          DO $$ BEGIN
+            IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'supatype_mcp_data') THEN
+              CREATE ROLE supatype_mcp_data LOGIN NOINHERIT PASSWORD 'root';
+            END IF;
+          END $$;
+          GRANT authenticated TO supatype_mcp_data WITH SET TRUE, INHERIT FALSE;
+          SQL
       # A second Valkey that refuses anyone but the supatype user with its
       # password, as pg_keyspace does. It is a step rather than a service
       # because a service cannot be given server arguments. Without it the
@@ -144,6 +156,11 @@ jobs:
           # The image's superuser, as the gateway's admin connection is.
           SUPATYPE_SECSQL_DSN: postgresql://supatype_admin:root@localhost:5433/supatype
           SUPATYPE_SECSQL_EDITOR_PASSWORD: editor
+          # The live tests of the app MCP's transaction path (internal/txwrite, the gateway's bulk and tool
+          # routes, the change log) run on the same Supatype image. The parity tests that compare with a
+          # real PostgREST stay off here: they need SUPATYPE_LIVE_TXWRITE_POSTGREST and skip without it.
+          SUPATYPE_LIVE_TXWRITE_ADMIN_DSN: postgresql://supatype_admin:root@localhost:5433/supatype
+          SUPATYPE_LIVE_TXWRITE_DATA_DSN: postgresql://supatype_mcp_data:root@localhost:5433/supatype
         run: make test
       - name: Cleanup coverage
         run: |

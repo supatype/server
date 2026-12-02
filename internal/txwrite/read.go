@@ -23,7 +23,7 @@ type ReadCall struct {
 	Identity Identity
 	Function pgx.Identifier // {"supatype_mcp", name}, from the manifest only
 	Args     []Arg
-	MaxBytes int // max_output_bytes; 0 means DefaultMaxBytes
+	MaxBytes int // max_output_bytes; 0 means DefaultMaxBytes, and no call is read past MaxOutputBytes
 	MaxRows  int // hard ceiling; 0 means DefaultMaxRows
 }
 
@@ -35,8 +35,10 @@ type ReadResult struct {
 }
 
 const (
-	// DefaultMaxBytes is used when a call names no cap.
+	// DefaultMaxBytes is used when a call names no cap, and MaxOutputBytes is the most any call may ask for
+	// (the CLI's own ceiling, review L5): a manifest edited by hand cannot make the gateway buffer more.
 	DefaultMaxBytes = 131072
+	MaxOutputBytes  = 131072
 	// DefaultMaxRows is the ceiling sqlrunner uses for Studio SQL.
 	DefaultMaxRows = 10000
 	// fetchBatch is how many rows one FETCH asks for, so a result is never read far past the cap.
@@ -103,17 +105,14 @@ func (e *Executor) readCursor(ctx context.Context, call ReadCall, sql string, ar
 // drain fetches batches until the cap is passed or the cursor is empty. The cursor holds one row more
 // than MaxRows, so reaching MaxRows exactly is told apart from being cut by it.
 func drain(ctx context.Context, tx *Tx, call ReadCall) (ReadResult, error) {
-	maxBytes, maxRows := call.MaxBytes, call.MaxRows
-	if maxBytes <= 0 {
-		maxBytes = DefaultMaxBytes
-	}
+	maxBytes, maxRows := ClampOutput(call.MaxBytes), call.MaxRows
 	if maxRows <= 0 {
 		maxRows = DefaultMaxRows
 	}
 	var res ReadResult
-	used := 0
+	used, widest := 0, 0
 	for {
-		batch, err := fetch(ctx, tx)
+		batch, err := fetch(ctx, tx, batchRows(maxBytes-used, widest))
 		if err != nil {
 			return ReadResult{}, err
 		}
@@ -127,6 +126,7 @@ func drain(ctx context.Context, tx *Tx, call ReadCall) (ReadResult, error) {
 				continue
 			}
 			used += len(row)
+			widest = max(widest, len(row))
 			res.Rows = append(res.Rows, row)
 		}
 		if res.Cut {
@@ -135,10 +135,30 @@ func drain(ctx context.Context, tx *Tx, call ReadCall) (ReadResult, error) {
 	}
 }
 
-// fetch reads one batch. Simple protocol, so the result description is never cached against a cursor
-// whose shape changes from call to call.
-func fetch(ctx context.Context, tx *Tx) ([]json.RawMessage, error) {
-	rows, err := tx.Pgx().Query(ctx, "FETCH FORWARD "+strconv.Itoa(fetchBatch)+" FROM "+cursorName, pgx.QueryExecModeSimpleProtocol)
+// ClampOutput is the byte cap a call is read to: its own, when it names one in 1..MaxOutputBytes, and
+// otherwise the default or the ceiling.
+func ClampOutput(n int) int {
+	if n <= 0 {
+		return DefaultMaxBytes
+	}
+	return min(n, MaxOutputBytes)
+}
+
+// batchRows is how many rows the next FETCH asks for: one while no row has been seen, then as many of the
+// widest row seen so far as the remaining budget holds, so a small cap or a wide row means a small batch
+// and what is held in memory stays near the cap, not near fetchBatch times a row (review L5). A row is read
+// whole before its size is known, so one row wider than all before it can still pass the cap by its own size.
+func batchRows(remaining, widest int) int {
+	if widest <= 0 {
+		return 1
+	}
+	return max(1, min(fetchBatch, remaining/widest))
+}
+
+// fetch reads one batch of n rows. Simple protocol, so the result description is never cached against a
+// cursor whose shape changes from call to call.
+func fetch(ctx context.Context, tx *Tx, n int) ([]json.RawMessage, error) {
+	rows, err := tx.Pgx().Query(ctx, "FETCH FORWARD "+strconv.Itoa(n)+" FROM "+cursorName, pgx.QueryExecModeSimpleProtocol)
 	if err != nil {
 		return nil, err
 	}

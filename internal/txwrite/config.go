@@ -78,6 +78,8 @@ type Executor struct {
 	after  *modelhooks.AfterRows
 	// pending counts the after hooks of committed writes that are still being called.
 	pending sync.WaitGroup
+	// slots holds each caller to one data pool connection at a time.
+	slots userSlots
 }
 
 // Option adds to an Executor what Config cannot carry.
@@ -123,3 +125,8 @@ func (e *Executor) Available() error {
 	}
 	return nil
 }
+
+// HooksWired reports whether writes through this executor run the project's validators and hooks (see
+// WithHooks). The gateway's tests use it to pin that the one executor both bulk calls and SQL tools run on
+// is built with them, since an executor built without them writes without any rule the REST path enforces.
+func (e *Executor) HooksWired() bool { return e != nil && e.runner != nil }

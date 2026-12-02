@@ -19,8 +19,10 @@ import (
 //
 //	docker network create p3tx-net
 //	docker run -d --name p3tx-pg --network p3tx-net -e POSTGRES_PASSWORD=pw supatype/postgres:17.2.18
+//	# the data pool's login: a member of authenticated and of nothing else (review M1)
+//	psql postgres://supatype_admin:pw@p3tx-pg:5432/postgres \n//	  -c "create role supatype_mcp_data login noinherit password 'pw'" \n//	  -c "grant authenticated to supatype_mcp_data with set true, inherit false"
 //	SUPATYPE_LIVE_TXWRITE_ADMIN_DSN=postgres://supatype_admin:pw@p3tx-pg:5432/postgres \
-//	SUPATYPE_LIVE_TXWRITE_DATA_DSN=postgres://authenticator:pw@p3tx-pg:5432/postgres \
+//	SUPATYPE_LIVE_TXWRITE_DATA_DSN=postgres://supatype_mcp_data:pw@p3tx-pg:5432/postgres \
 //	  go test ./internal/txwrite -run Live
 //
 // T8 also needs PostgREST on the same network and SUPATYPE_LIVE_TXWRITE_POSTGREST=http://p3tx-pr:3000.

@@ -48,6 +48,8 @@ type Tx struct {
 	conn   *pgxpool.Conn
 	done   bool
 	broken bool
+	// release gives back the caller's one-connection slot (userSlots) once the connection is returned.
+	release func()
 }
 
 // Pgx is the underlying transaction, for the statements of the caller's own plan.
@@ -100,6 +102,9 @@ func (t *Tx) Close() {
 		cancel()
 	}
 	t.conn.Release()
+	if t.release != nil {
+		t.release()
+	}
 }
 
 // acquire takes a connection within AcquireTimeout. A call that waits longer answers busy, and a
@@ -127,15 +132,22 @@ func (e *Executor) Begin(ctx context.Context, id Identity, opts BeginOptions) (*
 	if role, _ := id.Claims["role"].(string); role != AppRole {
 		return nil, &Error{Status: 403, Code: CodeForbidden, Message: "the call does not run as " + AppRole}
 	}
+	release, err := e.takeSlot(ctx, id)
+	if err != nil {
+		return nil, err
+	}
 	conn, err := e.acquire(ctx)
 	if err != nil {
+		release()
 		return nil, err
 	}
 	t, err := e.begin(ctx, conn, id, opts)
 	if err != nil {
 		conn.Release()
+		release()
 		return nil, err
 	}
+	t.release = release
 	return t, nil
 }
 
@@ -153,6 +165,10 @@ func (e *Executor) begin(ctx context.Context, conn *pgxpool.Conn, id Identity, o
 		return nil, err
 	}
 	t := &Tx{tx: tx, conn: conn}
+	if _, err := tx.Exec(ctx, resetSessionSQL, pgx.QueryExecModeSimpleProtocol); err != nil {
+		t.Close()
+		return nil, err
+	}
 	settings, err := e.settings(id, opts, info)
 	if err != nil {
 		t.Close()
@@ -182,6 +198,18 @@ func destroyOnError(conn *pgxpool.Conn, err error) error {
 	conn.Release()
 	return err
 }
+
+// resetSessionSQL is the first statement of every transaction (review L2). Project code that runs under
+// the caller (a trigger, a policy function, a SQL tool's helper) can `SET` or `set_config(..., false)` a
+// session-level value, and it would stay on the pooled connection for the next caller's transaction, where
+// a policy reading it with current_setting() would trust it. RESET ALL puts every setting back to what the
+// login started with, so no caller starts from another's. It is chosen over DISCARD ALL, which also drops
+// the prepared statements pgx caches on the connection, and over a reset when the connection is released,
+// because it holds however the last holder ended and is valid on a pooler in transaction mode, where there
+// is no stable connection to release into. `role` and `session_authorization` are exempt from RESET ALL
+// and are not needed: role is set locally just after, and a login that is not a superuser cannot change
+// its session authorization.
+const resetSessionSQL = "RESET ALL"
 
 type setting struct{ name, value string }
 
@@ -259,4 +287,20 @@ func settingsArgs(s []setting) []any {
 		args = append(args, kv.name, kv.value)
 	}
 	return args
+}
+
+// takeSlot waits up to AcquireTimeout for the caller's one connection slot (review M5). A caller whose
+// previous call still holds it answers busy, as one that cannot get a pool connection does, so the pool
+// is never held by one user and the MCP is told to retry after a second.
+func (e *Executor) takeSlot(ctx context.Context, id Identity) (func(), error) {
+	actx, cancel := context.WithTimeout(ctx, e.cfg.AcquireTimeout)
+	defer cancel()
+	release, err := e.slots.take(actx, slotKey(id, e.cfg.ProjectRef))
+	if err == nil {
+		return release, nil
+	}
+	if ctx.Err() == nil {
+		return nil, errBusy()
+	}
+	return nil, err
 }

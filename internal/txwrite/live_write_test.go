@@ -329,7 +329,8 @@ func TestLiveT17ConcurrentCallsOverASmallPool(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			_, err := l.upsert(ex, alice, tbl, fmt.Sprintf(`{"external_id":"k%d","title":"t"}`, i))
+			// One user holds one connection (M5), so each call is its own user and it is the pool that runs out.
+			_, err := l.upsert(ex, fmt.Sprintf("00000000-0000-0000-0000-%012d", i), tbl, fmt.Sprintf(`{"external_id":"k%d","title":"t"}`, i))
 			mu.Lock()
 			defer mu.Unlock()
 			switch e, isErr := err.(*Error); {

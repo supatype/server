@@ -404,6 +404,21 @@ type Config struct {
 	// SQLDSN, as self-host does.
 	ChangeLogDatabaseURL string `envconfig:"SUPATYPE_CHANGELOG_DATABASE_URL"`
 
+	// DataDatabaseURL is the DSN of the app MCP's transaction path (internal/txwrite): the project
+	// database as `authenticator`, the login PostgREST uses, so every statement runs as the caller
+	// after SET LOCAL ROLE and a missed switch reaches no table. It has no fallback: SQLDSN, the
+	// editor and DatabaseURL are owner, admin or BYPASSRLS logins, so with this empty the path is off
+	// and its routes answer 503 tx_path_unavailable.
+	DataDatabaseURL string `envconfig:"SUPATYPE_DATA_DATABASE_URL"`
+
+	// DataExtraSearchPath is PostgREST's db-extra-search-path as the deployment gave it to PostgREST,
+	// comma separated. The transaction path appends it to the profile schema, as PostgREST does.
+	DataExtraSearchPath string `envconfig:"SUPATYPE_DATA_EXTRA_SEARCH_PATH"`
+
+	// DataPoolMaxConns bounds the transaction path's own pool. 4 by default; a deployment on a tier
+	// with a small connection budget (Cloud Free) sets 2.
+	DataPoolMaxConns int `envconfig:"SUPATYPE_DATA_POOL_MAX_CONNS" default:"4"`
+
 	// DatabaseURL is the generic DSN fallback. The auth service reads the same
 	// variable through its own configuration, which is one of the connection
 	// paths this refactor collapses.
@@ -452,6 +467,9 @@ func Load() (*Config, error) {
 	}
 	if err := cfg.validateStudioRole(); err != nil {
 		return nil, err
+	}
+	if cfg.DataPoolMaxConns < 1 {
+		return nil, fmt.Errorf("config: SUPATYPE_DATA_POOL_MAX_CONNS must be at least 1, got %d", cfg.DataPoolMaxConns)
 	}
 	return &cfg, nil
 }
@@ -633,6 +651,21 @@ func (c *Config) SQLEditorDSN() string {
 // variable when it is set, and SQLDSN otherwise.
 func (c *Config) ChangeLogDSN() string {
 	return dsnOr(c.ChangeLogDatabaseURL, c.SQLDSN())
+}
+
+// DataDSN is the connection string of the transaction path, or "" when the path is off. Unlike the
+// others it has no fallback (see DataDatabaseURL).
+func (c *Config) DataDSN() string { return strings.TrimSpace(c.DataDatabaseURL) }
+
+// DataExtraSearchPathList is DataExtraSearchPath split on commas, trimmed, blanks dropped.
+func (c *Config) DataExtraSearchPathList() []string {
+	var out []string
+	for _, part := range strings.Split(c.DataExtraSearchPath, ",") {
+		if part = strings.TrimSpace(part); part != "" {
+			out = append(out, part)
+		}
+	}
+	return out
 }
 
 // dsnOr is dsn trimmed, or fallback when dsn is blank.

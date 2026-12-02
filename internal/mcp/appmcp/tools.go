@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strings"
 
 	"github.com/supatype/server/internal/mcp/mcpserver"
 )
@@ -181,13 +182,15 @@ func deleteSpec(ts toolSet, c mcpserver.Caller, m Model) toolSpec {
 		run: func(ctx context.Context, a toolArgs) (any, error) {
 			allowed := m.Key
 			if m.ConfirmDelete {
-				if err := requireConfirm(a); err != nil {
-					return nil, err
-				}
-				allowed = append(append([]string{}, m.Key...), "confirm")
+				allowed = append(append([]string{}, m.Key...), confirmField)
 			}
 			if err := a.only(allowed...); err != nil {
 				return nil, err
+			}
+			if m.ConfirmDelete {
+				if done, err := confirmDelete(ctx, ts, c, m, a); done != nil || err != nil {
+					return done, err
+				}
 			}
 			row, err := oneRecord(ctx, ts, c, m, http.MethodDelete, a, nil, returnRows())
 			return map[string]any{"deleted": row}, err
@@ -195,15 +198,26 @@ func deleteSpec(ts toolSet, c mcpserver.Caller, m Model) toolSpec {
 	}
 }
 
-func requireConfirm(a toolArgs) error {
-	var confirm bool
-	if err := a.decode("confirm", &confirm); err != nil {
-		return err
+// confirmDelete asks for the person's yes to a delete. A non-nil answer ends the call without
+// deleting: the person said no. A nil answer and nil error means go ahead.
+func confirmDelete(ctx context.Context, ts toolSet, c mcpserver.Caller, m Model, a toolArgs) (any, error) {
+	key, err := keyValues(m, a)
+	if err != nil {
+		return nil, err
 	}
-	if !confirm {
-		return errors.New("deleting cannot be undone: ask the user, then call again with confirm: true")
+	parts := make([]string, len(m.Key))
+	for i, col := range m.Key {
+		parts[i] = key[col]
 	}
-	return nil
+	what := m.Model + " " + strings.Join(parts, " ")
+	outcome, err := ts.confirm(ctx, c, m.tool("delete"), a, "Delete "+what+"?")
+	if err != nil {
+		return nil, err
+	}
+	if outcome == confirmDeclined {
+		return declined("the delete of " + what), nil
+	}
+	return nil, nil
 }
 
 // publishParams is the body of the publish function.

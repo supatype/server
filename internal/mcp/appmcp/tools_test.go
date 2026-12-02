@@ -99,8 +99,11 @@ func TestInputSchemasAreTypedFromTheFields(t *testing.T) {
 		t.Errorf("get requires the key, got %v", req)
 	}
 	del := schemaOf(t, tools["task_delete"])
-	if req, _ := del["required"].([]any); !slices.Contains(req, any("confirm")) {
-		t.Errorf("task_delete requires confirm, got %v", req)
+	if req, _ := del["required"].([]any); slices.Contains(req, any("confirm")) {
+		t.Errorf("task_delete must keep confirm optional, so a client that can be asked is asked, got required %v", req)
+	}
+	if _, has := del["properties"].(map[string]any)["confirm"]; !has {
+		t.Error("task_delete still offers confirm")
 	}
 	if _, has := schemaOf(t, tools["page_delete"])["properties"].(map[string]any)["confirm"]; has {
 		t.Error("page has confirm_delete false, so its delete takes no confirm")

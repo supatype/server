@@ -60,7 +60,7 @@ func (ts toolSet) add(s *sdk.Server, c mcpserver.Caller, spec toolSpec) {
 		tool.OutputSchema = spec.output
 	}
 	s.AddTool(tool, func(ctx context.Context, req *sdk.CallToolRequest) (*sdk.CallToolResult, error) {
-		return ts.invoke(ctx, c, spec, req.Params.Arguments), nil
+		return ts.invoke(withCallInput(ctx, req), c, spec, req.Params.Arguments), nil
 	})
 }
 
@@ -92,6 +92,12 @@ func (ts toolSet) invoke(ctx context.Context, c mcpserver.Caller, spec toolSpec,
 	defer release()
 
 	out, err := runSpec(ctx, spec, raw)
+	var pending pendingInput
+	if errors.As(err, &pending) {
+		// The person is being asked: nothing has run, and this is not a failure.
+		entry.Result = resultAwaiting
+		return pending.result
+	}
 	if err != nil {
 		entry.Result = resultOf(err)
 		return toolError(err)

@@ -266,12 +266,12 @@ func TestStatementsSanitiseIdentifiersAndBindValues(t *testing.T) {
 	if !strings.Contains(sql, "$1::jsonb") || !strings.Contains(sql, `"id" AS "__st_r_id"`) || !strings.Contains(sql, `"id" AS "__st_k_id"`) {
 		t.Fatalf("unexpected statement: %s", sql)
 	}
-	up, args := updateSQL(tbl, []string{"title"}, map[string]string{"slug": "a"}, returningList(tbl, false, nil))
-	if !strings.Contains(up, `WHERE "slug" = $2::text::text`) || len(args) != 1 || args[0] != "a" {
+	up, args := updateSQL(tbl, []string{"title"}, map[string]string{"slug": "a"}, returningList(tbl, false, nil), `{"title":"t"}`)
+	if !strings.Contains(up, `WHERE "slug" = $2::text::text`) || len(args) != 2 || args[0] != `{"title":"t"}` || args[1] != "a" {
 		t.Fatalf("update = %s %v", up, args)
 	}
-	read, _ := updateSQL(tbl, nil, map[string]string{"slug": "a"}, "x")
-	if strings.Contains(read, "UPDATE") {
-		t.Fatalf("an update with nothing to change must only read: %s", read)
+	read, readArgs := updateSQL(tbl, nil, map[string]string{"slug": "a"}, "x", "{}")
+	if strings.Contains(read, "UPDATE") || strings.Contains(read, "$2") || len(readArgs) != 1 || readArgs[0] != "a" {
+		t.Fatalf("an update with nothing to change must only read, binding no payload: %s %v", read, readArgs)
 	}
 }

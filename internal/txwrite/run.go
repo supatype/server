@@ -193,13 +193,11 @@ func (e *Executor) writeRow(ctx context.Context, tx *Tx, s Step, row Row, return
 	}
 	cols := columnNames(row.Fields)
 	var sql string
-	args := []any{string(payload)}
+	var args []any
 	if s.Op == OpInsert {
-		sql = insertSQL(s.Table, cols, returning)
+		sql, args = insertSQL(s.Table, cols, returning), []any{string(payload)}
 	} else {
-		var more []any
-		sql, more = updateSQL(s.Table, cols, row.Match, returning)
-		args = append(args, more...)
+		sql, args = updateSQL(s.Table, cols, row.Match, returning, string(payload))
 	}
 	var text string
 	err = tx.Pgx().QueryRow(ctx, sql, args...).Scan(&text)

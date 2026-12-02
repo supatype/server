@@ -84,17 +84,19 @@ func matchWhere(t Table, match map[string]string, first int) (string, []any) {
 	return " WHERE " + strings.Join(terms, " AND "), args
 }
 
-// updateSQL changes the columns cols of the row named by match to what $1 holds. With no columns there
-// is nothing to change, and it reads the row back instead.
-func updateSQL(t Table, cols []string, match map[string]string, returning string) (string, []any) {
+// updateSQL changes the columns cols of the row named by match to what payload holds, and returns the
+// statement with its arguments. With no columns there is nothing to change, so it reads the row back and
+// the payload is not an argument at all (a parameter no statement uses cannot be typed).
+func updateSQL(t Table, cols []string, match map[string]string, returning, payload string) (string, []any) {
 	q := t.qualified()
-	where, args := matchWhere(t, match, 2)
 	if len(cols) == 0 {
+		where, args := matchWhere(t, match, 1)
 		return asJSON("SELECT " + returning + " FROM " + q + where), args
 	}
+	where, args := matchWhere(t, match, 2)
 	list := identList(cols)
 	return asJSON(fmt.Sprintf("UPDATE %s SET (%s) = (SELECT %s FROM pg_catalog.jsonb_populate_record(NULL::%s, $1::jsonb))%s RETURNING %s",
-		q, list, list, q, where, returning)), args
+		q, list, list, q, where, returning)), append([]any{payload}, args...)
 }
 
 // keysSQL selects the upsert keys among the canonical key texts bound as $1.

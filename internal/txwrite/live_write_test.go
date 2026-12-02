@@ -538,3 +538,86 @@ func TestLiveAStepCanTakeAValueFromAnEarlierOne(t *testing.T) {
 		t.Fatalf("written = %v, want the child's parent_id to be the parent's id", written)
 	}
 }
+
+// Masks hold on what a bulk write returns: a field the caller may not read comes back null in the
+// record, though the write stored it.
+func TestLiveMasksHoldOnTheRecordsAWriteReturns(t *testing.T) {
+	l := newLive(t)
+	tbl := l.task(`create extension if not exists supatype_mask`, `alter table %s add column note text`)
+	q := tbl.Schema + "." + tbl.Name
+	l.exec(fmt.Sprintf(`create function %s.can_read_note(t %s) returns boolean language sql stable as $$ select $1.status <> 'private' $$`, l.schema, q),
+		fmt.Sprintf(`security label for supatype on column %s.note is 'MASK READ %s.can_read_note'`, q, l.schema))
+	tbl.Returning = append(tbl.Returning, "note")
+	l.exec(fmt.Sprintf(`insert into %s (external_id, owner, status, note) values ('open', '%s', 'open', 'visible'), ('hidden', '%s', 'private', 'secret')`, q, alice, alice))
+	ex := l.executor(l.pool(1))
+	res := l.mustUpsert(ex, alice, tbl, `{"external_id":"open","title":"t1"}`, `{"external_id":"hidden","title":"t2"}`)
+	if got := field(t, res[0].Record, "note"); got != "visible" {
+		t.Errorf("note of the open record = %q", got)
+	}
+	if got := field(t, res[1].Record, "note"); got != "null" {
+		t.Errorf("note of the private record = %q, want it masked", got)
+	}
+	if got := l.scalar(fmt.Sprintf(`select note from %s where external_id = 'hidden'`, q)); got != "secret" {
+		t.Errorf("stored note = %q, want it untouched", got)
+	}
+}
+
+// A statement that outlives Budget.Statement ends the call with 504 and rolls everything back.
+func TestLiveAStatementTimeoutRollsBack(t *testing.T) {
+	l := newLive(t)
+	tbl := l.task(`create function %s_slow() returns trigger language plpgsql as $$ begin if new.external_id = 'slow' then perform pg_sleep(2); end if; return new; end $$`,
+		`create trigger slow before insert on %s for each row execute function %s_slow()`)
+	ex := l.executor(l.pool(2), func(c *Config) { c.Budget.Statement = 300 * time.Millisecond })
+	_, err := l.upsert(ex, alice, tbl, `{"external_id":"fast"}`, `{"external_id":"slow"}`)
+	if e := answer(t, err); e.Status != http.StatusGatewayTimeout || e.Code != CodeTimeout {
+		t.Fatalf("answer = %+v, want 504 timeout", e)
+	}
+	if got := l.count(tbl, "true"); got != "0" {
+		t.Errorf("rows = %s, want the fast record rolled back too", got)
+	}
+}
+
+// A connection that carried a failed call is clean for the next: no role, no claims (T19 for writes).
+func TestLiveAFailedWriteLeavesNothingOnTheConnection(t *testing.T) {
+	l := newLive(t)
+	tbl := l.task()
+	pool := l.pool(1)
+	ex := l.executor(pool)
+	if _, err := l.upsert(ex, alice, tbl, `{"external_id":"a","status":null}`); err == nil {
+		t.Fatal("want the null status to fail")
+	}
+	conn, err := pool.Acquire(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Release()
+	var user, session, claims string
+	if err := conn.QueryRow(context.Background(), `select current_user, session_user, coalesce(current_setting('request.jwt.claims', true), '')`).Scan(&user, &session, &claims); err != nil {
+		t.Fatal(err)
+	}
+	if user != session || claims != "" {
+		t.Errorf("current_user=%s session_user=%s claims=%q, want a clean connection", user, session, claims)
+	}
+	if n := pool.Stat().NewConnsCount(); n != 1 {
+		t.Errorf("the pool opened %d connections, want the one to be reused", n)
+	}
+}
+
+// A record that names only its key has nothing to change: it is reported as updated with the row as it
+// is, and no hook is asked to judge an empty patch.
+func TestLiveAnUpdateThatNamesOnlyTheKeyChangesNothing(t *testing.T) {
+	l := newLive(t)
+	tbl := l.task()
+	g := newHookRig(t, beforeOn(tbl.Name, 0), nil, nil, nil)
+	ex := New(Config{Pool: l.pool(2)}, WithHooks(g.runner, nil))
+	l.mustUpsert(ex, alice, tbl, `{"external_id":"a","title":"kept"}`)
+	before := g.count(modelhooks.EventBeforeChange)
+
+	res := l.mustUpsert(ex, alice, tbl, `{"external_id":"a"}`)
+	if res[0].Outcome != OutcomeUpdated || field(t, res[0].Record, "title") != "kept" {
+		t.Fatalf("result = %+v, want updated with the row as it is", res[0])
+	}
+	if n := g.count(modelhooks.EventBeforeChange); n != before {
+		t.Errorf("a hook was called for an empty patch")
+	}
+}

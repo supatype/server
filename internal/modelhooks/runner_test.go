@@ -297,3 +297,28 @@ func TestRunnerAfterIsANoOpWithoutAnAfterHook(t *testing.T) {
 		t.Fatalf("after hook called %d times", n)
 	}
 }
+
+// With no keys given, After derives them from the filter where the write pins the row.
+func TestRunnerAfterDerivesKeysFromTheFilterWhenNoneAreGiven(t *testing.T) {
+	var asked atomic.Value
+	rest := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked.Store(r.URL.RawQuery)
+		_, _ = w.Write([]byte(`[{"id":7,"title":"stored"}]`))
+	}))
+	t.Cleanup(rest.Close)
+	after := &AfterRows{
+		Shapes: func(*http.Request) ShapeFunc {
+			return func(string) (TableShape, bool) { return TableShape{PrimaryKey: []string{"id"}}, true }
+		},
+		Reader: NewRowReader(func(*http.Request) string { return rest.URL }, nil, "", nil),
+	}
+	hooks := map[string]TableHooksView{"posts": {EventAfterChange: {Function: "after"}}}
+	g := newRunnerRig(t, hooks, nil, after, func(http.ResponseWriter, *http.Request) {})
+	req := postsReq()
+	g.runner.After(req, g.runner.TargetFor(req, "posts", OpUpdate), []byte(`{"title":"x"}`), "id=eq.7", nil, 0)
+
+	query, _ := asked.Load().(string)
+	if !strings.Contains(query, "id=in.") || !strings.Contains(query, "7") {
+		t.Fatalf("read-back query = %q, want a lookup of key 7", query)
+	}
+}

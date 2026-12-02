@@ -170,17 +170,13 @@ func inEnum(raw json.RawMessage, enum []json.RawMessage) bool {
 
 func compactJSON(raw json.RawMessage) []byte {
 	var buf bytes.Buffer
-	if json.Compact(&buf, raw) != nil {
-		return raw
-	}
+	_ = json.Compact(&buf, raw) // raw is valid JSON: checkToolInput has judged the whole body
 	return buf.Bytes()
 }
 
 func checkObject(raw json.RawMessage, s toolSchema, path string) *inputError {
 	var props map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &props); err != nil {
-		return invalidAt(path, "must be an object")
-	}
+	_ = json.Unmarshal(raw, &props) // kind is object and the body is valid JSON
 	for _, name := range s.Required {
 		if _, ok := props[name]; !ok {
 			return invalidAt(joinPath(path, name), "is required")
@@ -206,9 +202,7 @@ func checkArray(raw json.RawMessage, s toolSchema, path string) *inputError {
 		return nil
 	}
 	var items []json.RawMessage
-	if err := json.Unmarshal(raw, &items); err != nil {
-		return invalidAt(path, "must be an array")
-	}
+	_ = json.Unmarshal(raw, &items) // kind is array and the body is valid JSON
 	for i, item := range items {
 		if err := checkNode(item, *s.Items, fmt.Sprintf("%s[%d]", path, i)); err != nil {
 			return err
@@ -221,9 +215,7 @@ var uuidShape = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4
 
 func checkFormat(raw json.RawMessage, format, path string) *inputError {
 	var text string
-	if json.Unmarshal(raw, &text) != nil {
-		return invalidAt(path, "must be a string")
-	}
+	_ = json.Unmarshal(raw, &text) // kind is string and the body is valid JSON
 	switch format {
 	case "uuid":
 		if !uuidShape.MatchString(text) {

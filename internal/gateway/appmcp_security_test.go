@@ -188,3 +188,93 @@ func TestAToolCallByAnotherRoleIsRefusedBeforeTheFunction(t *testing.T) {
 		t.Errorf("status %d %s, function calls %d, want 403 and none", rec.Code, rec.Body, len(r.worker.seen()))
 	}
 }
+
+// The input checks on values and shapes a tool's schema can leave open.
+func TestToolInputChecksTheShapesASchemaLeavesOpen(t *testing.T) {
+	yes := true
+	open := toolSchema{AdditionalProperties: &yes}
+	list := toolSchema{Type: "array"}
+	when := toolSchema{Type: "string", Format: "date-time"}
+	for name, c := range map[string]struct {
+		body   string
+		schema toolSchema
+		bad    string
+	}{
+		"a body that is not an object":       {`[1]`, open, "the arguments must be an object"},
+		"a list with no item schema":         {`[1,"a",null,true,{"a":1}]`, list, "the arguments must be an object"},
+		"a date and time":                    {`"2026-12-01T09:00:00Z"`, when, "the arguments must be an object"},
+		"a date and time that is not one":    {`"yesterday"`, when, "must be a date and time"},
+		"an escaped quote does not end text": {`{"a":"\"{[","b":{"c":1}}`, open, ""},
+	} {
+		_, err := checkToolInput([]byte(c.body), c.schema)
+		switch {
+		case c.bad == "" && err != nil:
+			t.Errorf("%s: refused: %v", name, err)
+		case c.bad != "" && (err == nil || !strings.Contains(err.message, c.bad)):
+			t.Errorf("%s: got %v, want %q", name, err, c.bad)
+		}
+	}
+	if depth := jsonDepth([]byte(`{"a":"\\\"{[[[","b":[1]}`)); depth != 2 {
+		t.Errorf("depth = %d, want 2: brackets inside a string, escaped quotes and backslashes do not count", depth)
+	}
+	for in, want := range map[string]string{`{}`: "object", `[]`: "array", `"x"`: "string", `true`: "boolean", `false`: "boolean", `null`: "null", `-1.5`: "number"} {
+		if got := kindOf([]byte(in)); got != want {
+			t.Errorf("kindOf(%s) = %s, want %s", in, got, want)
+		}
+	}
+	if msg := (&inputError{path: "a.b", message: "is wrong"}).Error(); msg != "a.b: is wrong" {
+		t.Errorf("message = %q", msg)
+	}
+	if joinPath("a", "b") != "a.b" || joinPath("", "b") != "b" {
+		t.Error("joinPath")
+	}
+	typeless := toolSchema{Properties: map[string]toolSchema{"free": {AdditionalProperties: &yes}}}
+	if _, err := checkToolInput([]byte(`{"free":{"x":[1]}}`), typeless); err != nil {
+		t.Errorf("a property with no type takes anything: %v", err)
+	}
+}
+
+// A tool whose function the tenant has not registered is a 404, and a gateway with no worker to ask is a
+// 502: the first is the caller asking for what does not exist, the second is ours.
+func TestAFunctionTargetThatCannotBeResolvedIsAnswered(t *testing.T) {
+	for name, c := range map[string]struct {
+		workers map[string]string
+		status  int
+		code    string
+	}{
+		"a tenant that routes per function and has not this one": {map[string]string{"other": "http://127.0.0.1:1"}, http.StatusNotFound, "function_not_found"},
+		"no functions worker at all":                             {nil, http.StatusBadGateway, "upstream_unavailable"},
+	} {
+		m := &proxy.RouteManifest{Services: proxy.SwitchesOf(map[string]bool{proxy.ServiceFunctions: true}), FunctionWorkerURLs: c.workers}
+		a := &appMCP{cfg: &config.Config{}, manifestFor: func(*http.Request) *proxy.RouteManifest { return m }}
+		rec := httptest.NewRecorder()
+		if _, ok := a.functionTarget(rec, httptest.NewRequest(http.MethodPost, "/app-mcp/tools/x", nil), "summarise-week"); ok {
+			t.Errorf("%s: a target was found", name)
+		}
+		if rec.Code != c.status || bodyOf(rec.Body.Bytes())["error"] != c.code {
+			t.Errorf("%s: %d %s, want %d %s", name, rec.Code, rec.Body, c.status, c.code)
+		}
+	}
+}
+
+// A tool whose schema the manifest carries badly is ours to answer, and a call with no body gives the
+// function an empty object.
+func TestAToolWithABrokenSchemaIsMisconfiguredAndAnEmptyBodyIsAnEmptyObject(t *testing.T) {
+	r := newToolRig(t, func(m *proxy.RouteManifest) {
+		for i := range m.MCPApp.Tools {
+			if m.MCPApp.Tools[i].Name == "top_tasks" {
+				m.MCPApp.Tools[i].Input = []byte(`{not json`)
+			}
+		}
+	})
+	rec := r.callTool(t, "top_tasks", `{"n":1}`)
+	if rec.Code != http.StatusInternalServerError || bodyOf(rec.Body.Bytes())["error"] != "tool_misconfigured" {
+		t.Errorf("status %d %s, want 500 tool_misconfigured", rec.Code, rec.Body)
+	}
+	if rec := r.callTool(t, "summarise_week", ``); rec.Code != http.StatusOK {
+		t.Fatalf("status %d %s", rec.Code, rec.Body)
+	}
+	if seen := r.worker.seen(); len(seen) != 1 || seen[0].body != "{}" {
+		t.Errorf("the function was sent %+v, want an empty object", seen)
+	}
+}

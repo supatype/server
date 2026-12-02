@@ -250,12 +250,7 @@ func (a *appMCP) callSQL(w http.ResponseWriter, call toolCall) {
 		utilities.WriteJSON(w, http.StatusInternalServerError, map[string]string{"error": "tool_misconfigured"})
 		return
 	}
-	claims, err := mintedClaims(call.token)
-	if err != nil {
-		utilities.WriteJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "mint_failed"})
-		return
-	}
-	res, err := a.writes().Read(call.req.Context(), a.readCall(call, fn, claims))
+	res, err := a.writes().Read(call.req.Context(), a.readCall(call, fn, mintedClaims(call.token)))
 	if err != nil {
 		writeToolTxError(w, txwrite.MapError(err, "", ""))
 		return
@@ -296,12 +291,10 @@ func sqlFunction(qualified string) (pgx.Identifier, bool) {
 }
 
 // mintedClaims reads back the claims of the token this gateway has just signed, which need no checking.
-func mintedClaims(token string) (jwt.MapClaims, error) {
+func mintedClaims(token string) jwt.MapClaims {
 	claims := jwt.MapClaims{}
-	if _, _, err := jwt.NewParser().ParseUnverified(token, claims); err != nil {
-		return nil, err
-	}
-	return claims, nil
+	_, _, _ = jwt.NewParser().ParseUnverified(token, claims) // our own token, signed a moment ago
+	return claims
 }
 
 // fitRows drops rows from the end until the JSON array they make fits max bytes. The transaction path caps

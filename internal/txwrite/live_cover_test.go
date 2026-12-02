@@ -99,7 +99,7 @@ func TestLiveKeyErrorFallsBackToTheBatchError(t *testing.T) {
 	tx.Close()
 
 	tr := &breakOn{match: func(s string) bool { return strings.HasPrefix(s, "savepoint") }}
-	ex := l.executor(faultPool(l, l.dataDSN, tr, true))
+	ex := l.executor(faultPool(t, l, l.dataDSN, tr, true))
 	tx, err = l.begin(ex, true)
 	if err != nil {
 		t.Fatal(err)
@@ -128,7 +128,7 @@ func TestLiveAMissedLockIsExplainedAndTheExplanationCanFail(t *testing.T) {
 
 	tr := &breakOn{match: classify}
 	tr.skip.Store(1) // the classification passes, the second read (the explanation) is the one that fails
-	ex := l.executor(faultPool(l, l.dataDSN, tr, true))
+	ex := l.executor(faultPool(t, l, l.dataDSN, tr, true))
 	tr.armed.Store(true)
 	if _, err := l.upsert(ex, alice, tbl, `{"external_id":"theirs","title":"after"}`); err == nil || tr.hits.Load() == 0 {
 		t.Fatalf("err = %v after %d hits, want the failure of the explanation", err, tr.hits.Load())

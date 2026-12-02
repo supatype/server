@@ -2,6 +2,8 @@ package appmcp
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
@@ -321,5 +323,57 @@ func TestAStateWithAnAlteredSignatureIsRefused(t *testing.T) {
 	}
 	if stateMatches([]byte("other"), tok, want, time.Now()) {
 		t.Error("a state signed with another key must not match")
+	}
+}
+
+type noKey struct{}
+
+func (noKey) KeyFor(string) string { return "" }
+
+func TestConfirmRefusesWhatItCannotReadOrSign(t *testing.T) {
+	if (pendingInput{}).Error() == "" {
+		t.Error("a pending input has a message")
+	}
+	if _, ok := confirmKey(toolSet{keys: noKey{}}, testCaller); ok {
+		t.Error("a project with no gateway key has no confirm key")
+	}
+	if _, err := confirmArgsHash(toolArgs{"id": json.RawMessage(`{`)}); err == nil {
+		t.Error("arguments that are not JSON must be refused")
+	}
+	if _, err := outcomeOf(nil); err == nil {
+		t.Error("an answer that is not a form answer (here none at all) must be refused")
+	}
+	ts := toolSet{keys: mcpserver.FixedGatewayKey(gatewayKey), clock: time.Now}
+	if _, err := ts.confirm(t.Context(), testCaller, "t", toolArgs{"confirm": json.RawMessage(`"yes"`)}, "?"); err == nil {
+		t.Error("confirm of the wrong type must be refused")
+	}
+	if _, err := ts.confirm(t.Context(), testCaller, "t", toolArgs{"id": json.RawMessage(`{`)}, "?"); err == nil {
+		t.Error("unreadable arguments must be refused")
+	}
+}
+
+func TestMalformedStatesAreRefused(t *testing.T) {
+	key := []byte("k")
+	want := confirmPayload{V: confirmVersion, Exp: time.Now().Add(time.Minute).Unix()}
+	enc := base64.RawURLEncoding
+	signed := func(body string) string {
+		return enc.EncodeToString([]byte(body)) + "." + enc.EncodeToString(sign(key, []byte(body)))
+	}
+	for name, tok := range map[string]string{
+		"not base64":    "!!.!!",
+		"not JSON":      signed("junk"),
+		"other version": signed(`{"v":2}`),
+	} {
+		if stateMatches(key, tok, want, time.Now()) {
+			t.Errorf("%s: matched", name)
+		}
+	}
+}
+
+func TestDeleteWithNoKeyIsRefusedBeforeAsking(t *testing.T) {
+	r := newRig(t, nil)
+	cs := r.connectAs(t, token(t, "u1", nil), clientOpts{version: newProtocol, handler: (&asked{}).handler(yes)})
+	if res, err := deleteCall(cs, args{}); err != nil || !res.IsError || deletes(r) != 0 {
+		t.Errorf("res %+v err %v", res, err)
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"github.com/supatype/server/internal/modes"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -117,5 +118,25 @@ func TestAKeyExchangeCallIsProvedWithAnEmptyToken(t *testing.T) {
 	call := mcpproof.Call{Method: http.MethodPost, Target: "/app-mcp/auth/key", Tenant: "proj1", Token: ""}
 	if !mcpproof.Verify("gw-key", req.Header.Get(mcpproof.Header), call, now) {
 		t.Fatal("the proof does not verify for the call it was made for")
+	}
+}
+
+func TestABulkAuditLineCarriesTheRecordCountAndOutcomes(t *testing.T) {
+	var buf bytes.Buffer
+	log := logrus.New()
+	log.SetOutput(&buf)
+	log.SetFormatter(&logrus.JSONFormatter{})
+	LogAuditor{Log: log}.Record(AuditEntry{Sub: "u1", Tenant: testTenant, Tool: "task_bulk", Surface: SurfaceApp, Result: "ok", Records: 3, Outcomes: "created,updated,updated"})
+	var line map[string]any
+	if err := json.Unmarshal(buf.Bytes(), &line); err != nil {
+		t.Fatalf("log line %q: %v", buf.String(), err)
+	}
+	if line["records"] != float64(3) || line["outcomes"] != "created,updated,updated" {
+		t.Errorf("records = %v, outcomes = %v", line["records"], line["outcomes"])
+	}
+	buf.Reset()
+	LogAuditor{Log: log}.Record(AuditEntry{Tool: "task_list", Result: "ok"})
+	if strings.Contains(buf.String(), `"records"`) {
+		t.Errorf("a call that is not a bulk one logs a record count: %s", buf.String())
 	}
 }

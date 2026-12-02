@@ -22,6 +22,8 @@ type AppMCP struct {
 	// never add to it.
 	DisabledOperations map[string]DisabledOps `json:"disabled_operations,omitempty"`
 	Models             []AppMCPModel          `json:"models"`
+	// Tools are the custom tools, in schema order. Absent when the schema declares none.
+	Tools []AppMCPTool `json:"tools,omitempty"`
 	// Limits are the caps this project asks for on its app MCP (contract section 8.4). The MCP service
 	// holds each to its platform ceiling.
 	Limits *AppMCPLimits `json:"limits,omitempty"`
@@ -35,8 +37,9 @@ type AppMCPLimits struct {
 }
 
 // ModelsAnswer is the body of GET /app-mcp/models: what the MCP serves, and the caps the project asks for.
-func (a *AppMCP) ModelsAnswer() map[string]any {
-	out := map[string]any{"name": a.Name, "instructions": a.Instructions, "models": a.Served()}
+// sqlTools says whether this server can run SQL tools, which are left out when it cannot.
+func (a *AppMCP) ModelsAnswer(sqlTools bool) map[string]any {
+	out := map[string]any{"name": a.Name, "instructions": a.Instructions, "models": a.Served(), "tools": a.ServedTools(sqlTools)}
 	if a.Limits != nil {
 		out["limits"] = a.Limits
 	}
@@ -161,6 +164,7 @@ func cloneAppMCP(a *AppMCP) *AppMCP {
 	cp := *a
 	cp.DisabledOperations = maps.Clone(a.DisabledOperations)
 	cp.Models = slices.Clone(a.Models)
+	cp.Tools = cloneTools(a.Tools)
 	for i := range cp.Models {
 		cp.Models[i].Operations = slices.Clone(cp.Models[i].Operations)
 		cp.Models[i].Key = slices.Clone(cp.Models[i].Key)

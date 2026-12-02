@@ -29,8 +29,12 @@ func TestTokensCarryingAReservedClaim(t *testing.T) {
 		`{"sub":"u","supatype_studio":"read"}`:                true,
 		`{"sub":"u","supatype` + `\` + `u005fstudio":"read"}`: true,
 		`{"sub":"u","app_metadata":{"supatype_x":1}}`:         false,
-		`{"sub":"u"}`: false,
-		`not json`:    false,
+		`{"sub":"u"}`:                         false,
+		`{"sub":"u","supatype_mcp_tool":"t"}`: false,
+		`{"sub":"u","supatype_mcp_tool":"t","supatype_studio":"read"}`: true,
+		`{"sub":"u","SUPATYPE_MCP_TOOL":"t"}`:                          true,
+		`{"sub":"u","supatype_mcp_tool2":"t"}`:                         true,
+		`not json`:                                                     false,
 	} {
 		if got := TokenCarriesReservedClaim(unsigned(payload)); got != want {
 			t.Errorf("%s: got %v, want %v", payload, got, want)

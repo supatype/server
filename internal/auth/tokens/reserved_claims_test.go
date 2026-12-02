@@ -45,7 +45,7 @@ func TestIsReservedClaim(t *testing.T) {
 }
 
 func TestValidateTokenClaimsRefusesReservedClaims(t *testing.T) {
-	for _, key := range []string{"supatype_studio", "\u017fupatype_studio", "SUPATYPE_studio"} {
+	for _, key := range []string{"supatype_studio", "\u017fupatype_studio", "SUPATYPE_studio", "supatype_mcp_tool", "SUPATYPE_MCP_TOOL"} {
 		claims := baseHookClaims()
 		claims[key] = map[string]interface{}{"role": "owner"}
 		err := validateTokenClaims(claims)

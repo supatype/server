@@ -36,16 +36,26 @@ type AfterRows struct {
 // mark sets the request-path header, only when this path fires for a table the listener also
 // handles. Middleware has already removed any the client sent.
 func (a *AfterRows) mark(req *http.Request, table string, fires bool) {
-	if a == nil || !fires {
+	if !fires {
 		return
 	}
-	if token := a.Marks.Mint(table); token != "" {
+	if token := a.Mark(table); token != "" {
 		req.Header.Set(RequestPathHeader, token)
 	}
 }
 
-// route reports the table's shape, and whether the request path should fire its after hook at all.
-func (a *AfterRows) route(req *http.Request, table string) (TableShape, bool, bool) {
+// Mark is the signed request-path mark for table, or "" when there is no key to sign it with. A
+// write that fires its own after hook and carries this header is skipped by the change-log listener.
+func (a *AfterRows) Mark(table string) string {
+	if a == nil {
+		return ""
+	}
+	return a.Marks.Mint(table)
+}
+
+// FiresHere reports the table's shape, and whether the request path should fire its after hook at
+// all (the last value), as opposed to the change-log listener delivering it.
+func (a *AfterRows) FiresHere(req *http.Request, table string) (TableShape, bool, bool) {
 	if a == nil || a.Shapes == nil {
 		return TableShape{}, false, true
 	}
@@ -66,17 +76,28 @@ func (a *AfterRows) rows(ctx context.Context, req *http.Request, target Target, 
 	if a == nil || a.Reader == nil {
 		return representation
 	}
-	if keys := writtenKeys(target.Operation, body, req.URL.RawQuery, shape.PrimaryKey); keys != nil {
-		read, err := a.Reader.ByKeys(ctx, req, target.Table, shape.PrimaryKey, keys)
-		if err == nil {
-			return stripRows(read, shape, target.AfterEvent)
-		}
+	keys := writtenKeys(target.Operation, body, req.URL.RawQuery, shape.PrimaryKey)
+	if read, ok := a.readBack(ctx, req, target, shape, keys); ok {
+		return read
 	}
 	var parsed []map[string]json.RawMessage
 	if err := json.Unmarshal(representation, &parsed); err != nil {
 		return nil
 	}
 	return stripRows(parsed, shape, target.AfterEvent)
+}
+
+// readBack reads the rows with the given keys as the service role and strips their restricted
+// columns. It reports false when there is nothing to read or the read failed.
+func (a *AfterRows) readBack(ctx context.Context, req *http.Request, target Target, shape TableShape, keys []map[string]string) (json.RawMessage, bool) {
+	if a == nil || a.Reader == nil || keys == nil {
+		return nil, false
+	}
+	read, err := a.Reader.ByKeys(ctx, req, target.Table, shape.PrimaryKey, keys)
+	if err != nil {
+		return nil, false
+	}
+	return stripRows(read, shape, target.AfterEvent), true
 }
 
 func stripRows(rows []map[string]json.RawMessage, shape TableShape, event string) json.RawMessage {

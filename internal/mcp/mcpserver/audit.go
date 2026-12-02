@@ -31,6 +31,10 @@ type AuditEntry struct {
 	// name already says it.
 	Model     string
 	Operation string
+	// Records and Outcomes are set by a bulk call: how many records it held, and what became of each
+	// (created or updated), comma separated in request order. Zero and empty for every other call.
+	Records  int
+	Outcomes string
 }
 
 // Auditor records tool calls.
@@ -47,7 +51,7 @@ func (l LogAuditor) Record(e AuditEntry) {
 	if surface == "" {
 		surface = SurfaceStudio
 	}
-	l.Log.WithFields(logrus.Fields{
+	fields := logrus.Fields{
 		"surface":     string(surface),
 		"model":       e.Model,
 		"operation":   e.Operation,
@@ -59,5 +63,9 @@ func (l LogAuditor) Record(e AuditEntry) {
 		"acting_mode": e.ActingMode,
 		"duration_ms": e.Duration.Milliseconds(),
 		"result":      e.Result,
-	}).Info("mcp tool call")
+	}
+	if e.Records > 0 {
+		fields["records"], fields["outcomes"] = e.Records, e.Outcomes
+	}
+	l.Log.WithFields(fields).Info("mcp tool call")
 }

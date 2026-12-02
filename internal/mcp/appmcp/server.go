@@ -30,8 +30,8 @@ func newOffServer() *sdk.Server {
 	)
 }
 
-// newServer builds the MCP server for one caller: the tools of each exposed model that the
-// caller's scopes allow, whoami, and a resource per model. A write tool is not listed for a token
+// newServer builds the MCP server for one caller: whoami, the tools of each exposed model that the
+// caller's scopes allow, the custom tools, and a resource per model. A write tool is not listed for a token
 // that only has mcp:read.
 func newServer(ts toolSet, c mcpserver.Caller, mf Manifest) *sdk.Server {
 	s := sdk.NewServer(
@@ -45,6 +45,9 @@ func newServer(ts toolSet, c mcpserver.Caller, mf Manifest) *sdk.Server {
 			ts.add(s, c, spec)
 		}
 		addModelResource(s, m, specs)
+	}
+	for _, spec := range toolSpecs(ts, c, mf) {
+		ts.add(s, c, spec)
 	}
 	return s
 }
@@ -63,6 +66,9 @@ func modelSpecs(ts toolSet, c mcpserver.Caller, m Model) []toolSpec {
 	}
 	if m.Has(OpUpdate) {
 		specs = append(specs, updateSpec(ts, c, m))
+	}
+	if m.bulkEnabled() {
+		specs = append(specs, bulkSpec(ts, c, m))
 	}
 	if m.Has(OpDelete) {
 		specs = append(specs, deleteSpec(ts, c, m))

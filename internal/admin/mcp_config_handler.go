@@ -24,6 +24,8 @@ type appMCPFor func(*http.Request) *proxy.AppMCP
 type mcpConfigResponse struct {
 	Enabled bool                `json:"enabled"`
 	Models  []proxy.AppMCPModel `json:"models"`
+	// Tools are the declared custom tools. Each is switched off by its name with the value "all".
+	Tools []proxy.AppMCPToolView `json:"tools"`
 	// ConsentURL is mcp.app.consentUrl, null when none is configured.
 	ConsentURL         *string                      `json:"consent_url"`
 	DisabledOperations map[string]proxy.DisabledOps `json:"disabled_operations"`
@@ -72,19 +74,25 @@ func writeMCPStoreErr(w http.ResponseWriter, err error) {
 // mcpView is what the schema declares and what is switched off of it. Entries for models or operations
 // the schema no longer declares are left out, so what Studio shows is only what it can act on.
 func mcpView(app *proxy.AppMCP, stored apiconfig.MCPSwitch) mcpConfigResponse {
-	out := mcpConfigResponse{Models: []proxy.AppMCPModel{}, DisabledOperations: map[string]proxy.DisabledOps{}}
+	out := mcpConfigResponse{Models: []proxy.AppMCPModel{}, Tools: []proxy.AppMCPToolView{}, DisabledOperations: map[string]proxy.DisabledOps{}}
 	if app == nil {
 		return out
 	}
 	out.Enabled = app.Enabled
 	declared := declaredOps(app)
 	out.Models = append(out.Models, cloneModels(app.Models)...)
+	tools := declaredTools(app)
+	for _, t := range app.Tools {
+		out.Tools = append(out.Tools, t.View())
+	}
 	if app.ConsentURL != "" {
 		out.ConsentURL = &app.ConsentURL
 	}
 	for model, d := range stored {
 		ops, ok := declared[model]
 		switch {
+		case tools[model] && d.All:
+			out.DisabledOperations[model] = d
 		case model == "*" || (ok && d.All):
 			out.DisabledOperations[model] = d
 		case ok:
@@ -137,11 +145,12 @@ func patchMCPConfig(w http.ResponseWriter, r *http.Request, store apiconfig.MCPS
 func validateMCPSwitch(raw map[string]json.RawMessage, app *proxy.AppMCP) (apiconfig.MCPSwitch, string) {
 	declared := declaredOps(app)
 	models := sortedKeys(declared)
+	tools := declaredTools(app)
 	out := apiconfig.MCPSwitch{}
 	for _, model := range sortedKeys(raw) {
 		d, msg := parseDisabled(model, raw[model])
 		if msg == "" {
-			msg = checkDeclared(model, d, declared, models)
+			msg = checkDeclared(model, d, declared, models, tools)
 		}
 		if msg != "" {
 			return nil, msg
@@ -161,6 +170,18 @@ func declaredOps(app *proxy.AppMCP) map[string][]string {
 	}
 	for _, m := range app.Models {
 		out[m.Model] = m.Operations
+	}
+	return out
+}
+
+// declaredTools is the names of the custom tools the schema declares.
+func declaredTools(app *proxy.AppMCP) map[string]bool {
+	out := map[string]bool{}
+	if app == nil {
+		return out
+	}
+	for _, t := range app.Tools {
+		out[t.Name] = true
 	}
 	return out
 }
@@ -199,8 +220,14 @@ func parseDisabled(model string, raw json.RawMessage) (proxy.DisabledOps, string
 
 // checkDeclared refuses a model the schema does not expose, and an operation that model does not
 // declare. "*" is every model, so it may name any operation some model declares.
-func checkDeclared(model string, d proxy.DisabledOps, declared map[string][]string, models []string) string {
+func checkDeclared(model string, d proxy.DisabledOps, declared map[string][]string, models []string, tools map[string]bool) string {
 	allowed := allowedOps(model, declared)
+	if _, isModel := declared[model]; tools[model] && !isModel {
+		if !d.All {
+			return fmt.Sprintf("tool %q can only be switched off as a whole: send \"all\", not a list of operations", model)
+		}
+		return ""
+	}
 	if model != "*" {
 		if _, ok := declared[model]; !ok {
 			return fmt.Sprintf("model %q is not exposed to the app MCP (exposed: %s). Give it an mcp block in the schema and push, or remove it from the request",

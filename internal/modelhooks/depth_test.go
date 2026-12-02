@@ -2,6 +2,7 @@ package modelhooks
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"strconv"
 	"strings"
 	"testing"
@@ -104,5 +105,16 @@ func TestADepthPastTheLimitIsClampedNotWrappedAround(t *testing.T) {
 	req.Header.Set(HookDepthHeader, "9999")
 	if got := hookDepth(req); got != MaxHookDepth {
 		t.Fatalf("depth = %d, want it clamped to %d", got, MaxHookDepth)
+	}
+}
+
+func TestDepthOfReadsTheDepthARequestArrivedWith(t *testing.T) {
+	req := httptest.NewRequest(http.MethodPost, "/", nil)
+	if got := DepthOf(req); got != 0 {
+		t.Errorf("DepthOf with no header = %d, want 0", got)
+	}
+	req.Header.Set(HookDepthHeader, "2")
+	if got := DepthOf(req); got != 2 {
+		t.Errorf("DepthOf = %d, want 2", got)
 	}
 }

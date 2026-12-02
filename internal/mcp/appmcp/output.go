@@ -6,12 +6,13 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/supatype/server/internal/mcp/mcpserver"
 )
 
 // maxOutputBytes is the most JSON one tool answer may hold (contract section 8.2). It is a server
-// constant in phase 2; phase 3 makes it per tool.
+// constant for the generated tools; a custom tool carries its own max_output_bytes (custom.go).
 const maxOutputBytes = 131072
 
 // overCapMessage is what a tool other than _list says when its answer does not fit.
@@ -187,4 +188,14 @@ func addNote(out map[string]any, sentence string) {
 	case !strings.Contains(prev, sentence):
 		out["note"] = prev + " " + sentence
 	}
+}
+
+// cutText is body held to max bytes at a rune boundary, then the label that says it was cut. It is
+// what a custom tool answers when its answer is over the tool's own max_output_bytes.
+func cutText(body []byte, max int) string {
+	end := min(len(body), max)
+	for end > 0 && end < len(body) && !utf8.RuneStart(body[end]) {
+		end--
+	}
+	return fmt.Sprintf("%s\n[cut at %d bytes: max_output_bytes]", body[:end], max)
 }

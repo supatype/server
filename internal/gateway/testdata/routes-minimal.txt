@@ -129,6 +129,8 @@ POST    /admin/v1/*
 POST    /admin/v1/functions/env
 POST    /admin/v1/functions/{name}/env
 POST    /app-mcp/auth/key
+POST    /app-mcp/bulk/{table}
+POST    /app-mcp/tools/{name}
 POST    /auth/v1/*
 POST    /functions/v1/admin/*
 POST    /graphql/v1/*

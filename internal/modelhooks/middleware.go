@@ -162,33 +162,17 @@ func refuseTooDeep(w http.ResponseWriter, target Target, depth int) bool {
 	if depth < MaxHookDepth {
 		return false
 	}
-	hookLog(target).WithField("depth", depth).Error("hook chain too deep; refusing the write")
-	// Refused, not run without its hooks: a validation hook that stopped running must not let writes
-	// through. 508 is the honest status: the request is well formed and the server detected a loop
-	// while answering it.
-	utilities.WriteJSON(w, http.StatusLoopDetected, map[string]string{
-		"message": "This write is too many hooks deep, so it was not applied",
-	})
+	tooDeepRefusal(target, depth).write(w)
 	return true
 }
 
 // beforeWrite runs the validators and the before hook, and restores the body for the proxy,
 // replaced or not. It reports false when either answered the client instead.
 func (h *hookHandler) beforeWrite(w http.ResponseWriter, req *http.Request, target Target, body []byte, log *logrus.Entry, depth int) ([]byte, bool) {
-	// Field validators run before the hook. A hook may rewrite the body, and a validator that ran
-	// afterwards would be judging values the author never sent, while one that runs first judges
-	// exactly what arrived.
-	if len(target.Validators) > 0 && !runValidators(w, req, target, body, h.opts, log, depth) {
+	body, refusal := beforeChecks(req, target, body, writeFilter(req, target), h.opts, log, depth)
+	if refusal != nil {
+		refusal.write(w)
 		return nil, false
-	}
-	if target.Before != nil {
-		outcome, proceed := runBefore(w, req, target, body, h.opts, log, depth)
-		if !proceed {
-			return nil, false
-		}
-		if outcome.Kind == OutcomeReplace {
-			body = outcome.Body
-		}
 	}
 	req.Body = io.NopCloser(bytes.NewReader(body))
 	req.ContentLength = int64(len(body))
@@ -205,7 +189,7 @@ func (h *hookHandler) forward(w http.ResponseWriter, req *http.Request, target T
 // forwards the caller's own RPC call but tells the hook about the update it performs, whose filter
 // the call does not carry.
 func (h *hookHandler) forwardAs(w http.ResponseWriter, req, described *http.Request, target Target, body []byte, log *logrus.Entry, depth int) {
-	shape, shaped, fireHere := h.opts.AfterRows.route(req, target.Table)
+	shape, shaped, fireHere := h.opts.AfterRows.FiresHere(req, target.Table)
 	// A shaped table is one the listener handles too, so a write whose hook fires here is marked for
 	// the listener to skip.
 	h.opts.AfterRows.mark(req, target.Table, target.After != nil && fireHere && shaped)
@@ -266,66 +250,70 @@ func readBody(w http.ResponseWriter, req *http.Request, max int64, log *logrus.E
 	return body, true
 }
 
-// runBefore calls the before hook and applies its answer. The bool reports whether to continue.
+// runBefore is callBefore for a request that answers over HTTP: it writes the refusal, if any. The
+// bool reports whether to continue.
 func runBefore(w http.ResponseWriter, req *http.Request, target Target, body []byte, opts Options, log *logrus.Entry, depth int) (Outcome, bool) {
+	outcome, refusal := callBefore(req, target, body, writeFilter(req, target), opts, log, depth)
+	if refusal != nil {
+		refusal.write(w)
+	}
+	return outcome, refusal == nil
+}
+
+// callBefore calls the before hook and applies its answer. It returns the refusal the caller must
+// answer with, or nil when the write may go on.
+func callBefore(req *http.Request, target Target, body []byte, filter string, opts Options, log *logrus.Entry, depth int) (Outcome, *Refusal) {
 	cfg := *target.Before
 	view := HookConfigView{TimeoutMs: cfg.TimeoutMs, OnUnavailable: cfg.OnUnavailable}
 	log = log.WithFields(logrus.Fields{"event": target.BeforeEvent, "function": cfg.Function})
 
 	url, err := opts.ResolveURL(req, cfg.Function)
 	if err != nil {
-		return unavailable(w, view, target.BeforeEvent, "resolving the function URL: "+err.Error(), log)
+		return unavailableRefusal(view, target.BeforeEvent, "resolving the function URL: "+err.Error(), log)
 	}
 
-	encoded, err := marshalPayload(buildPayload(req, target, body, opts))
+	encoded, err := marshalPayload(buildPayload(req, target, body, filter, opts))
 	if err != nil {
-		return unavailable(w, view, target.BeforeEvent, "encoding the hook payload: "+err.Error(), log)
+		return unavailableRefusal(view, target.BeforeEvent, "encoding the hook payload: "+err.Error(), log)
 	}
 
 	outcome := opts.Dispatcher.Call(req.Context(), url, target.BeforeEvent, view, encoded, depth+1)
 	switch outcome.Kind {
 	case OutcomeReject:
-		writeRejection(w, log, outcome)
-		return outcome, false
+		return outcome, rejectionRefusal(log, outcome)
 
 	case OutcomeUnavailable:
-		return unavailable(w, view, target.BeforeEvent, outcome.Reason, log)
+		return unavailableRefusal(view, target.BeforeEvent, outcome.Reason, log)
 
 	default:
-		return outcome, true
+		return outcome, nil
 	}
 }
 
-// writeRejection answers with the hook's own status and message. Nothing is added: a hook that chose
-// 409 means 409.
-func writeRejection(w http.ResponseWriter, log *logrus.Entry, outcome Outcome) {
+// rejectionRefusal is the hook's own status and message. Nothing is added: a hook that chose 409
+// means 409.
+func rejectionRefusal(log *logrus.Entry, outcome Outcome) *Refusal {
 	log.WithField("status", outcome.Status).Info("hook rejected the write")
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(outcome.Status)
-	if len(outcome.Body) > 0 {
-		_, _ = w.Write(outcome.Body)
-	}
+	return &Refusal{Status: outcome.Status, Body: outcome.Body}
 }
 
-// unavailable applies the per-hook policy for a hook that did not answer.
-func unavailable(
-	w http.ResponseWriter,
+// unavailableRefusal is the per-hook policy for a hook that did not answer, as a value.
+func unavailableRefusal(
 	view HookConfigView,
 	event string,
 	reason string,
 	log *logrus.Entry,
-) (Outcome, bool) {
+) (Outcome, *Refusal) {
 	if view.RejectsWhenUnavailable(event) {
 		log.WithField("reason", reason).Error("hook unavailable; refusing the write")
 		// 503, not the hook's silence dressed as a validation failure: the caller's request was fine
 		// and retrying it later may work, which is exactly what this status says.
-		utilities.WriteJSON(w, http.StatusServiceUnavailable, map[string]string{
+		return Outcome{Kind: OutcomeUnavailable, Reason: reason}, jsonRefusal(http.StatusServiceUnavailable, map[string]string{
 			"message": "A hook for this table could not be reached, so the write was not applied",
 		})
-		return Outcome{Kind: OutcomeUnavailable, Reason: reason}, false
 	}
 	log.WithField("reason", reason).Warn("hook unavailable; allowing the write")
-	return Outcome{Kind: OutcomeProceed}, true
+	return Outcome{Kind: OutcomeProceed}, nil
 }
 
 // afterInput is what the after phase needs from the before phase: the body as sent to PostgREST,
@@ -342,6 +330,14 @@ func runAfter(req *http.Request, target Target, rec *recorder, opts Options, log
 		// The write did not happen, so there is nothing to react to.
 		return
 	}
+	callAfter(req, target, opts, log, depth, func(ctx context.Context) afterBody {
+		return afterPayload(ctx, req, target, rec, opts, in)
+	})
+}
+
+// callAfter calls the after hook with the payload build makes. Shared by the request path and by a
+// write that did not come through the proxy.
+func callAfter(req *http.Request, target Target, opts Options, log *logrus.Entry, depth int, build func(context.Context) afterBody) {
 	cfg := *target.After
 	log = log.WithFields(logrus.Fields{"event": target.AfterEvent, "function": cfg.Function})
 
@@ -356,7 +352,7 @@ func runAfter(req *http.Request, target Target, rec *recorder, opts Options, log
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(req.Context()), afterHookTimeout)
 	defer cancel()
 
-	encoded, err := marshalPayload(afterPayload(ctx, req, target, rec, opts, in))
+	encoded, err := marshalPayload(build(ctx))
 	if err != nil {
 		log.WithError(err).Warn("after hook not called: could not encode the payload")
 		return
@@ -412,16 +408,21 @@ type afterBody struct {
 	Filter    *string         `json:"filter,omitempty"`
 }
 
-func buildPayload(req *http.Request, target Target, body []byte, opts Options) payload {
+// writeFilter is the PostgREST filter a hook is told the write was aimed at: the request's own, or
+// the one a publish names the record by.
+func writeFilter(req *http.Request, target Target) string {
+	if target.publish {
+		return target.filter
+	}
+	return req.URL.RawQuery
+}
+
+func buildPayload(req *http.Request, target Target, body []byte, filter string, opts Options) payload {
 	p := payload{
 		Table:     target.Table,
 		Operation: target.Operation,
 		RequestID: requestID(req, opts),
 		User:      claimsFor(req, opts),
-	}
-	filter := req.URL.RawQuery
-	if target.publish {
-		filter = target.filter
 	}
 	switch target.Operation {
 	case OpInsert:

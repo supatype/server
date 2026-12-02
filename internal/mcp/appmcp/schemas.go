@@ -125,8 +125,7 @@ func updateSchema(m Model) schema {
 func deleteSchema(m Model) schema {
 	props, required := keyProps(m)
 	if m.ConfirmDelete {
-		props["confirm"] = schema{"type": "boolean", "description": "must be true: deleting cannot be undone"}
-		required = append(required, "confirm")
+		props[confirmField] = confirmProperty
 	}
 	return objectSchema(props, required)
 }

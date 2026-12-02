@@ -16,12 +16,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/sirupsen/logrus"
 	"github.com/supatype/server/internal/config"
 	"github.com/supatype/server/internal/data/keyspace"
+	"github.com/supatype/server/internal/txwrite"
 )
 
 // ErrNoDatabase is returned when a feature needs the admin pool and no
@@ -31,6 +33,14 @@ import (
 // without a DSN must still start and serve everything else, so this is a plain
 // error to fail closed on rather than a reason to refuse to boot.
 var ErrNoDatabase = errors.New("data: no database configured (SUPATYPE_SQL_DATABASE_URL or DATABASE_URL)")
+
+// ErrNoDataPool is returned when the app MCP transaction path has no pool: no
+// SUPATYPE_DATA_DATABASE_URL was configured, or its login was refused (a superuser, BYPASSRLS, or a
+// role that cannot switch to authenticated). The path answers 503 tx_path_unavailable.
+var ErrNoDataPool = errors.New("data: no data pool (SUPATYPE_DATA_DATABASE_URL unset or its login refused)")
+
+// openDataPool is txwrite.OpenPool, indirected so a test can present a refused login.
+var openDataPool = txwrite.OpenPool
 
 // adminMaxConns is shared by every admin feature on the pool, and those have
 // very different shapes: the SQL runner allows 30-second queries returning up to
@@ -81,6 +91,11 @@ type Resources struct {
 	// deployment that predates the editor role keeps a single pool; reach it
 	// through EditorPool.
 	editor *pgxpool.Pool
+
+	// dataPool serves the app MCP transaction path (internal/txwrite). It logs in as supatype_mcp_data, a member of
+	// authenticated only, and is never the admin or editor pool, so the app MCP cannot take Studio's connections and a
+	// missed role switch reaches no table. Nil when the path is off; reach it through DataPool.
+	dataPool *pgxpool.Pool
 
 	// closers run in reverse order of registration, so a resource is never torn
 	// down before something that depends on it.
@@ -186,6 +201,31 @@ func (r *Resources) openDatabases(ctx context.Context, cfg *config.Config) error
 		}
 		r.editor = pool
 	}
+	return r.openDataPool(ctx, cfg)
+}
+
+// openDataPool opens the transaction path's pool when its own DSN is configured. A login the path
+// refuses is logged and leaves the path off: the rest of the service must still start.
+func (r *Resources) openDataPool(ctx context.Context, cfg *config.Config) error {
+	dsn := cfg.DataDSN()
+	if dsn == "" {
+		return nil
+	}
+	maxConns := int32(4)
+	if n := cfg.DataPoolMaxConns; n >= 1 && n <= math.MaxInt32 {
+		maxConns = int32(n)
+	}
+	pool, err := openDataPool(ctx, dsn, maxConns)
+	var refused *txwrite.LoginError
+	switch {
+	case errors.As(err, &refused):
+		logrus.WithError(err).Error("data: the app MCP transaction path is off: its login is not allowed")
+		return nil
+	case err != nil:
+		return fmt.Errorf("data: data pool: %w", err)
+	}
+	r.dataPool = pool
+	r.onClose(func() error { pool.Close(); return nil })
 	return nil
 }
 
@@ -260,6 +300,14 @@ func (r *Resources) EditorPool() (*pgxpool.Pool, error) {
 	return r.editor, nil
 }
 
+// DataPool returns the pool of the app MCP transaction path, or ErrNoDataPool when the path is off.
+func (r *Resources) DataPool() (*pgxpool.Pool, error) {
+	if r == nil || r.dataPool == nil {
+		return nil, ErrNoDataPool
+	}
+	return r.dataPool, nil
+}
+
 // HasDatabase reports whether admin features can reach a database. It decides
 // between the membership path and the legacy claim path, so a deployment with no
 // DSN is not locked out of its own Studio.
@@ -297,6 +345,7 @@ func (r *Resources) Close() error {
 	r.closers = nil
 	r.admin = nil
 	r.editor = nil
+	r.dataPool = nil
 	r.cache = keyspace.Unavailable()
 	r.platform = keyspace.Unavailable()
 	return errors.Join(errs...)

@@ -468,7 +468,13 @@ func newHookCallback(d *Deps) *modelhooks.Callback {
 
 // newHookMiddleware runs a project's schema-declared hooks and validators.
 func newHookMiddleware(d *Deps) func(http.Handler) http.Handler {
-	return modelhooks.Middleware(modelhooks.Options{
+	return modelhooks.Middleware(newHookOptions(d))
+}
+
+// newHookOptions is what the REST middleware and the app MCP's transaction path are both built from, so
+// the dispatcher, resolver, claims, callback and after rows are one set of rules.
+func newHookOptions(d *Deps) modelhooks.Options {
+	return modelhooks.Options{
 		Dispatcher: modelhooks.NewDispatcher(nil, d.Config.JWTSecret),
 		Hooks: func(req *http.Request) map[string]modelhooks.TableHooksView {
 			m := d.ManifestFor(req)
@@ -501,7 +507,7 @@ func newHookMiddleware(d *Deps) func(http.Handler) http.Handler {
 			d.RestSchema,
 			nil,
 		),
-	})
+	}
 }
 
 func staticCacheOpts(cfg *config.Config, m *proxy.RouteManifest) static.CacheOpts {

@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/sirupsen/logrus"
@@ -26,6 +27,7 @@ import (
 	"github.com/supatype/server/internal/studioauth"
 	"github.com/supatype/server/internal/studiobootstrap"
 	"github.com/supatype/server/internal/studiomembers"
+	"github.com/supatype/server/internal/txwrite"
 )
 
 // Deps is everything the mounts need.
@@ -109,6 +111,10 @@ type Deps struct {
 	MCPHosts []string
 	// AppMCP verifies and serves app MCP calls. Built by Build, or on first use by a route.
 	AppMCP *appMCP
+	// TxWrite is the app MCP's transaction path (internal/txwrite): SQL tools and bulk calls run on it. Built on
+	// first use from the data pool and the hook rules the REST middleware uses; WithTxWrite or a test may set it.
+	TxWrite *txwrite.Executor
+	txOnce  sync.Once
 	// ConsentCaptcha reads the auth service's captcha settings for the consent page config. Nil means none.
 	ConsentCaptcha func() *conf.CaptchaConfiguration
 }
@@ -420,4 +426,10 @@ func (d *Deps) pushedAppMCP(req *http.Request) *proxy.AppMCP {
 // WithMCPSwitch replaces where the app MCP's runtime switch is kept.
 func WithMCPSwitch(store apiconfig.MCPSwitchStore) DepsOption {
 	return func(d *Deps) { d.MCPSwitch = store }
+}
+
+// WithTxWrite gives the app MCP routes the executor of their transaction path in place of the one built
+// from the data pool.
+func WithTxWrite(e *txwrite.Executor) DepsOption {
+	return func(d *Deps) { d.TxWrite = e }
 }

@@ -104,8 +104,8 @@ func isMCPRoute(method, path string) bool {
 	return strings.HasPrefix(path, mcpProxyPrefix) && !strings.Contains(path, "..")
 }
 
-// isAppMCPRoute reports whether method and path are a call the app MCP makes: its three gateway routes
-// and the data API. What may be done on the data API is judged per call (appMCP.serveData).
+// isAppMCPRoute reports whether method and path are a call the app MCP makes: its gateway routes
+// (a bulk write names its table below /app-mcp/bulk/) and the data API. What may be done on the data API is judged per call (appMCP.serveData).
 func isAppMCPRoute(method, path string) bool {
 	switch path {
 	case "/app-mcp/auth/verify", "/app-mcp/models":
@@ -113,8 +113,17 @@ func isAppMCPRoute(method, path string) bool {
 	case "/app-mcp/auth/key":
 		return method == http.MethodPost
 	}
+	if isAppToolPath(path) {
+		return method == http.MethodPost
+	}
+	if table, ok := strings.CutPrefix(path, appBulkPrefix); ok {
+		return method == http.MethodPost && table != "" && !strings.ContainsAny(table, "/.\\")
+	}
 	return isAppDataPath(path)
 }
+
+// appBulkPrefix is where a bulk write to one exposed table is posted.
+const appBulkPrefix = "/app-mcp/bulk/"
 
 // isAppDataPath is the data API: /rest/v1 and everything under it, with no dot segment.
 func isAppDataPath(path string) bool {
@@ -144,9 +153,9 @@ func (g tokenGuard) middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// The markers say a call came through the app MCP, so only the gateway may set them, on a call it
 		// admitted (appMCP.forward). Whatever a caller sent is dropped before a hook or an upstream sees it.
-		r.Header.Del(viaHeader)
-		r.Header.Del(mcpClientHeader)
+		stripMCPMarkers(r.Header)
 		if !g.carriesForeignToken(r, "") {
+			dropProofUnlessConsumed(r)
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -156,12 +165,26 @@ func (g tokenGuard) middleware(next http.Handler) http.Handler {
 			return
 		}
 		r = r.WithContext(mcpproof.WithVerified(r.Context(), bearer))
+		dropProofUnlessConsumed(r)
 		if resource == resourceApp && isAppDataPath(r.URL.Path) {
 			g.app.serveData(w, r, bearer, next)
 			return
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// proofConsumers are the routes that take no bearer and so check the MCP's proof header themselves
+// (appMCP.proofValid). The proof is dropped from every other request once the guard has judged it.
+var proofConsumers = map[string]bool{"/app-mcp/auth/key": true, "/app-mcp/origins": true}
+
+// dropProofUnlessConsumed removes the MCP's proof header from a request that has been judged, so a proof a
+// client sent (it cannot forge a valid one, but it can send the header) never reaches a function, the
+// storage service or any other upstream that has no use for it (review L1).
+func dropProofUnlessConsumed(r *http.Request) {
+	if !proofConsumers[r.URL.Path] {
+		r.Header.Del(mcpproof.Header)
+	}
 }
 
 // foreign reports whether token is one this project issued for another audience. Only the
@@ -217,4 +240,11 @@ func refuseAudience(w http.ResponseWriter) {
 		"code":    "token_audience",
 		"message": "This token was issued for another service and is not accepted here.",
 	})
+}
+
+// isAppToolPath is /app-mcp/tools/<name>: one segment, with no dot segment or escape to resolve
+// differently below.
+func isAppToolPath(path string) bool {
+	name, ok := strings.CutPrefix(path, "/app-mcp/tools/")
+	return ok && name != "" && !strings.ContainsAny(name, "/%\\") && name != "." && name != ".."
 }

@@ -150,12 +150,12 @@ func TestMCPAppLimitsAreReadAndAnsweredWithTheModels(t *testing.T) {
 	if l == nil || l.PerUserInFlight != 3 || l.PerUserPerMinute != 0 || l.PerProjectInFlight != 9 {
 		t.Fatalf("limits = %+v", l)
 	}
-	out, _ := json.Marshal(m.MCPApp.ModelsAnswer())
+	out, _ := json.Marshal(m.MCPApp.ModelsAnswer(true))
 	if !strings.Contains(string(out), `"limits":{"per_user_in_flight":3,"per_project_in_flight":9}`) {
 		t.Errorf("the models answer does not carry the limits: %s", out)
 	}
 	m.MCPApp.Limits = nil
-	out, _ = json.Marshal(m.MCPApp.ModelsAnswer())
+	out, _ = json.Marshal(m.MCPApp.ModelsAnswer(true))
 	if strings.Contains(string(out), "limits") {
 		t.Errorf("an app with no limits answers a limits key: %s", out)
 	}

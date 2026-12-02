@@ -618,8 +618,9 @@ func TestNestingJustWithinTheLimitIsAccepted(t *testing.T) {
 // A function that never answers is given up on at the client's timeout and answered 504, with the caller's
 // connection freed. The test injects a short timeout where the route uses toolFunctionTimeout.
 func TestAFunctionThatNeverAnswersTimesOut(t *testing.T) {
-	if toolFunctionTimeout != 30*time.Second {
-		t.Fatalf("toolFunctionTimeout = %v, want 30s", toolFunctionTimeout)
+	// The same budget as a bulk or SQL tool, which ends before the MCP's 15s data timeout (review M4).
+	if toolFunctionTimeout != 13*time.Second || toolFunctionTimeout != txwrite.DefaultBudget().Total || toolFunctionTimeout >= 15*time.Second {
+		t.Fatalf("toolFunctionTimeout = %v, want 13s: the budget of every other tool call, under the MCP's 15s", toolFunctionTimeout)
 	}
 	release := make(chan struct{})
 	stub := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {

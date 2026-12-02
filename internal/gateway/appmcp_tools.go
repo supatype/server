@@ -37,8 +37,10 @@ const (
 	mcpHeaderPrefix = "X-Supatype-Mcp-"
 	// outputCutHeader tells the MCP that rows were left off to fit max_output_bytes.
 	outputCutHeader = "X-Supatype-Output-Cut"
-	// toolFunctionTimeout is how long a function tool may take.
-	toolFunctionTimeout = 30 * time.Second
+	// toolFunctionTimeout is how long a function tool may take: the same budget as a bulk or SQL tool call
+	// (txwrite.DefaultBudget().Total), which ends before the MCP's 15s data timeout. A longer one lets the
+	// agent give up and retry while the first run is still going, so a writing tool can apply twice (review M4).
+	toolFunctionTimeout = 13 * time.Second
 	// sqlToolSchema is the one schema a SQL tool's function may live in.
 	sqlToolSchema = "supatype_mcp"
 	// defaultToolOutput is max_output_bytes when a manifest names none.
@@ -48,8 +50,8 @@ const (
 func buildAppMCPTool(d *Deps) http.Handler { return d.appMCP().callerHandler(respondTool) }
 
 // stripMCPMarkers removes what only the gateway may say about a call: that it came through the app MCP,
-// by which client, and for which tool. The MCP's own proof is not one of them: the guard verifies it next, and
-// appMCP.forward drops it before anything upstream sees it.
+// by which client, and for which tool. The MCP's own proof is kept for the guard to verify next, which then
+// drops it from every request that has no use for it (dropProofUnlessConsumed).
 func stripMCPMarkers(h http.Header) {
 	h.Del(viaHeader)
 	for name := range h {
@@ -71,7 +73,7 @@ func respondTool(w http.ResponseWriter, a *appMCP, c appCaller, r *http.Request)
 	if !ok {
 		return
 	}
-	token, err := studioauth.MintAppMCPUserToken(a.secret, a.wantAud, c.claims, a.now())
+	token, err := a.mintToolToken(tool, c)
 	if err != nil {
 		writeMintFailure(w, err)
 		return
@@ -85,6 +87,17 @@ func respondTool(w http.ResponseWriter, a *appMCP, c appCaller, r *http.Request)
 	default:
 		utilities.WriteJSON(w, http.StatusInternalServerError, map[string]string{"error": "tool_misconfigured"})
 	}
+}
+
+// mintToolToken is the 60 second token a tool's backing is called with. A function's token also carries the
+// tool it was minted for and the scopes the caller's grant holds (studioauth.MintAppMCPToolToken), which the
+// generated wrapper reads to refuse a call that did not come through this route (review H1, L4). A SQL tool's
+// token becomes the database session's request.jwt.claims, which are the user's own and name no tool.
+func (a *appMCP) mintToolToken(tool proxy.AppMCPTool, c appCaller) (string, error) {
+	if tool.Backing.Kind == proxy.ToolBackingFunction {
+		return studioauth.MintAppMCPToolToken(a.secret, a.wantAud, c.claims, tool.Name, c.scopes, a.now())
+	}
+	return studioauth.MintAppMCPUserToken(a.secret, a.wantAud, c.claims, a.now())
 }
 
 // admitTool is steps 1 to 3 of spec 7.1: the tool is declared and on, the token may write if the tool can,
@@ -328,7 +341,9 @@ func joinRows(rows []json.RawMessage) []byte {
 }
 
 // writeToolTxError answers a failure of the transaction path as design 3.7 says. The message of a
-// database error is its primary text only, never a detail, a hint or the SQL.
+// database error is its primary text only, never a detail, a hint or the SQL, and only the codes that carry
+// a message of the tool's or the caller's own (tool_failed, invalid_input) put one in the answer. A RAISE
+// message written by the project's developer is passed through on purpose (txwrite.mapError).
 func writeToolTxError(w http.ResponseWriter, e *txwrite.Error) {
 	body := map[string]string{"error": e.Code}
 	switch e.Code {

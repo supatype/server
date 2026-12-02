@@ -155,6 +155,7 @@ func (g tokenGuard) middleware(next http.Handler) http.Handler {
 		// admitted (appMCP.forward). Whatever a caller sent is dropped before a hook or an upstream sees it.
 		stripMCPMarkers(r.Header)
 		if !g.carriesForeignToken(r, "") {
+			dropProofUnlessConsumed(r)
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -164,12 +165,26 @@ func (g tokenGuard) middleware(next http.Handler) http.Handler {
 			return
 		}
 		r = r.WithContext(mcpproof.WithVerified(r.Context(), bearer))
+		dropProofUnlessConsumed(r)
 		if resource == resourceApp && isAppDataPath(r.URL.Path) {
 			g.app.serveData(w, r, bearer, next)
 			return
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// proofConsumers are the routes that take no bearer and so check the MCP's proof header themselves
+// (appMCP.proofValid). The proof is dropped from every other request once the guard has judged it.
+var proofConsumers = map[string]bool{"/app-mcp/auth/key": true, "/app-mcp/origins": true}
+
+// dropProofUnlessConsumed removes the MCP's proof header from a request that has been judged, so a proof a
+// client sent (it cannot forge a valid one, but it can send the header) never reaches a function, the
+// storage service or any other upstream that has no use for it (review L1).
+func dropProofUnlessConsumed(r *http.Request) {
+	if !proofConsumers[r.URL.Path] {
+		r.Header.Del(mcpproof.Header)
+	}
 }
 
 // foreign reports whether token is one this project issued for another audience. Only the

@@ -49,6 +49,32 @@ func AppMCPUserClaims(wantAud string, caller jwt.MapClaims, now time.Time) (jwt.
 	return claims, nil
 }
 
+// AppMCPToolClaim names the tool a function's token was minted for. It is in the reserved `supatype_`
+// namespace, so every other issuer drops it or refuses it: MintAppMCPUserToken and mintStudioToken scrub
+// it from a caller's claims, the sign-in server refuses a custom access token hook that sets it, and the
+// data plane refuses a token that carries it (studioctx.RefuseForgedClaim). Only MintAppMCPToolToken puts
+// it in a token.
+const AppMCPToolClaim = "supatype_mcp_tool"
+
+// AppMCPScopesClaim carries the MCP scopes the caller's grant holds, as a list, in a function's token.
+const AppMCPScopesClaim = "scopes"
+
+// MintAppMCPToolToken is MintAppMCPUserToken for a function tool call: the same user claims, plus the name of
+// the tool and the caller's MCP scopes. The generated tool wrapper refuses a call whose token lacks the tool
+// claim or names another tool, so a function is only reached through the gateway route that judged the
+// call, and not by a session token sent straight to /functions/v1/<name>. The scopes replace any claim of
+// that name the caller's token carried, and the tool claim is added after the reserved-namespace scrub, so
+// neither can come from the caller.
+func MintAppMCPToolToken(secret, wantAud string, caller jwt.MapClaims, tool string, scopes []string, now time.Time) (string, error) {
+	claims, err := AppMCPUserClaims(wantAud, caller, now)
+	if err != nil {
+		return "", err
+	}
+	claims[AppMCPToolClaim] = tool
+	claims[AppMCPScopesClaim] = append([]string{}, scopes...)
+	return jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString([]byte(secret))
+}
+
 // AppMCPRole is the one database role an app MCP call runs as: the end user's own. anon is never
 // valid here, since a call is made for a signed-in user, and a service or admin role must never be
 // reachable through a token a client holds.

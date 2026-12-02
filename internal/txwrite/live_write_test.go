@@ -621,3 +621,28 @@ func TestLiveAnUpdateThatNamesOnlyTheKeyChangesNothing(t *testing.T) {
 		t.Errorf("a hook was called for an empty patch")
 	}
 }
+
+// A cancel that arrives after the last statement and before COMMIT is sent still rolls back: Commit
+// looks at the caller's context first, and only then detaches itself from it.
+func TestLiveACancelBetweenTheLastStatementAndCommitRollsBack(t *testing.T) {
+	l := newLive(t)
+	tbl := l.task()
+	ex := l.executor(l.pool(1))
+	ctx, cancel := context.WithCancel(context.Background())
+	tx, err := ex.Begin(ctx, l.identity(alice), BeginOptions{Method: http.MethodPost, Path: tbl.path()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Close()
+	if _, err := tx.Pgx().Exec(ctx, fmt.Sprintf(`insert into %s.%s (external_id) values ('x')`, tbl.Schema, tbl.Name)); err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	if err := tx.Commit(ctx); err == nil {
+		t.Fatal("Commit succeeded after the caller cancelled")
+	}
+	tx.Close()
+	if got := l.count(tbl, "true"); got != "0" {
+		t.Errorf("rows = %s, want the cancelled call rolled back", got)
+	}
+}

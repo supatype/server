@@ -275,3 +275,15 @@ func TestStatementsSanitiseIdentifiersAndBindValues(t *testing.T) {
 		t.Fatalf("an update with nothing to change must only read, binding no payload: %s %v", read, readArgs)
 	}
 }
+
+// A table with only an after hook is refused at the depth limit as well, as the middleware does for any
+// hooked table: the loop an after hook can start is the one the limit exists for.
+func TestDepthLimitRefusesATableWithOnlyAnAfterHook(t *testing.T) {
+	g := newHookRig(t, afterOn("posts"), nil, nil, nil)
+	id := writeIdentity()
+	id.Depth = modelhooks.MaxHookDepth
+	e := write(t, exec(g, Config{Pool: failingPool{t}}), id, insertPlan("a"))
+	if e.Status != http.StatusLoopDetected {
+		t.Fatalf("answer = %+v, want 508", e)
+	}
+}

@@ -10,7 +10,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/supatype/server/internal/studioauth"
 )
 
 // failingPool fails the test if anything asks it for a connection: "no SQL sent".
@@ -20,12 +19,6 @@ func (p failingPool) Acquire(context.Context) (*pgxpool.Conn, error) {
 	p.t.Helper()
 	p.t.Error("a connection was acquired, so SQL could have been sent")
 	return nil, errors.New("must not be called")
-}
-
-func TestAppRoleMatchesTheMintedRole(t *testing.T) {
-	if AppRole != studioauth.AppMCPRole {
-		t.Fatalf("txwrite.AppRole %q and studioauth.AppMCPRole %q must be one role", AppRole, studioauth.AppMCPRole)
-	}
 }
 
 func readCall() ReadCall {

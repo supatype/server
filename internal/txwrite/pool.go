@@ -34,9 +34,12 @@ type connInfo struct {
 
 var infos sync.Map // *pgx.Conn -> *connInfo
 
+// The hook-actor function is found in the catalog, not by to_regprocedure: that needs USAGE on the auth
+// schema, which the login itself (NOINHERIT) does not hold. Only the role it switches to does.
 const loginCheckSQL = `SELECT r.rolname, r.rolsuper, r.rolbypassrls,
        pg_catalog.pg_has_role(current_user, '` + AppRole + `', 'SET'),
-       pg_catalog.to_regprocedure('auth.emit_hook_actor()') IS NOT NULL
+       EXISTS (SELECT 1 FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+                WHERE n.nspname = 'auth' AND p.proname = 'emit_hook_actor' AND p.pronargs = 0)
   FROM pg_catalog.pg_roles r WHERE r.rolname = current_user`
 
 const roleSettingsSQL = `SELECT s.setconfig FROM pg_catalog.pg_db_role_setting s

@@ -16,6 +16,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -210,7 +211,11 @@ func (r *Resources) openDataPool(ctx context.Context, cfg *config.Config) error 
 	if dsn == "" {
 		return nil
 	}
-	pool, err := openDataPool(ctx, dsn, int32(cfg.DataPoolMaxConns))
+	maxConns := int32(4)
+	if n := cfg.DataPoolMaxConns; n >= 1 && n <= math.MaxInt32 {
+		maxConns = int32(n)
+	}
+	pool, err := openDataPool(ctx, dsn, maxConns)
 	var refused *txwrite.LoginError
 	switch {
 	case errors.As(err, &refused):

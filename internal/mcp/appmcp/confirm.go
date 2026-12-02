@@ -1,6 +1,7 @@
 package appmcp
 
 import (
+	"bytes"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
@@ -176,15 +177,25 @@ func confirmKey(ts toolSet, c mcpserver.Caller) ([]byte, bool) {
 }
 
 // confirmArgsHash identifies the arguments a confirmation was asked for, without confirm itself. The
-// values are decoded and re-encoded so key order and spacing do not matter.
+// values are decoded and re-encoded so key order and spacing do not matter. Numbers are kept as the digits
+// the caller wrote (json.Number), not read as float64, so two integer ids above 2^53 that differ only in
+// their low bits do not hash alike (review L3).
+//
+// What the hash and the state bind is the caller, client, tool, arguments and a 5 minute expiry. The state
+// is not single-use: within those 5 minutes the same caller, through the same client, can send the same
+// state and answer again and run the same call again. That is accepted by design. The confirmation is a
+// guard against an agent acting without asking the person, not an authorisation control: the caller could
+// as well send confirm: true, and holds every right the call needs without it.
 func confirmArgsHash(a toolArgs) (string, error) {
 	canon := make(map[string]any, len(a))
 	for name, raw := range a {
 		if name == confirmField {
 			continue
 		}
+		dec := json.NewDecoder(bytes.NewReader(raw))
+		dec.UseNumber()
 		var v any
-		if err := json.Unmarshal(raw, &v); err != nil {
+		if err := dec.Decode(&v); err != nil {
 			return "", fmt.Errorf("%s is not valid JSON", name)
 		}
 		canon[name] = v

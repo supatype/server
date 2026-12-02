@@ -377,3 +377,26 @@ func TestDeleteWithNoKeyIsRefusedBeforeAsking(t *testing.T) {
 		t.Errorf("res %+v err %v", res, err)
 	}
 }
+
+// L3: ids above 2^53 that differ only in their low bits are different arguments. Read as float64 they were
+// the same number, so a confirmation asked for one could be answered for the other.
+func TestConfirmArgsHashSeparatesIntegersAboveTwoToThe53(t *testing.T) {
+	hash := func(id string) string {
+		h, err := confirmArgsHash(toolArgs{"id": json.RawMessage(id), "nested": json.RawMessage(`{"ids":[` + id + `]}`)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return h
+	}
+	if hash("9007199254740993") == hash("9007199254740992") {
+		t.Error("two ids a unit apart above 2^53 hash alike")
+	}
+	if hash("9223372036854775807") == hash("9223372036854775806") {
+		t.Error("two ids at the top of int64 hash alike")
+	}
+	spaced, _ := confirmArgsHash(toolArgs{"b": json.RawMessage(` 2 `), "a": json.RawMessage(`{"y":1,  "x":2}`)})
+	tight, _ := confirmArgsHash(toolArgs{"a": json.RawMessage(`{"x":2,"y":1}`), "b": json.RawMessage(`2`)})
+	if spaced != tight {
+		t.Error("key order and spacing must not change the hash")
+	}
+}

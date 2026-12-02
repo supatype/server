@@ -227,10 +227,7 @@ func (e *Executor) settings(id Identity, opts BeginOptions, info *connInfo) ([]s
 	if err != nil {
 		return nil, fmt.Errorf("txwrite: claims: %w", err)
 	}
-	headers, err := json.Marshal(requestHeaders(id))
-	if err != nil {
-		return nil, fmt.Errorf("txwrite: headers: %w", err)
-	}
+	headers, _ := json.Marshal(requestHeaders(id)) // a map of strings always encodes
 	schema := id.Schema
 	if schema == "" {
 		schema = "public"

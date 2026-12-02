@@ -113,25 +113,19 @@ func infoFor(ctx context.Context, conn *pgx.Conn) (*connInfo, error) {
 }
 
 func readRoleSettings(ctx context.Context, conn *pgx.Conn) ([][2]string, error) {
-	rows, err := conn.Query(ctx, roleSettingsSQL, pgx.QueryExecModeSimpleProtocol)
+	// A failed Query is reported through the rows, so CollectRows returns it with any scan or read error.
+	rows, _ := conn.Query(ctx, roleSettingsSQL, pgx.QueryExecModeSimpleProtocol)
+	all, err := pgx.CollectRows(rows, pgx.RowTo[[]string])
 	if err != nil {
 		return nil, fmt.Errorf("txwrite: reading role settings: %w", err)
 	}
-	defer rows.Close()
 	var out [][2]string
-	for rows.Next() {
-		var configs []string
-		if err := rows.Scan(&configs); err != nil {
-			return nil, fmt.Errorf("txwrite: reading role settings: %w", err)
-		}
+	for _, configs := range all {
 		for _, kv := range configs {
 			if name, value, ok := strings.Cut(kv, "="); ok {
 				out = append(out, [2]string{name, value})
 			}
 		}
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("txwrite: reading role settings: %w", err)
 	}
 	return out, nil
 }
@@ -160,14 +154,18 @@ func PoolConfig(dsn string, maxConns int32) (*pgxpool.Config, error) {
 // each connection as it opens.
 const probeTimeout = 3 * time.Second
 
-// OpenPool opens the data pool. It returns a *LoginError, with no pool, when the login is not one the
-// path may use, so the caller leaves the path off and logs why.
-func OpenPool(ctx context.Context, dsn string, maxConns int32) (*pgxpool.Pool, error) {
+func newPool(dsn string, maxConns int32) (*pgxpool.Pool, error) {
 	cfg, err := PoolConfig(dsn, maxConns)
 	if err != nil {
 		return nil, err
 	}
-	pool, err := pgxpool.NewWithConfig(context.Background(), cfg)
+	return pgxpool.NewWithConfig(context.Background(), cfg)
+}
+
+// OpenPool opens the data pool. It returns a *LoginError, with no pool, when the login is not one the
+// path may use, so the caller leaves the path off and logs why.
+func OpenPool(ctx context.Context, dsn string, maxConns int32) (*pgxpool.Pool, error) {
+	pool, err := newPool(dsn, maxConns)
 	if err != nil {
 		return nil, err
 	}

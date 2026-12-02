@@ -163,3 +163,81 @@ func TestLiveATransactionWhoseConnectionDiesIsDestroyed(t *testing.T) {
 		})
 	}
 }
+
+// A SQL tool call fails cleanly at each statement of the cursor: declare, fetch, close, commit. Each
+// answer is an error, and the next call on the same one-connection pool runs.
+func TestLiveReadFailsCleanlyAtEachStatement(t *testing.T) {
+	l := newLive(t)
+	fn := l.tool("faults_read", "", `select to_jsonb(g) from generate_series(1, 3) g`)
+	for name, match := range map[string]func(string) bool{
+		"declare": func(s string) bool { return strings.HasPrefix(s, "declare") },
+		"fetch":   func(s string) bool { return strings.HasPrefix(s, "fetch") },
+		"close":   func(s string) bool { return strings.HasPrefix(s, "close") },
+		"commit":  func(s string) bool { return s == "commit" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			tr := &breakOn{match: match}
+			ex := l.executor(faultPool(l, l.dataDSN, tr, true))
+			if _, err := l.read(ex, alice, fn); err != nil {
+				t.Fatalf("an unarmed call failed: %v", err)
+			}
+			tr.armed.Store(true)
+			if _, err := l.read(ex, alice, fn); err == nil || tr.hits.Load() == 0 {
+				t.Fatalf("the call = %v after %d hits, want its failure", err, tr.hits.Load())
+			}
+			tr.armed.Store(false)
+			if _, err := l.read(ex, alice, fn); err != nil {
+				t.Fatalf("the next call: %v", err)
+			}
+		})
+	}
+}
+
+// A bulk call fails cleanly at each statement it sends: the catalog reads, the key canonicalisation, the
+// classification, the lock, the writes and the commit. None of them leaves a row behind.
+func TestLiveUpsertFailsCleanlyAtEachStatement(t *testing.T) {
+	l := newLive(t)
+	tbl := l.task()
+	noCols := tbl
+	noCols.Columns = nil
+	for name, c := range map[string]struct {
+		match func(string) bool
+		table Table
+	}{
+		"the column catalog": {contains("format_type"), noCols},
+		"the unique catalog": {contains("pg_index"), noCols},
+		"the key canon":      {contains("with ordinality"), tbl},
+		"the classification": {func(s string) bool {
+			return strings.Contains(s, "= any($1::text[]::") && !strings.HasSuffix(s, "for update")
+		}, tbl},
+		"the savepoint":     {func(s string) bool { return strings.HasPrefix(s, "savepoint") }, tbl},
+		"the savepoint end": {func(s string) bool { return strings.HasPrefix(s, "release savepoint") }, tbl},
+		"the lock":          {func(s string) bool { return strings.HasSuffix(s, "for update") }, tbl},
+		"the insert":        {contains("insert into"), tbl},
+		"the commit":        {func(s string) bool { return s == "commit" }, tbl},
+		"the update":        {contains("update "), tbl},
+		"the first begin":   {func(s string) bool { return strings.HasPrefix(s, "begin") }, tbl},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tr := &breakOn{match: c.match}
+			ex := l.executor(faultPool(l, l.dataDSN, tr, true))
+			key := strings.ReplaceAll(name, " ", "_")
+			l.mustUpsert(ex, alice, tbl, `{"external_id":"`+key+`","title":"seed"}`)
+			tr.armed.Store(true)
+			_, err := l.upsert(ex, alice, c.table, `{"external_id":"`+key+`","title":"a"}`, `{"external_id":"`+key+`_new","title":"b"}`)
+			tr.armed.Store(false)
+			if tr.hits.Load() == 0 {
+				t.Fatalf("the call never sent %q", name)
+			}
+			if err == nil {
+				t.Fatal("the call succeeded although a statement failed")
+			}
+			if got := l.count(c.table, `external_id like '`+key+`_new'`); got != "0" {
+				t.Errorf("%s rows were left behind by a failed call", got)
+			}
+			if _, err := l.upsert(ex, alice, tbl, `{"external_id":"`+key+`_ok","title":"c"}`); err != nil {
+				t.Errorf("the next call: %v", err)
+			}
+		})
+	}
+}

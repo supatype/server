@@ -2,9 +2,11 @@ package txwrite
 
 import (
 	"context"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/supatype/server/internal/modelhooks"
 )
 
 // AppRole is the one database role a call runs as. It equals studioauth.AppMCPRole; a test pins that.
@@ -69,13 +71,45 @@ func (c Config) withDefaults() Config {
 	return c
 }
 
-// Executor runs the transaction path. It holds no per-call state.
+// Executor runs the transaction path. It holds no per-call state beyond the after hooks still running.
 type Executor struct {
-	cfg Config
+	cfg    Config
+	runner *modelhooks.Runner
+	after  *modelhooks.AfterRows
+	// pending counts the after hooks of committed writes that are still being called.
+	pending sync.WaitGroup
 }
 
-// New builds an Executor. Hook runners are added by the write path (a later session).
-func New(cfg Config) *Executor { return &Executor{cfg: cfg.withDefaults()} }
+// Option adds to an Executor what Config cannot carry.
+type Option func(*Executor)
+
+// WithHooks gives the write path the project's validators and hooks: the same runner and after-row
+// rules the REST middleware is built from, so the two cannot disagree. Without it a write runs no hooks.
+func WithHooks(runner *modelhooks.Runner, after *modelhooks.AfterRows) Option {
+	return func(e *Executor) { e.runner, e.after = runner, after }
+}
+
+// New builds an Executor.
+func New(cfg Config, opts ...Option) *Executor {
+	e := &Executor{cfg: cfg.withDefaults()}
+	for _, opt := range opts {
+		opt(e)
+	}
+	return e
+}
+
+// Drain waits for the after hooks of committed writes, or until ctx ends. A server calls it on
+// shutdown, and a test before it looks at what a hook did.
+func (e *Executor) Drain(ctx context.Context) error {
+	done := make(chan struct{})
+	go func() { e.pending.Wait(); close(done) }()
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
 
 // Available reports whether the path can run on this server, as the 503 it would answer otherwise.
 // The routes call it before anything else, and /app-mcp/models uses it to leave _bulk and SQL tools

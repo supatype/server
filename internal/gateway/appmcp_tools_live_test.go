@@ -29,7 +29,7 @@ import (
 //	  -e PGRST_DB_SCHEMAS=public -e PGRST_DB_ANON_ROLE=anon -e PGRST_JWT_SECRET=p3tx-secret-p3tx-secret-p3tx-secret-0123456789 \
 //	  postgrest/postgrest:v14.18
 //	SUPATYPE_LIVE_TXWRITE_ADMIN_DSN=postgres://supatype_admin:pw@p3tools-pg:5432/postgres \
-//	SUPATYPE_LIVE_TXWRITE_DATA_DSN=postgres://authenticator:pw@p3tools-pg:5432/postgres \
+//	SUPATYPE_LIVE_TXWRITE_DATA_DSN=postgres://supatype_mcp_data:pw@p3tools-pg:5432/postgres \
 //	SUPATYPE_LIVE_TXWRITE_POSTGREST=http://p3tools-pr:3000 \
 //	  go test ./internal/gateway -run LiveTool
 //

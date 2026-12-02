@@ -200,3 +200,15 @@ func TestSettingsFollowPostgRESTOrder(t *testing.T) {
 		t.Errorf("headers = %s", h)
 	}
 }
+
+// L6: a RAISE EXCEPTION message the project's developer wrote reaches the agent as written, on purpose,
+// and the detail and hint of the same RAISE do not.
+func TestARaisedMessageIsPassedThroughAndItsDetailIsNot(t *testing.T) {
+	e := mapError(&pgconn.PgError{Code: "P0001", Message: "the order is already refunded", Detail: "order 1234 for bob", Hint: "ask finance"}, "", "", mapRead)
+	if e.Code != CodeToolFailed || e.Message != "the order is already refunded" {
+		t.Fatalf("got %+v", e)
+	}
+	if blob := e.Error() + e.Message + e.Key + e.Field + e.Constraint + string(e.Body); strings.Contains(blob, "bob") || strings.Contains(blob, "finance") {
+		t.Errorf("the answer carries the detail or the hint: %q", blob)
+	}
+}

@@ -110,6 +110,11 @@ func mapError(err error, key, upsertConstraint string, mode mapMode) *Error {
 		return errTimeout()
 	}
 	if mode == mapRead {
+		// A tool's failure carries the primary message and nothing else: never pg.Detail, pg.Hint, the SQL
+		// or a position (review L6). The message can still name an object ("permission denied for table x")
+		// or, for a 22xxx cast error, echo a value, and a message the developer wrote with RAISE reaches the
+		// agent as written. That is on purpose: it is how a tool tells the agent why it refused, and what a
+		// developer raises is theirs to say.
 		return &Error{Status: http.StatusBadRequest, Code: CodeToolFailed, Message: pg.Message}
 	}
 	return mapWriteState(pg, key, upsertConstraint)

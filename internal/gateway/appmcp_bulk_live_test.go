@@ -24,7 +24,7 @@ import (
 // gated by the same variables as internal/txwrite's live tests:
 //
 //	SUPATYPE_LIVE_TXWRITE_ADMIN_DSN   a superuser, to build the schema
-//	SUPATYPE_LIVE_TXWRITE_DATA_DSN    authenticator, as PostgREST logs in
+//	SUPATYPE_LIVE_TXWRITE_DATA_DSN    supatype_mcp_data, a member of authenticated only
 const (
 	envLiveAdmin = "SUPATYPE_LIVE_TXWRITE_ADMIN_DSN"
 	envLiveData  = "SUPATYPE_LIVE_TXWRITE_DATA_DSN"

@@ -405,8 +405,10 @@ type Config struct {
 	ChangeLogDatabaseURL string `envconfig:"SUPATYPE_CHANGELOG_DATABASE_URL"`
 
 	// DataDatabaseURL is the DSN of the app MCP's transaction path (internal/txwrite): the project
-	// database as `authenticator`, the login PostgREST uses, so every statement runs as the caller
-	// after SET LOCAL ROLE and a missed switch reaches no table. It has no fallback: SQLDSN, the
+	// database as `supatype_mcp_data`, a login that is a member of `authenticated` and of no other role, so
+	// every statement runs as the caller after SET LOCAL ROLE, a missed switch reaches no table and no
+	// switch can reach service_role. The pool refuses a login with any other membership, or one that
+	// can reach a superuser or BYPASSRLS role (txwrite.CheckLogin). It has no fallback: SQLDSN, the
 	// editor and DatabaseURL are owner, admin or BYPASSRLS logins, so with this empty the path is off
 	// and its routes answer 503 tx_path_unavailable.
 	DataDatabaseURL string `envconfig:"SUPATYPE_DATA_DATABASE_URL"`

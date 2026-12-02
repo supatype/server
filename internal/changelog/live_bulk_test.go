@@ -20,7 +20,7 @@ import (
 // hook is called once.
 //
 // Needs the logical Postgres of the other live tests (SUPATYPE_TEST_LOGICAL_DSN, a superuser) and the
-// data login of the same server in SUPATYPE_LIVE_TXWRITE_DATA_DSN (authenticator).
+// data login of the same server in SUPATYPE_LIVE_TXWRITE_DATA_DSN (supatype_mcp_data).
 
 const bulkCaller = "00000000-0000-0000-0000-00000000000c"
 

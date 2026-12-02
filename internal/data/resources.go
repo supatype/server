@@ -92,8 +92,8 @@ type Resources struct {
 	// through EditorPool.
 	editor *pgxpool.Pool
 
-	// dataPool serves the app MCP transaction path (internal/txwrite). It logs in as authenticator and
-	// is never the admin or editor pool, so the app MCP cannot take Studio's connections and a
+	// dataPool serves the app MCP transaction path (internal/txwrite). It logs in as supatype_mcp_data, a member of
+	// authenticated only, and is never the admin or editor pool, so the app MCP cannot take Studio's connections and a
 	// missed role switch reaches no table. Nil when the path is off; reach it through DataPool.
 	dataPool *pgxpool.Pool
 

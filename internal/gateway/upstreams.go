@@ -25,7 +25,6 @@ func functionsInvocationProxy(
 	manifestFor func(*http.Request) *proxy.RouteManifest,
 	inProcessDeno bool,
 ) http.Handler {
-	opts := proxy.ProxyOpts{RequestTimeout: defaultUpstreamHTTPTimeout}
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		m := manifestFor(req)
 		if !serviceswitch.On(m, cfg, proxy.ServiceFunctions) {
@@ -59,7 +58,8 @@ func functionsInvocationProxy(
 			http.Error(w, "bad gateway", http.StatusBadGateway)
 			return
 		}
-		proxy.WebSocketProxy(u, proxy.New(u, opts)).ServeHTTP(w, req)
+		// Upgrades are spliced raw and answer to neither deadline; everything else does.
+		proxy.WebSocketProxy(u, withCallDeadline(m, proxy.New(u, functionsOpts(m)))).ServeHTTP(w, req)
 	})
 }
 

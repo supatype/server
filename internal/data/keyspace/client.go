@@ -83,6 +83,10 @@ type TenantConfig struct {
 	// project turned the app MCP on and answers app_mcp_off.
 	MCPApp *proxy.AppMCP `json:"mcp_app,omitempty"`
 
+	// Limits are the plan limits (see proxy.RouteLimits), merged into the manifest. Keys written by
+	// the control plane: limits.functions_timeout_ms and limits.functions_first_byte_ms.
+	Limits *proxy.RouteLimits `json:"limits,omitempty"`
+
 	// Validators is the per-field validator map, table then column, as `supatype push` computes
 	// it. Same shape and key as the manifest's `validators`. Without it a managed tenant's field
 	// validators never ran: the schema said the field was checked and every write went through.

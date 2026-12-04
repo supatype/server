@@ -272,7 +272,7 @@ func confirmChildDeletes(ctx context.Context, ts toolSet, c mcpserver.Caller, m 
 	var parts []string
 	for _, r := range in.rels {
 		if n := len(r.ops.Delete); n > 0 && r.rel.model.ConfirmDelete {
-			parts = append(parts, fmt.Sprintf("%d %s", n, r.rel.records()))
+			parts = append(parts, r.rel.count(n))
 		}
 	}
 	if len(parts) == 0 {

@@ -457,3 +457,15 @@ func TestAChildWhoseKeyHoldsTheForeignKeyIsAddressedByTheRestOfItsKey(t *testing
 	sameJSON(t, sentNested(t, r), `{"op":"update","key":{"id":"i1"},"record":{},"children":{"fields":{
 	  "update":[{"position":"1","name":"renamed"}],"delete":[{"position":"2"}]}}}`)
 }
+
+// The question names one record in the singular.
+func TestAOneChildDeleteQuestionSaysRecord(t *testing.T) {
+	r := newRig(t, nil)
+	r.gw.manifest = nestedManifest
+	q := &asked{}
+	cs := r.connectAs(t, token(t, "u1", nil), clientOpts{version: newProtocol, handler: q.handler(no)})
+	call(t, cs, "interface_update", args{"id": "i1", "fields": map[string]any{"delete": []any{map[string]any{"id": "f1"}}}})
+	if got := q.message.Load(); got != "Delete 1 InterfaceField record of Interface i1?" {
+		t.Errorf("message = %v", got)
+	}
+}

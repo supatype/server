@@ -56,6 +56,14 @@ func (r nestedRel) keyCols() []string {
 // records is how the relation names its records in a description.
 func (r nestedRel) records() string { return r.model.Model + " records" }
 
+// count names n of the relation's records, as a person would read it: "1 Field record", "3 Field records".
+func (r nestedRel) count(n int) string {
+	if n == 1 {
+		return "1 " + r.model.Model + " record"
+	}
+	return fmt.Sprintf("%d %s", n, r.records())
+}
+
 func schemaName(s string) string {
 	if s == "" {
 		return "public"

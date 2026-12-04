@@ -1,5 +1,17 @@
 # Changelog
 
+## [2.11.0](https://github.com/supatype/server/compare/v2.10.0...v2.11.0) (2026-12-04)
+
+
+### Features
+
+* **functions:** per-tenant call deadlines and JSON errors from the functions proxy ([#159](https://github.com/supatype/server/issues/159)) ([06d803b](https://github.com/supatype/server/commit/06d803bcc082a443abf0a2d1acd1bf1e8099a130))
+
+
+### Bug Fixes
+
+* **hooks:** answer ctx.previous() on the path the gateway routes to it ([#162](https://github.com/supatype/server/issues/162)) ([f7a9bd2](https://github.com/supatype/server/commit/f7a9bd25ca64115054969420c2fe3d93c0e683c8))
+
 ## [2.10.0](https://github.com/supatype/server/compare/v2.9.0...v2.10.0) (2026-12-02)
 
 

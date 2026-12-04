@@ -83,8 +83,26 @@ type AppMCPChild struct {
 	References []string `json:"references"`
 	// Ops is what the parent's tools may do to these children: create, update and delete.
 	Ops []string `json:"ops"`
-	// Max is the most children of this relation in one call. Zero reads as the ceiling, 50.
+	// Max is the most children of this relation in one call. Zero reads as the ceiling, AppMCPChildCeiling.
 	Max int `json:"max"`
+}
+
+// AppMCPChildCeiling is the most rows of one relation a nested call may carry, and the most rows in
+// the whole call, whatever a manifest declares. Zero or more than it reads as it (spec 6, rule 6).
+const AppMCPChildCeiling = 50
+
+// EffectiveMax is the relation's cap: its declared Max, never above the ceiling.
+func (c AppMCPChild) EffectiveMax() int {
+	if c.Max <= 0 || c.Max > AppMCPChildCeiling {
+		return AppMCPChildCeiling
+	}
+	return c.Max
+}
+
+// KeyColumns are the child columns that name one child under its parent: the child model's key
+// without the foreign key, which the server fills from the parent.
+func (c AppMCPChild) KeyColumns(key []string) []string {
+	return slices.DeleteFunc(slices.Clone(key), func(col string) bool { return slices.Contains(c.ForeignKey, col) })
 }
 
 // Child is the declared relation called field.

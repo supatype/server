@@ -16,11 +16,9 @@ import (
 // none of it touches SQL (a refused call never takes a connection).
 
 const (
-	// nestedMaxRows is the most rows in one call, the parent included, and the ceiling of any relation's max.
-	nestedMaxRows = 50
-	opCreate      = "create"
-	opUpdate      = "update"
-	opDelete      = "delete"
+	opCreate = "create"
+	opUpdate = "update"
+	opDelete = "delete"
 )
 
 // nestedLists are the rows of one relation a call writes.
@@ -28,6 +26,17 @@ type nestedLists struct {
 	Create []map[string]json.RawMessage `json:"create"`
 	Update []map[string]json.RawMessage `json:"update"`
 	Delete []map[string]json.RawMessage `json:"delete"`
+}
+
+// nestedGroup is one of a relation's lists, with the op it stands for.
+type nestedGroup struct {
+	kind string
+	rows []map[string]json.RawMessage
+}
+
+// groups are the lists in the order create, update, delete.
+func (l nestedLists) groups() []nestedGroup {
+	return []nestedGroup{{opCreate, l.Create}, {opUpdate, l.Update}, {opDelete, l.Delete}}
 }
 
 // nestedBody is the request body of contract section 5.1.
@@ -44,6 +53,8 @@ type nestedRelation struct {
 	link  proxy.AppMCPChild
 	model proxy.AppMCPModel
 	lists nestedLists
+	// keyCols are the child columns that name one child under its parent, read once for the relation.
+	keyCols []string
 }
 
 // nestedCall is a request that passed the checks that need only the manifest.
@@ -59,26 +70,6 @@ type nestedCall struct {
 
 func (r nestedRelation) size() int {
 	return len(r.lists.Create) + len(r.lists.Update) + len(r.lists.Delete)
-}
-
-// max is the relation's cap: its declared max, never above the ceiling.
-func (r nestedRelation) max() int {
-	if r.link.Max <= 0 || r.link.Max > nestedMaxRows {
-		return nestedMaxRows
-	}
-	return r.link.Max
-}
-
-// keyCols are the child columns that name one child under its parent: its key without the foreign key,
-// which the server supplies.
-func (r nestedRelation) keyCols() []string {
-	cols := make([]string, 0, len(r.model.Key))
-	for _, k := range r.model.Key {
-		if !slices.Contains(r.link.ForeignKey, k) {
-			cols = append(cols, k)
-		}
-	}
-	return cols
 }
 
 // nestedPath names a row of the request, as txwrite.Row.Path does.
@@ -105,8 +96,8 @@ func readNested(r *http.Request, app *proxy.AppMCP, restSchema, table string, sc
 	if parent.Drafts {
 		return nil, notExposed(http.StatusBadRequest, "")
 	}
-	if !slices.Contains(scopes, scopeWrite) {
-		return nil, &appRefusal{status: http.StatusForbidden, code: "insufficient_scope", scope: scopeWrite}
+	if ref := requireWrite(scopes); ref != nil {
+		return nil, ref
 	}
 	call := &nestedCall{op: body.Op, parent: parent, key: body.Key, record: body.Record}
 	if ref := call.readKey(); ref != nil {
@@ -197,15 +188,15 @@ func resolveRelation(app *proxy.AppMCP, restSchema string, c *nestedCall, name s
 		schema = restSchema
 	}
 	model, ok := app.ModelForTable(schema, link.Table)
-	rel := nestedRelation{name: name, link: link, model: model, lists: lists}
-	if !ok || model.Drafts || len(rel.keyCols()) == 0 || len(link.ForeignKey) == 0 || len(link.ForeignKey) != len(link.References) {
+	rel := nestedRelation{name: name, link: link, model: model, lists: lists, keyCols: link.KeyColumns(model.Key)}
+	if !ok || model.Drafts || len(rel.keyCols) == 0 || len(link.ForeignKey) == 0 || len(link.ForeignKey) != len(link.References) {
 		return nestedRelation{}, refuse
 	}
 	if c.op == opCreate && (len(lists.Update) > 0 || len(lists.Delete) > 0) {
 		return nestedRelation{}, &appRefusal{status: http.StatusBadRequest, code: "invalid_body", message: "a create takes only children to create"}
 	}
-	for op, n := range map[string]int{opCreate: len(lists.Create), opUpdate: len(lists.Update), opDelete: len(lists.Delete)} {
-		if n > 0 && (!slices.Contains(link.Ops, op) || !app.Allows(model, op)) {
+	for _, g := range lists.groups() {
+		if len(g.rows) > 0 && (!slices.Contains(link.Ops, g.kind) || !app.Allows(model, g.kind)) {
 			return nestedRelation{}, refuse
 		}
 	}
@@ -231,13 +222,13 @@ func (c *nestedCall) check() (*appRefusal, *txwrite.Error) {
 func (c *nestedCall) limits() *txwrite.Error {
 	total := 1
 	for _, r := range c.rels {
-		if r.size() > r.max() {
-			return tooMany(r.name, r.max())
+		if r.size() > r.link.EffectiveMax() {
+			return tooMany(r.name, r.link.EffectiveMax())
 		}
 		total += r.size()
 	}
-	if total > nestedMaxRows {
-		return tooMany("", nestedMaxRows)
+	if total > proxy.AppMCPChildCeiling {
+		return tooMany("", proxy.AppMCPChildCeiling)
 	}
 	return nil
 }
@@ -257,8 +248,8 @@ func (c *nestedCall) checkFields() *appRefusal {
 // checkFields holds every row of the relation to the child model's own exposure, as checkAppBody does a
 // write to it, and refuses a row that sends the foreign key the server fills.
 func (r nestedRelation) checkFields() *appRefusal {
-	for _, group := range [][]map[string]json.RawMessage{r.lists.Create, r.lists.Update, r.lists.Delete} {
-		for _, e := range group {
+	for _, group := range r.lists.groups() {
+		for _, e := range group.rows {
 			if e == nil {
 				return invalidBody()
 			}
@@ -280,7 +271,7 @@ func (r nestedRelation) checkFields() *appRefusal {
 func (r nestedRelation) checkNamed() *appRefusal {
 	for _, e := range r.lists.Update {
 		fields := r.fieldsOf(e)
-		if _, ok := scalarKey(e, r.keyCols()); !ok || len(fields) == 0 {
+		if _, ok := scalarKey(e, r.keyCols); !ok || len(fields) == 0 {
 			return invalidBody()
 		}
 		if ref := refuseUnwritable(r.model, fields); ref != nil {
@@ -288,7 +279,7 @@ func (r nestedRelation) checkNamed() *appRefusal {
 		}
 	}
 	for _, e := range r.lists.Delete {
-		if _, ok := scalarKey(e, r.keyCols()); !ok || len(r.fieldsOf(e)) > 0 {
+		if _, ok := scalarKey(e, r.keyCols); !ok || len(r.fieldsOf(e)) > 0 {
 			return invalidBody()
 		}
 	}
@@ -299,7 +290,7 @@ func (r nestedRelation) checkNamed() *appRefusal {
 func (r nestedRelation) fieldsOf(e map[string]json.RawMessage) map[string]json.RawMessage {
 	out := make(map[string]json.RawMessage, len(e))
 	for name, v := range e {
-		if !slices.Contains(r.keyCols(), name) {
+		if !slices.Contains(r.keyCols, name) {
 			out[name] = v
 		}
 	}
@@ -310,12 +301,12 @@ func (r nestedRelation) fieldsOf(e map[string]json.RawMessage) map[string]json.R
 func (c *nestedCall) duplicates() *txwrite.Error {
 	for _, r := range c.rels {
 		seen := map[string]bool{}
-		for _, group := range []struct {
-			kind string
-			rows []map[string]json.RawMessage
-		}{{opUpdate, r.lists.Update}, {opDelete, r.lists.Delete}} {
+		for _, group := range r.lists.groups() {
+			if group.kind == opCreate {
+				continue
+			}
 			for i, e := range group.rows {
-				text, _ := scalarKey(e, r.keyCols())
+				text, _ := scalarKey(e, r.keyCols)
 				k, _ := json.Marshal(text)
 				if seen[string(k)] {
 					return &txwrite.Error{Status: http.StatusBadRequest, Code: txwrite.CodeDuplicateKey, Path: nestedPath(r.name, group.kind, i)}

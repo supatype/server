@@ -81,7 +81,7 @@ func respondBulk(w http.ResponseWriter, a *appMCP, caller appCaller, r *http.Req
 	}
 	ex := a.writes()
 	if err := ex.Available(); err != nil {
-		writeTxError(w, err)
+		writeTxError(w, err, false)
 		return
 	}
 	id, err := a.bulkIdentity(r, caller)
@@ -91,7 +91,7 @@ func respondBulk(w http.ResponseWriter, a *appMCP, caller appCaller, r *http.Req
 	}
 	results, err := ex.Upsert(r.Context(), txwrite.UpsertCall{Identity: id, Table: bulkTable(model, a.restSchema(r)), Records: records})
 	if err != nil {
-		writeTxError(w, err)
+		writeTxError(w, err, false)
 		return
 	}
 	utilities.WriteJSON(w, http.StatusOK, map[string]any{"results": bulkResults(model, results)})
@@ -109,8 +109,8 @@ func bulkModel(app *proxy.AppMCP, schema, table string, scopes []string) (proxy.
 	if model.Versions {
 		return model, notExposed(http.StatusBadRequest, "")
 	}
-	if !slices.Contains(scopes, scopeWrite) {
-		return model, &appRefusal{status: http.StatusForbidden, code: "insufficient_scope", scope: scopeWrite}
+	if ref := requireWrite(scopes); ref != nil {
+		return model, ref
 	}
 	if f, ok := model.Field(model.UpsertKey); !ok || !f.Writable {
 		return model, notExposed(http.StatusBadRequest, model.UpsertKey)
@@ -205,14 +205,9 @@ func bulkResults(model proxy.AppMCPModel, results []txwrite.UpsertResult) []map[
 
 // writeTxError answers a transaction path error as design 3.7 lists them. It carries the code and the
 // record to blame, a constraint's name, a validator's field and a hook's own body, never SQL, a detail
-// or a hint.
-func writeTxError(w http.ResponseWriter, err error) { writeTxErrorBody(w, err, false) }
-
-// writeTxErrorWithPath is writeTxError for a nested write, whose every error says which row of the
-// request it blames, "" when the call as a whole is at fault.
-func writeTxErrorWithPath(w http.ResponseWriter, err error) { writeTxErrorBody(w, err, true) }
-
-func writeTxErrorBody(w http.ResponseWriter, err error, withPath bool) {
+// or a hint. A nested write passes withPath: every one of its errors says which row of the request it
+// blames, "" when the call as a whole is at fault.
+func writeTxError(w http.ResponseWriter, err error, withPath bool) {
 	var e *txwrite.Error
 	if !errors.As(err, &e) {
 		utilities.WriteJSON(w, http.StatusInternalServerError, map[string]string{"error": txwrite.CodeInternal})
@@ -221,19 +216,16 @@ func writeTxErrorBody(w http.ResponseWriter, err error, withPath bool) {
 	if e.RetryAfter > 0 {
 		w.Header().Set("Retry-After", strconv.Itoa(e.RetryAfter))
 	}
-	body := txErrorBody(e)
-	if withPath {
-		body["path"] = e.Path
-	}
-	utilities.WriteJSON(w, e.Status, body)
+	utilities.WriteJSON(w, e.Status, txErrorBody(e, withPath))
 }
 
-func txErrorBody(e *txwrite.Error) map[string]any {
+// txErrorBody is the JSON of e. The path is there when it names a row, and on a nested write always.
+func txErrorBody(e *txwrite.Error, withPath bool) map[string]any {
 	body := map[string]any{"error": e.Code}
 	if e.Key != "" {
 		body["key"] = e.Key
 	}
-	if e.Path != "" {
+	if e.Path != "" || withPath {
 		body["path"] = e.Path
 	}
 	if e.Max > 0 {

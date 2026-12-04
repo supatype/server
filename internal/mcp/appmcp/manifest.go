@@ -62,7 +62,7 @@ type Model struct {
 	// offered. A manifest without the key reads as none.
 	Children []Child `json:"children"`
 	// nested is Children resolved against the rest of the manifest: the relations whose child model is
-	// exposed, which are the ones the tools offer. Set by resolveNested when the server is built.
+	// exposed, which are the ones the tools offer. Set by Manifest.resolveNested when the manifest is read, before it is cached.
 	nested []nestedRel
 }
 

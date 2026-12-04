@@ -9,7 +9,6 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -104,11 +103,15 @@ func (a *appMCP) admitTool(w http.ResponseWriter, c appCaller, r *http.Request) 
 	app, _ := a.app(r)
 	name := chi.URLParam(r, "name")
 	tool, ok := app.Tool(name)
+	var scopeRef *appRefusal
+	if !tool.ReadOnly {
+		scopeRef = requireWrite(c.scopes)
+	}
 	switch {
 	case !ok || !app.ToolAllowed(name):
 		utilities.WriteJSON(w, http.StatusNotFound, map[string]string{"error": "not_exposed"})
-	case !tool.ReadOnly && !slices.Contains(c.scopes, scopeWrite):
-		writeAppRefusal(w, &appRefusal{status: http.StatusForbidden, code: "insufficient_scope", scope: scopeWrite})
+	case scopeRef != nil:
+		writeAppRefusal(w, scopeRef)
 	case !toolAllowed(tool.Access, c):
 		utilities.WriteJSON(w, http.StatusForbidden, map[string]string{"error": "forbidden"})
 	default:

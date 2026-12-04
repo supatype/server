@@ -39,6 +39,14 @@ type appRefusal struct {
 	message string
 }
 
+// requireWrite is the refusal a token without the write scope gets, nil when it has it.
+func requireWrite(scopes []string) *appRefusal {
+	if slices.Contains(scopes, scopeWrite) {
+		return nil
+	}
+	return &appRefusal{status: http.StatusForbidden, code: "insufficient_scope", scope: scopeWrite}
+}
+
 func notExposed(status int, column string) *appRefusal {
 	return &appRefusal{status: status, code: "not_exposed", column: column}
 }
@@ -84,11 +92,8 @@ func restTable(r *http.Request) (string, bool) {
 
 // checkAppData judges one call. It returns what to change before forwarding it, or why not to.
 func checkAppData(r *http.Request, app *proxy.AppMCP, schema string, scopes []string) (*dataCall, *appRefusal) {
-	if isPublishPath(r) {
-		return checkAppPublish(r, app, schema, scopes)
-	}
-	if fn, ok := draftFnFor(r); ok {
-		return checkAppDraft(r, fn, app, schema, scopes)
+	if fn, ok := appRPCFor(r); ok {
+		return checkAppRPC(r, fn, app, schema, scopes)
 	}
 	table, ok := restTable(r)
 	if !ok {
@@ -99,8 +104,10 @@ func checkAppData(r *http.Request, app *proxy.AppMCP, schema string, scopes []st
 	if !ok || !known || !app.Allows(model, op) {
 		return nil, notExposed(http.StatusForbidden, "")
 	}
-	if op != "read" && !slices.Contains(scopes, scopeWrite) {
-		return nil, &appRefusal{status: http.StatusForbidden, code: "insufficient_scope", scope: scopeWrite}
+	if op != "read" {
+		if ref := requireWrite(scopes); ref != nil {
+			return nil, ref
+		}
 	}
 	returns, ref := checkAppHeaders(r, schema)
 	if ref != nil {

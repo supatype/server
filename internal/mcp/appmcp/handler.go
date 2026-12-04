@@ -285,6 +285,7 @@ func (e *endpoint) manifest(ctx context.Context, c mcpserver.Caller) (Manifest, 
 	}
 	mf, err := e.gw.manifest(ctx, c)
 	if err == nil {
+		mf.resolveNested()
 		e.manifests.Put(key, mf, e.manifests.Now().Add(e.modelsTTL))
 	}
 	return mf, err

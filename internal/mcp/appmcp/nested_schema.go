@@ -51,7 +51,7 @@ func (r nestedRel) createItem() schema {
 
 // updateItem is the child's key, required, and the fields it may change.
 func (r nestedRel) updateItem() schema {
-	props, required := keyColumnProps(r.model, r.keyCols())
+	props, required := keyColumnProps(r.model, r.keyCols)
 	fields, _ := writeProps(r.updateFields())
 	for name, s := range fields {
 		props[name] = s
@@ -60,6 +60,6 @@ func (r nestedRel) updateItem() schema {
 }
 
 func (r nestedRel) deleteItem() schema {
-	props, required := keyColumnProps(r.model, r.keyCols())
+	props, required := keyColumnProps(r.model, r.keyCols)
 	return objectSchema(props, required)
 }

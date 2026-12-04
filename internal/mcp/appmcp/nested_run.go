@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"slices"
@@ -76,7 +77,7 @@ func (r nestedRel) read(raw json.RawMessage, op string) (nestedOps, error) {
 	var ops nestedOps
 	var err error
 	if op == OpCreate {
-		ops.Create, err = r.checkList(r.Field, raw, r.checkCreate)
+		ops.Create, err = r.checkList(r.Field, raw, r.checkCreate())
 		return ops, r.withinMax(ops, err)
 	}
 	var lists toolArgs
@@ -90,7 +91,7 @@ func (r nestedRel) read(raw json.RawMessage, op string) (nestedOps, error) {
 		name  string
 		check func(toolArgs) (json.RawMessage, error)
 		into  *[]json.RawMessage
-	}{{OpCreate, r.checkCreate, &ops.Create}, {OpUpdate, r.checkUpdate, &ops.Update}, {OpDelete, r.checkDelete, &ops.Delete}} {
+	}{{OpCreate, r.checkCreate(), &ops.Create}, {OpUpdate, r.checkUpdate(), &ops.Update}, {OpDelete, r.checkDelete, &ops.Delete}} {
 		if list, ok := lists[step.name]; ok {
 			if *step.into, err = r.checkList(r.Field+"."+step.name, list, step.check); err != nil {
 				return ops, err
@@ -139,42 +140,42 @@ func (r nestedRel) noForeignKey(rec toolArgs) error {
 	return nil
 }
 
-func (r nestedRel) checkCreate(rec toolArgs) (json.RawMessage, error) {
-	if err := r.noForeignKey(rec); err != nil {
-		return nil, err
-	}
+// checkCreate is the check of one record to create. The fields it takes are read once, not per record.
+func (r nestedRel) checkCreate() func(toolArgs) (json.RawMessage, error) {
 	fields := r.createFields()
-	if err := unknownFields(r.model, rec, fields, false); err != nil {
-		return nil, err
+	return func(rec toolArgs) (json.RawMessage, error) {
+		if err := r.noForeignKey(rec); err != nil {
+			return nil, err
+		}
+		if err := unknownFields(r.model, rec, fields, false); err != nil {
+			return nil, err
+		}
+		return writeBody(fields, rec, true)
 	}
-	return writeBody(fields, rec, true)
 }
 
-// checkUpdate keeps the child's key and the fields to change, which must be at least one.
-func (r nestedRel) checkUpdate(rec toolArgs) (json.RawMessage, error) {
-	if err := r.noForeignKey(rec); err != nil {
-		return nil, err
-	}
+// checkUpdate is the check of one record to update: it keeps the child's key and the fields to change,
+// which must be at least one.
+func (r nestedRel) checkUpdate() func(toolArgs) (json.RawMessage, error) {
 	fields := r.updateFields()
-	if err := unknownFields(r.model, rec, fields, true); err != nil {
-		return nil, err
+	return func(rec toolArgs) (json.RawMessage, error) {
+		if err := r.noForeignKey(rec); err != nil {
+			return nil, err
+		}
+		if err := unknownFields(r.model, rec, fields, true); err != nil {
+			return nil, err
+		}
+		key, err := keyArgs(r.keyCols, rec)
+		if err != nil {
+			return nil, err
+		}
+		changes, err := writeFields(fields, rec, false)
+		if err != nil {
+			return nil, err
+		}
+		maps.Copy(changes, key)
+		return json.Marshal(changes)
 	}
-	key, err := keyArgs(r.keyCols(), rec)
-	if err != nil {
-		return nil, err
-	}
-	patch, err := writeBody(fields, rec, false)
-	if err != nil {
-		return nil, err
-	}
-	var changes map[string]json.RawMessage
-	if err := json.Unmarshal(patch, &changes); err != nil {
-		return nil, err
-	}
-	for col, v := range key {
-		changes[col] = v
-	}
-	return json.Marshal(changes)
 }
 
 // checkDelete keeps the child's key and nothing else.
@@ -182,10 +183,10 @@ func (r nestedRel) checkDelete(rec toolArgs) (json.RawMessage, error) {
 	if err := r.noForeignKey(rec); err != nil {
 		return nil, err
 	}
-	if err := rec.only(r.keyCols()...); err != nil {
+	if err := rec.only(r.keyCols...); err != nil {
 		return nil, err
 	}
-	key, err := keyArgs(r.keyCols(), rec)
+	key, err := keyArgs(r.keyCols, rec)
 	if err != nil {
 		return nil, err
 	}

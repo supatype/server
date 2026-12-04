@@ -358,7 +358,7 @@ func TestANestedErrorSaysWhichRowItBlames(t *testing.T) {
 		{&txwrite.Error{Status: 502, Code: txwrite.CodeHookInvalid, Path: "fields.create[0]"}, map[string]any{"error": "hook_invalid", "path": "fields.create[0]"}},
 	} {
 		rec := &recorderWriter{header: http.Header{}}
-		writeTxErrorWithPath(rec, tc.err)
+		writeTxError(rec, tc.err, true)
 		got := map[string]any{}
 		_ = json.Unmarshal(rec.body, &got)
 		if rec.status != tc.err.Status || !sameJSON(got, tc.want) {
@@ -375,7 +375,8 @@ func TestNestedChildRowsPinTheirForeignKeyOnAnUpdate(t *testing.T) {
 			Create: []map[string]json.RawMessage{{"name": json.RawMessage(`"a"`)}},
 			Update: []map[string]json.RawMessage{{"id": json.RawMessage(`"f1"`), "name": json.RawMessage(`"b"`)}},
 		},
-		model: proxy.AppMCPModel{Key: []string{"id"}},
+		model:   proxy.AppMCPModel{Key: []string{"id"}},
+		keyCols: []string{"id"},
 	}
 	parentText := map[string]string{"id": "p1"}
 	parentKey := map[string]json.RawMessage{"id": json.RawMessage(`"p1"`)}

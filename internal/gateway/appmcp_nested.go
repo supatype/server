@@ -22,20 +22,22 @@ func buildAppMCPNested(d *Deps) http.Handler { return d.appMCP().callerHandler(r
 func respondNested(w http.ResponseWriter, a *appMCP, caller appCaller, r *http.Request) {
 	app, _ := a.app(r)
 	call, ref := readNested(r, app, a.restSchema(r), chi.URLParam(r, "table"), caller.scopes)
-	if ref == nil {
-		var err *txwrite.Error
-		if ref, err = call.check(); err != nil {
-			writeTxErrorWithPath(w, err)
-			return
-		}
-	}
 	if ref != nil {
 		writeAppRefusal(w, ref)
 		return
 	}
+	ref, txErr := call.check()
+	if ref != nil {
+		writeAppRefusal(w, ref)
+		return
+	}
+	if txErr != nil {
+		writeTxError(w, txErr, true)
+		return
+	}
 	ex := a.writes()
 	if err := ex.Available(); err != nil {
-		writeTxErrorWithPath(w, err)
+		writeTxError(w, err, true)
 		return
 	}
 	id, err := a.bulkIdentity(r, caller)
@@ -54,7 +56,7 @@ func runNested(ctx context.Context, w http.ResponseWriter, ex *txwrite.Executor,
 		return built.plan, nil
 	})
 	if err != nil {
-		writeTxErrorWithPath(w, err)
+		writeTxError(w, err, true)
 		return
 	}
 	utilities.WriteJSON(w, http.StatusOK, call.answer(built.roles, written))

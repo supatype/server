@@ -40,7 +40,6 @@ func newServer(ts toolSet, c mcpserver.Caller, mf Manifest) *sdk.Server {
 	)
 	ts.add(s, c, whoamiSpec(c))
 	for _, m := range mf.Models {
-		m.nested = resolveNested(m, mf.Models)
 		specs := modelSpecs(ts, c, m)
 		for _, spec := range specs {
 			ts.add(s, c, spec)

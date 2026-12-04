@@ -107,6 +107,11 @@ func TestANestedCallIsHeldToTheManifest(t *testing.T) {
 		{name: "a field of the body that is unknown", body: `{"op":"create","children":{"fields":{"create":[{"name":"a"}]}},"extra":1}`, status: 400, code: "invalid_body"},
 		{name: "an op of a relation that is unknown", body: `{"op":"create","children":{"fields":{"upsert":[{"name":"a"}]}}}`, status: 400, code: "invalid_body"},
 		{name: "a body that is not json", body: `[`, status: 400, code: "invalid_body"},
+		{name: "an empty body", body: ``, status: 400, code: "invalid_body"},
+		{name: "an update of a parent with no key", mutate: func(p, _ *proxy.AppMCPModel) { p.Key = nil },
+			body: `{"op":"update","key":{"id":` + pid + `},"children":{"fields":{"create":[{"name":"a"}]}}}`, status: 400, code: "invalid_body"},
+		{name: "an update of a relation linked by a column outside the parent's key", mutate: func(p, _ *proxy.AppMCPModel) { p.Children[0].References = []string{"name"} },
+			body: `{"op":"update","key":{"id":` + pid + `},"children":{"fields":{"create":[{"name":"a"}]}}}`, status: 400, code: "not_exposed", column: "fields"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			app := nestedAppMCP(tc.mutate)
@@ -129,6 +134,18 @@ func TestANestedCallToATableThatIsNotExposedIsRefused(t *testing.T) {
 	_, ref := nestedRead(t, nestedAppMCP(nil), "secrets", `{"op":"create","children":{"fields":{"create":[{"name":"a"}]}}}`, rw)
 	if ref == nil || ref.status != 403 || ref.code != "not_exposed" {
 		t.Errorf("refusal = %+v, want 403 not_exposed", ref)
+	}
+}
+
+// A relation that names no schema finds its child in the schema the request is served from.
+func TestARelationWithNoSchemaUsesTheRequestsSchema(t *testing.T) {
+	app := nestedAppMCP(func(p, _ *proxy.AppMCPModel) { p.Children[0].Schema = "" })
+	call, ref := nestedRead(t, app, "interface", `{"op":"create","children":{"fields":{"create":[{"name":"a"}]}}}`, rw)
+	if ref != nil {
+		t.Fatalf("refused: %+v", ref)
+	}
+	if len(call.rels) != 1 || call.rels[0].model.Model != "InterfaceField" {
+		t.Errorf("relations = %+v, want fields resolved to InterfaceField", call.rels)
 	}
 }
 

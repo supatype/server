@@ -250,14 +250,17 @@ func TestTheWorkerListCallDoesNotFollowRedirects(t *testing.T) {
 
 // A list is a few hundred bytes. A worker that streams without end must not be read without end.
 func TestTheWorkerListAnswerIsCapped(t *testing.T) {
-	var sent atomic.Int64
+	// The test asks whether the gateway hung up, not how much the worker wrote: what a write puts into
+	// the socket's buffers before the other side closes depends on the machine, so a byte count is not a
+	// measure of what was read. 16 MiB is more than any socket buffers, so a gateway that read it all
+	// would let every write succeed.
+	var hungUp atomic.Bool
 	huge := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(`{"data":[{"name":"a"}],"pad":"`))
 		chunk := []byte(strings.Repeat("x", 64*1024))
 		for i := 0; i < 256; i++ { // 16 MiB if it is all read
-			n, err := w.Write(chunk)
-			sent.Add(int64(n))
-			if err != nil {
+			if _, err := w.Write(chunk); err != nil {
+				hungUp.Store(true)
 				return
 			}
 		}
@@ -270,8 +273,9 @@ func TestTheWorkerListAnswerIsCapped(t *testing.T) {
 	if rec.Code != http.StatusBadGateway {
 		t.Errorf("status = %d, want 502 for an answer over the cap (%s)", rec.Code, rec.Body.String())
 	}
-	if n := sent.Load(); n > 4<<20 {
-		t.Errorf("the worker was read for %d bytes; the cap is %d", n, maxWorkerListBytes)
+	huge.Close() // waits for the handler to finish
+	if !hungUp.Load() {
+		t.Errorf("the worker's whole answer was read; the cap is %d bytes", maxWorkerListBytes)
 	}
 }
 

@@ -172,3 +172,15 @@ func TestModelsReportChildrenOnlyWhereANestedCallRuns(t *testing.T) {
 		t.Errorf("without a transaction path: %d children, want none", n)
 	}
 }
+
+// A caller whose token is not an end user's cannot have one minted for it, so the call is refused
+// before any SQL, as a bulk call is.
+func TestNestedRefusesACallerThatCannotBeMintedFor(t *testing.T) {
+	a := nestedRig(t, txwrite.New(txwrite.Config{Pool: noSQLPool{t}}))
+	token := signApp(t, appClaims(withScope(rw), withClaim("role", "service_role")))
+	rec := a.do(http.MethodPost, "/app-mcp/nested/interface", proven(token, testMCPKey,
+		`{"op":"create","children":{"fields":{"create":[{"name":"a"}]}}}`))
+	if rec.Code != http.StatusForbidden {
+		t.Errorf("another role: %d %s, want 403", rec.Code, rec.Body)
+	}
+}

@@ -306,7 +306,7 @@ func nestedAnswer(m Model, in nestedInput, body []byte) (any, error) {
 	if err := json.Unmarshal(body, &ans); err != nil {
 		return nil, fmt.Errorf("the gateway's answer was not readable: check with %s_get before sending the call again", m.Prefix())
 	}
-	out := map[string]any{}
+	out := map[string]json.RawMessage{}
 	if len(ans.Record) > 0 {
 		out["record"] = ans.Record
 	}

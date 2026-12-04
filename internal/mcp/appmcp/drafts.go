@@ -78,7 +78,12 @@ func saveDraftRecord(ctx context.Context, ts toolSet, c mcpserver.Caller, m Mode
 	return out, nil
 }
 
-func callDraftFn(ctx context.Context, ts toolSet, c mcpserver.Caller, m Model, fn string, params any) (mcpserver.UpstreamResponse, error) {
+// draftFnParams is the body of each function a drafts write or a publish calls.
+type draftFnParams interface {
+	createRecordParams | createDraftParams | publishParams
+}
+
+func callDraftFn[P draftFnParams](ctx context.Context, ts toolSet, c mcpserver.Caller, m Model, fn string, params P) (mcpserver.UpstreamResponse, error) {
 	// The params hold strings and raw JSON that was valid when it was read, so they always encode.
 	body, _ := json.Marshal(params)
 	return ts.gw.rest(ctx, c, m, restCall{

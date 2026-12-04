@@ -252,6 +252,9 @@ func (e *Executor) mapRowErr(err error, row Row, own map[string]bool) *Error {
 	if mapped.Path == "" {
 		mapped.Path = row.Path
 	}
+	if mapped.Key == "" {
+		mapped.Key = row.Key
+	}
 	return mapped
 }
 

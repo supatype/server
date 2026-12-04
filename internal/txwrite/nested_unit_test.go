@@ -96,3 +96,17 @@ func TestAHookMayNotMoveAPinnedColumn(t *testing.T) {
 		}
 	}
 }
+
+func TestARowErrorNamesTheRecordAndThePathOfTheRow(t *testing.T) {
+	var ex Executor
+	row := Row{Key: "k1", Path: "records[3]"}
+	for name, err := range map[string]error{"not found": errNotFound(""), "forbidden": errForbidden("")} {
+		e := ex.mapRowErr(err, row, nil)
+		if e.Key != "k1" || e.Path != "records[3]" {
+			t.Errorf("%s: key %q path %q, want k1 and records[3]", name, e.Key, e.Path)
+		}
+	}
+	if e := ex.mapRowErr(errNotFound("kept"), row, nil); e.Path != "kept" {
+		t.Errorf("a path the error already named was replaced: %q", e.Path)
+	}
+}

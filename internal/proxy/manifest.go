@@ -121,6 +121,10 @@ type RouteManifest struct {
 
 	// MCPApp is what the app MCP exposes, written by `supatype push`. See AppMCP. Nil means off.
 	MCPApp *AppMCP `json:"mcp_app,omitempty"`
+
+	// Limits are the plan limits the control plane writes, read on every request so a plan change
+	// takes effect without a restart. Nil means none, which is today's behaviour. See RouteLimits.
+	Limits *RouteLimits `json:"limits,omitempty"`
 }
 
 // SiteRef names the deployment a project's site is served from. Token is the bearer the gateway
@@ -310,6 +314,7 @@ func CloneRouteManifest(m *RouteManifest) *RouteManifest {
 	cm.Tables = cloneTables(m.Tables)
 	cm.Models = cloneModels(m.Models)
 	cm.MCPApp = cloneAppMCP(m.MCPApp)
+	cm.Limits = cloneLimits(m.Limits)
 	// A copy, so one tenant's reload cannot write into another's.
 	cm.Services = maps.Clone(m.Services)
 	return &cm
@@ -409,6 +414,11 @@ func MergeRouteManifest(base, overlay *RouteManifest) {
 	mergeTables(base, overlay)
 	mergeModels(base, overlay)
 	mergeAppMCP(base, overlay)
+	// Wholesale: a limit the control plane dropped has to stop applying, which a per-field merge
+	// would not do.
+	if overlay.Limits != nil {
+		base.Limits = cloneLimits(overlay.Limits)
+	}
 }
 
 // newWatcher is the fsnotify constructor, indirected so the failure to create

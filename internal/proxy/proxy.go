@@ -39,6 +39,10 @@ type ProxyOpts struct {
 	// place of the bare 502 every other proxy error gets. A service that is not listening is
 	// down, which its mount can say in its own words (0.9.2 release test round 2, R2-S1).
 	Unreachable http.HandlerFunc
+
+	// OnError, when set, answers every upstream failure (a timeout, a reset, a refused dial) in
+	// place of the bare 502 ReverseProxy writes, and takes precedence over Unreachable.
+	OnError func(w http.ResponseWriter, req *http.Request, err error)
 }
 
 // DevServerProxy proxies HTTP and WebSocket requests to a developer's app
@@ -215,6 +219,9 @@ func New(target *url.URL, opts ProxyOpts) http.Handler {
 
 	if opts.Unreachable != nil {
 		rp.ErrorHandler = unreachableOrBadGateway(opts.Unreachable)
+	}
+	if opts.OnError != nil {
+		rp.ErrorHandler = opts.OnError
 	}
 
 	return rp

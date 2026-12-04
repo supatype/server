@@ -99,6 +99,11 @@ func (tc *TenantConfig) mergeRoutingInto(m *proxy.RouteManifest) {
 	if tc.Validators != nil {
 		m.Validators = tc.Validators
 	}
+	// Wholesale, like the maps above: a limit the control plane dropped has to stop applying.
+	if tc.Limits != nil {
+		limits := *tc.Limits
+		m.Limits = &limits
+	}
 	if tc.FunctionsEnabled != nil {
 		m.SetService(proxy.ServiceFunctions, *tc.FunctionsEnabled)
 	}

@@ -277,3 +277,29 @@ func TestTenantConfigCarriesPublicEnv(t *testing.T) {
 		t.Fatal("the manifest shares the tenant config's map")
 	}
 }
+
+// The control plane writes the function deadlines as a `limits` object in the tenant config. They
+// have to reach the manifest the functions proxy reads on every request.
+func TestTenantConfigCarriesFunctionLimitsToTheManifest(t *testing.T) {
+	var tc TenantConfig
+	raw := `{"limits":{"functions_timeout_ms":400000,"functions_first_byte_ms":150000}}`
+	if err := json.Unmarshal([]byte(raw), &tc); err != nil {
+		t.Fatal(err)
+	}
+	m := &proxy.RouteManifest{Schema: "public"}
+	tc.mergeRoutingInto(m)
+	out, err := json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var envelope struct {
+		Limits map[string]int64 `json:"limits"`
+	}
+	if err := json.Unmarshal(out, &envelope); err != nil {
+		t.Fatal(err)
+	}
+	generic := map[string]map[string]int64{"limits": envelope.Limits}
+	if got := generic["limits"]; got["functions_timeout_ms"] != 400000 || got["functions_first_byte_ms"] != 150000 {
+		t.Fatalf("limits did not reach the manifest: %s", out)
+	}
+}

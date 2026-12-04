@@ -46,7 +46,7 @@ func (c *nestedCall) build(t nestedTables) nestedPlan {
 	if c.op == opCreate {
 		p.add(t.parent, txwrite.OpInsert, []txwrite.Row{{Fields: c.record}}, stepRole{kind: parentKind})
 		for _, r := range c.rels {
-			p.add(t.children[r.name], txwrite.OpInsert, r.insertRows(nil), stepRole{r.name, "created"})
+			p.add(t.children[r.name], txwrite.OpInsert, r.insertRows(nil, nil), stepRole{r.name, "created"})
 		}
 		return p
 	}
@@ -61,7 +61,7 @@ func (c *nestedCall) build(t nestedTables) nestedPlan {
 		p.add(t.children[r.name], txwrite.OpUpdate, r.updateRows(c.keyText), stepRole{r.name, "updated"})
 	}
 	for _, r := range c.rels {
-		p.add(t.children[r.name], txwrite.OpInsert, r.insertRows(c.key), stepRole{r.name, "created"})
+		p.add(t.children[r.name], txwrite.OpInsert, r.insertRows(c.key, c.keyText), stepRole{r.name, "created"})
 	}
 	return p
 }
@@ -69,7 +69,7 @@ func (c *nestedCall) build(t nestedTables) nestedPlan {
 // insertRows are the children to create. With no parent key (the parent is being created in step 0) the
 // foreign key is taken from the parent's written row, which runs the child's hooks inside the
 // transaction. With it, the key is written into the row and the hooks run before the transaction.
-func (r nestedRelation) insertRows(parentKey map[string]json.RawMessage) []txwrite.Row {
+func (r nestedRelation) insertRows(parentKey map[string]json.RawMessage, parent map[string]string) []txwrite.Row {
 	rows := make([]txwrite.Row, len(r.lists.Create))
 	for i, e := range r.lists.Create {
 		row := txwrite.Row{Index: i, Path: nestedPath(r.name, opCreate, i), Fields: maps.Clone(e)}
@@ -83,9 +83,22 @@ func (r nestedRelation) insertRows(parentKey map[string]json.RawMessage) []txwri
 				row.Fields[fk] = parentKey[r.link.References[j]]
 			}
 		}
+		if parentKey != nil {
+			row.Pinned = r.pinned(parent)
+		}
 		rows[i] = row
 	}
 	return rows
+}
+
+// pinned is the foreign key of a child written under an existing parent, as text, so a before hook cannot
+// move the child to another parent.
+func (r nestedRelation) pinned(parent map[string]string) map[string]string {
+	pin := make(map[string]string, len(r.link.ForeignKey))
+	for j, fk := range r.link.ForeignKey {
+		pin[fk] = parent[r.link.References[j]]
+	}
+	return pin
 }
 
 // match is the statement's WHERE for a child: its own key and its foreign key, so a child of another
@@ -101,7 +114,7 @@ func (r nestedRelation) match(e map[string]json.RawMessage, parent map[string]st
 func (r nestedRelation) updateRows(parent map[string]string) []txwrite.Row {
 	rows := make([]txwrite.Row, len(r.lists.Update))
 	for i, e := range r.lists.Update {
-		rows[i] = txwrite.Row{Index: i, Path: nestedPath(r.name, opUpdate, i), Fields: r.fieldsOf(e), Match: r.match(e, parent)}
+		rows[i] = txwrite.Row{Index: i, Path: nestedPath(r.name, opUpdate, i), Fields: r.fieldsOf(e), Match: r.match(e, parent), Pinned: r.pinned(parent)}
 	}
 	return rows
 }

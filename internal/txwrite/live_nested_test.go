@@ -497,3 +497,36 @@ func TestLiveNT19WithTheChangeLogOnTheCallDeliversNothingAndNamesTheActor(t *tes
 		t.Errorf("actor log = %q, want one stamp naming the caller", got)
 	}
 }
+
+// A hook may not move a child to another parent on the update path either: an insert carries the
+// foreign key in Fields and an update names it only in Match, and both pin it.
+func TestLiveAHookMayNotMoveAChildOnTheUpdatePath(t *testing.T) {
+	l := newLive(t)
+	parent, child := l.nested()
+	p := l.seedIface("P", alice, false)
+	other := l.seedIface("other", alice, false)
+	old := l.seedField(p, "old", alice)
+	pin := map[string]string{"iface_id": p}
+	insert := Step{Table: child, Op: OpInsert, Rows: []Row{{Path: "fields.create[0]", Pinned: pin,
+		Fields: map[string]json.RawMessage{"name": text("new"), "iface_id": text(p)}}}}
+	update := Step{Table: child, Op: OpUpdate, Rows: []Row{{Path: "fields.update[0]", Pinned: pin,
+		Match: underParent(p, old), Fields: map[string]json.RawMessage{"name": text("renamed")}}}}
+	guard := LockGuard(parent, map[string]string{"id": p})
+	cases := map[string]struct {
+		step  Step
+		reply string
+	}{
+		"insert changes": {insert, `{"rows":[{"iface_id":"` + other + `","name":"x"}]}`},
+		"insert drops":   {insert, `{"rows":[{"name":"x"}]}`},
+		"update adds":    {update, `{"patch":{"iface_id":"` + other + `","name":"x"}}`},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			l := l.sub(t)
+			g := newHookRig(t, beforeOn(child.Name, 0), nil, nil, func(w http.ResponseWriter, _ string, _ []byte) { _, _ = w.Write([]byte(c.reply)) })
+			ex := New(Config{Pool: l.pool(2)}, WithHooks(g.runner, nil))
+			_, err := l.run(ex, alice, Plan{Guard: guard, Steps: []Step{c.step}})
+			wantAnswer(t, err, http.StatusBadGateway, CodeHookInvalid, c.step.Rows[0].Path)
+		})
+	}
+}

@@ -62,6 +62,11 @@ type Row struct {
 	// From fills a field from an earlier step's written row (phase 4: a child's foreign key from its
 	// parent's id). The value is read from the row as the database returned it.
 	From map[string]Ref
+	// Pinned names columns of the row a hook may not move: column to canonical text of the value the
+	// caller's request fixes. A child's foreign key on an update path (where it is written into Fields
+	// on an insert and only named in Match on an update) is the parent the caller named, so a hook that
+	// changes, adds another value for, or drops it would write the child under another parent.
+	Pinned map[string]string
 	// rawKey is the upsert key as the caller wrote it, for telling a hook that changed it from one that
 	// only repeated it.
 	rawKey string

@@ -284,6 +284,9 @@ func (s Step) checkRow(row Row, fields map[string]json.RawMessage) error {
 	if err := checkFrom(row, fields); err != nil {
 		return err
 	}
+	if err := checkPinned(row, fields); err != nil {
+		return err
+	}
 	if k := s.Table.UpsertKey; k != "" && !sameKey(fields[k], row) {
 		return hookInvalid(row, "the hook changed the key")
 	}
@@ -300,6 +303,9 @@ func (s Step) checkPatch(row Row, out []byte) (map[string]json.RawMessage, error
 		return nil, err
 	}
 	if err := checkFrom(row, fields); err != nil {
+		return nil, err
+	}
+	if err := checkPinned(row, fields); err != nil {
 		return nil, err
 	}
 	if k := s.Table.UpsertKey; k != "" {
@@ -320,6 +326,25 @@ func checkFrom(row Row, fields map[string]json.RawMessage) error {
 	for col := range row.From {
 		if !sameValue(row.Fields[col], fields[col]) {
 			return hookInvalid(row, "the hook changed a column that is taken from another row")
+		}
+	}
+	return nil
+}
+
+// checkPinned refuses a replacement that moved a pinned column: a different value, or a value dropped
+// from a row that carried one. A column the row never carried may be absent, and may be added only
+// with the pinned value.
+func checkPinned(row Row, fields map[string]json.RawMessage) error {
+	for col, want := range row.Pinned {
+		v, has := fields[col]
+		if !has {
+			if _, carried := row.Fields[col]; carried {
+				return hookInvalid(row, "the hook dropped a column that is fixed by the request")
+			}
+			continue
+		}
+		if got, ok := jsonText(v); !ok || got != want {
+			return hookInvalid(row, "the hook changed a column that is fixed by the request")
 		}
 	}
 	return nil

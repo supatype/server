@@ -64,3 +64,35 @@ func TestALockGuardRefusesAMatchThatNamesNothingOrAMissingColumn(t *testing.T) {
 		}
 	}
 }
+
+func TestAHookMayNotMoveAPinnedColumn(t *testing.T) {
+	insert := Row{Path: "fields.create[0]", Pinned: map[string]string{"iface_id": "7"},
+		Fields: map[string]json.RawMessage{"iface_id": json.RawMessage(`"7"`), "name": json.RawMessage(`"x"`)}}
+	patch := Row{Path: "fields.update[0]", Pinned: map[string]string{"iface_id": "7"},
+		Fields: map[string]json.RawMessage{"name": json.RawMessage(`"x"`)}}
+	for name, c := range map[string]struct {
+		row    Row
+		fields map[string]json.RawMessage
+		ok     bool
+	}{
+		"insert repeats the value as a number": {insert, map[string]json.RawMessage{"iface_id": json.RawMessage(`7`)}, true},
+		"insert changes another column":        {insert, map[string]json.RawMessage{"iface_id": json.RawMessage(`"7"`), "name": json.RawMessage(`"y"`)}, true},
+		"insert moves it":                      {insert, map[string]json.RawMessage{"iface_id": json.RawMessage(`"8"`)}, false},
+		"insert drops it":                      {insert, map[string]json.RawMessage{"name": json.RawMessage(`"y"`)}, false},
+		"insert nulls it":                      {insert, map[string]json.RawMessage{"iface_id": json.RawMessage(`null`)}, false},
+		"patch leaves it out":                  {patch, map[string]json.RawMessage{"name": json.RawMessage(`"y"`)}, true},
+		"patch adds it with its value":         {patch, map[string]json.RawMessage{"iface_id": json.RawMessage(`"7"`)}, true},
+		"patch adds another value":             {patch, map[string]json.RawMessage{"iface_id": json.RawMessage(`"8"`)}, false},
+	} {
+		err := checkPinned(c.row, c.fields)
+		if c.ok {
+			if err != nil {
+				t.Errorf("%s: %v", name, err)
+			}
+			continue
+		}
+		if e := answer(t, err); e.Status != http.StatusBadGateway || e.Code != CodeHookInvalid || e.Path != c.row.Path {
+			t.Errorf("%s: %+v, want 502 hook_invalid at the row's path", name, e)
+		}
+	}
+}

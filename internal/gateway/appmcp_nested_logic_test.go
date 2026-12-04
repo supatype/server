@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -363,5 +364,29 @@ func TestANestedErrorSaysWhichRowItBlames(t *testing.T) {
 		if rec.status != tc.err.Status || !sameJSON(got, tc.want) {
 			t.Errorf("%s: %d %v, want %d %v", tc.err.Code, rec.status, got, tc.err.Status, tc.want)
 		}
+	}
+}
+
+// Every child written under an existing parent pins the foreign key, so a before hook cannot move it.
+func TestNestedChildRowsPinTheirForeignKeyOnAnUpdate(t *testing.T) {
+	r := nestedRelation{
+		link: proxy.AppMCPChild{ForeignKey: []string{"interface_id"}, References: []string{"id"}},
+		lists: nestedLists{
+			Create: []map[string]json.RawMessage{{"name": json.RawMessage(`"a"`)}},
+			Update: []map[string]json.RawMessage{{"id": json.RawMessage(`"f1"`), "name": json.RawMessage(`"b"`)}},
+		},
+		model: proxy.AppMCPModel{Key: []string{"id"}},
+	}
+	parentText := map[string]string{"id": "p1"}
+	parentKey := map[string]json.RawMessage{"id": json.RawMessage(`"p1"`)}
+	want := map[string]string{"interface_id": "p1"}
+	if got := r.insertRows(parentKey, parentText)[0].Pinned; !maps.Equal(got, want) {
+		t.Errorf("insert pinned %v, want %v", got, want)
+	}
+	if got := r.updateRows(parentText)[0].Pinned; !maps.Equal(got, want) {
+		t.Errorf("update pinned %v, want %v", got, want)
+	}
+	if got := r.insertRows(nil, nil)[0].Pinned; got != nil {
+		t.Errorf("a create pinned %v, want none (the foreign key is filled from the parent's row)", got)
 	}
 }

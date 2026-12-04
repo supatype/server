@@ -46,6 +46,13 @@ func (r nestedRel) writable(fields []Field) []Field {
 func (r nestedRel) createFields() []Field { return r.writable(r.model.CreateFields()) }
 func (r nestedRel) updateFields() []Field { return r.writable(r.model.UpdateFields()) }
 
+// keyCols are the columns that name one of the child's records inside its parent: the model's key
+// without the foreign key, which the server fills from the parent. A child whose key is only the
+// foreign key cannot be addressed one by one, and the gateway refuses such a relation.
+func (r nestedRel) keyCols() []string {
+	return slices.DeleteFunc(slices.Clone(r.model.Key), func(col string) bool { return slices.Contains(r.ForeignKey, col) })
+}
+
 // records is how the relation names its records in a description.
 func (r nestedRel) records() string { return r.model.Model + " records" }
 
@@ -92,9 +99,10 @@ func resolveChild(parent Model, ch Child, all []Model) (nestedRel, bool) {
 // effectiveOps are the declared ops the child model exposes. An update or delete needs the child's key to
 // name the record.
 func effectiveOps(ch Child, child Model) []string {
+	keyCols := nestedRel{Child: ch, model: child}.keyCols()
 	var ops []string
 	for _, op := range nestedOpOrder {
-		if slices.Contains(ch.Ops, op) && child.Has(op) && (op == OpCreate || len(child.Key) > 0) {
+		if slices.Contains(ch.Ops, op) && child.Has(op) && (op == OpCreate || len(keyCols) > 0) {
 			ops = append(ops, op)
 		}
 	}

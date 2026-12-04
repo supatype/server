@@ -55,9 +55,12 @@ func objectSchema(props schema, required []string) schema {
 }
 
 // keyProps are the properties that address one record: the model's key columns.
-func keyProps(m Model) (schema, []string) {
+func keyProps(m Model) (schema, []string) { return keyColumnProps(m, m.Key) }
+
+// keyColumnProps is keyProps for the key columns cols of m.
+func keyColumnProps(m Model, cols []string) (schema, []string) {
 	props, required := schema{}, []string{}
-	for _, name := range m.Key {
+	for _, name := range cols {
 		s := schema{"type": "string", "description": "the record's key"}
 		if f, ok := m.Field(name); ok {
 			s = fieldSchema(f)

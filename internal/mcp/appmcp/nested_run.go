@@ -3,6 +3,7 @@ package appmcp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -158,7 +159,7 @@ func (r nestedRel) checkUpdate(rec toolArgs) (json.RawMessage, error) {
 	if err := unknownFields(r.model, rec, fields, true); err != nil {
 		return nil, err
 	}
-	key, err := keyArgs(r.model, rec)
+	key, err := keyArgs(r.keyCols(), rec)
 	if err != nil {
 		return nil, err
 	}
@@ -181,23 +182,27 @@ func (r nestedRel) checkDelete(rec toolArgs) (json.RawMessage, error) {
 	if err := r.noForeignKey(rec); err != nil {
 		return nil, err
 	}
-	if err := rec.only(r.model.Key...); err != nil {
+	if err := rec.only(r.keyCols()...); err != nil {
 		return nil, err
 	}
-	key, err := keyArgs(r.model, rec)
+	key, err := keyArgs(r.keyCols(), rec)
 	if err != nil {
 		return nil, err
 	}
 	return json.Marshal(key)
 }
 
-// keyArgs are the model's key columns as the call gave them, each checked to be a usable value.
-func keyArgs(m Model, a toolArgs) (map[string]json.RawMessage, error) {
-	if _, err := keyValues(m, a); err != nil {
-		return nil, err
+// keyArgs are the key columns cols as the call gave them, each checked to be a usable value. With no
+// column there is nothing to name a record by, and a request that named none would touch every row.
+func keyArgs(cols []string, a toolArgs) (map[string]json.RawMessage, error) {
+	if len(cols) == 0 {
+		return nil, errors.New("there is no key column to address a single record")
 	}
-	key := make(map[string]json.RawMessage, len(m.Key))
-	for _, col := range m.Key {
+	key := make(map[string]json.RawMessage, len(cols))
+	for _, col := range cols {
+		if _, err := a.scalar(col); err != nil {
+			return nil, err
+		}
 		key[col] = a[col]
 	}
 	return key, nil
@@ -231,7 +236,7 @@ func nestedRequestBody(m Model, op string, plain toolArgs, in nestedInput) ([]by
 	}
 	req := nestedRequest{Op: op, Record: record, Children: map[string]nestedOps{}}
 	if op == OpUpdate {
-		if req.Key, err = keyArgs(m, plain); err != nil {
+		if req.Key, err = keyArgs(m.Key, plain); err != nil {
 			return nil, err
 		}
 	}

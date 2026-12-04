@@ -425,3 +425,35 @@ func TestAnOversizedNestedAnswerIsANoteNotAnError(t *testing.T) {
 		t.Errorf("answer = %s (error %v), want a note saying the write is done", textOf(res), res.IsError)
 	}
 }
+
+// compositeKeyChild makes the child's key (interface_id, position): the foreign key is part of it, so the
+// parent supplies that column and a record inside one parent is named by position alone.
+func compositeKeyChild(m string) string {
+	m = strings.Replace(m, `"tool_prefix": "interface_field", "operations": ["read", "create", "update", "delete"], "key": ["id"]`,
+		`"tool_prefix": "interface_field", "operations": ["read", "create", "update", "delete"], "key": ["interface_id", "position"]`, 1)
+	return strings.Replace(m, `{"name": "interface_id", "type": "uuid"`,
+		`{"name": "position", "type": "text", "readable": true, "writable": false, "required": false, "enum": null, "description": null},
+       {"name": "interface_id", "type": "uuid"`, 1)
+}
+
+func TestAChildWhoseKeyHoldsTheForeignKeyIsAddressedByTheRestOfItsKey(t *testing.T) {
+	r, cs := nestedRig(t, compositeKeyChild)
+	items := func(op string) map[string]any {
+		ops := asMap(t, asMap(t, properties(t, toolNames(t, cs)["interface_update"])["fields"])["properties"])
+		return asMap(t, asMap(t, ops[op])["items"])
+	}
+	for _, op := range []string{"update", "delete"} {
+		props := asMap(t, items(op)["properties"])
+		req, _ := items(op)["required"].([]any)
+		if props["position"] == nil || props["interface_id"] != nil || len(req) != 1 || req[0] != "position" {
+			t.Errorf("%s item = %v required %v, want position as the key and no foreign key", op, propNames(props), req)
+		}
+	}
+	r.gw.nestedBody = `{"children":{"fields":{"created":[],"updated":[{"position":"1"}],"deleted":[{"position":"2"}]}}}`
+	structured(t, call(t, cs, "interface_update", args{"id": "i1", "confirm": true, "fields": map[string]any{
+		"update": []any{map[string]any{"position": "1", "name": "renamed"}},
+		"delete": []any{map[string]any{"position": "2"}},
+	}}))
+	sameJSON(t, sentNested(t, r), `{"op":"update","key":{"id":"i1"},"record":{},"children":{"fields":{
+	  "update":[{"position":"1","name":"renamed"}],"delete":[{"position":"2"}]}}}`)
+}

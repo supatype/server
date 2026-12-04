@@ -246,14 +246,24 @@ func checkAppBody(r *http.Request, model proxy.AppMCPModel, allowMany bool) ([]b
 	if !ok {
 		return nil, invalidBody()
 	}
+	if ref := refuseUnwritable(model, rows...); ref != nil {
+		return nil, ref
+	}
+	return raw, nil
+}
+
+// refuseUnwritable is the first column of rows that is not an exposed, writable field of model, as a
+// not_exposed refusal. Every write a call carries is held to it: a create or update body, a bulk record
+// and the rows of a nested write.
+func refuseUnwritable(model proxy.AppMCPModel, rows ...map[string]json.RawMessage) *appRefusal {
 	for _, row := range rows {
 		for _, column := range sortedKeys(row) {
 			if f, ok := model.Field(column); !ok || !f.Writable {
-				return nil, notExposed(http.StatusBadRequest, column)
+				return notExposed(http.StatusBadRequest, column)
 			}
 		}
 	}
-	return raw, nil
+	return nil
 }
 
 // readAppBody reads a JSON write body under the cap, so the call can be checked and sent on again.

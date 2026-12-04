@@ -1,0 +1,81 @@
+package gateway
+
+import (
+	"context"
+	"net/http"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/supatype/server/internal/txwrite"
+	"github.com/supatype/server/internal/utilities"
+)
+
+// POST /app-mcp/nested/{table}: write a parent record and its children in one transaction (phase 4,
+// spec section 5.1). The MCP sends it only for a call that carries children; the gateway checks
+// everything again, because the MCP is not trusted. The transaction path (internal/txwrite) runs it as
+// the end user, so every row passes its own model's rules, as a REST write of that row would.
+
+// appNestedPrefix is where a nested write to one exposed table is posted.
+const appNestedPrefix = "/app-mcp/nested/"
+
+func buildAppMCPNested(d *Deps) http.Handler { return d.appMCP().callerHandler(respondNested) }
+
+func respondNested(w http.ResponseWriter, a *appMCP, caller appCaller, r *http.Request) {
+	app, _ := a.app(r)
+	call, ref := readNested(r, app, a.restSchema(r), chi.URLParam(r, "table"), caller.scopes)
+	if ref == nil {
+		var err *txwrite.Error
+		if ref, err = call.check(); err != nil {
+			writeTxErrorWithPath(w, err)
+			return
+		}
+	}
+	if ref != nil {
+		writeAppRefusal(w, ref)
+		return
+	}
+	ex := a.writes()
+	if err := ex.Available(); err != nil {
+		writeTxErrorWithPath(w, err)
+		return
+	}
+	id, err := a.bulkIdentity(r, caller)
+	if err != nil {
+		writeMintFailure(w, err)
+		return
+	}
+	runNested(r.Context(), w, ex, id, call, a.restSchema(r))
+}
+
+// runNested reads the call's tables, builds its plan and runs it.
+func runNested(ctx context.Context, w http.ResponseWriter, ex *txwrite.Executor, id txwrite.Identity, call *nestedCall, restSchema string) {
+	tables, err := call.tables(ctx, ex, id, restSchema)
+	if err != nil {
+		writeTxErrorWithPath(w, err)
+		return
+	}
+	built := call.build(tables)
+	written, err := ex.Run(ctx, id, built.plan)
+	if err != nil {
+		writeTxErrorWithPath(w, err)
+		return
+	}
+	utilities.WriteJSON(w, http.StatusOK, call.answer(built.roles, written))
+}
+
+// tables are the parent's and each relation's table as bulk resolves one, with the columns of the
+// catalog as it is now.
+func (c *nestedCall) tables(ctx context.Context, ex *txwrite.Executor, id txwrite.Identity, restSchema string) (nestedTables, error) {
+	all := []txwrite.Table{bulkTable(c.parent, restSchema)}
+	for _, r := range c.rels {
+		all = append(all, bulkTable(r.model, restSchema))
+	}
+	filled, err := ex.WithColumns(ctx, id, all...)
+	if err != nil {
+		return nestedTables{}, err
+	}
+	out := nestedTables{parent: filled[0], children: make(map[string]txwrite.Table, len(c.rels))}
+	for i, r := range c.rels {
+		out.children[r.name] = filled[i+1]
+	}
+	return out, nil
+}

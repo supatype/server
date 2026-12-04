@@ -23,6 +23,7 @@ type Error struct {
 	Constraint string // a constraint a conflict names, when it is not the upsert key
 	Message    string
 	RetryAfter int    // seconds, for busy
+	Max        int    // the cap a too_many answer names
 	Body       []byte // a hook's own refusal body, passed on verbatim
 }
 
@@ -53,6 +54,7 @@ const (
 	CodeValidation      = "validation_failed"
 	CodeHookUnavailable = "hook_unavailable"
 	CodeHookInvalid     = "hook_invalid"
+	CodeTooMany         = "too_many"
 )
 
 func errUnavailable(why string) *Error {

@@ -105,7 +105,7 @@ func isMCPRoute(method, path string) bool {
 }
 
 // isAppMCPRoute reports whether method and path are a call the app MCP makes: its gateway routes
-// (a bulk write names its table below /app-mcp/bulk/) and the data API. What may be done on the data API is judged per call (appMCP.serveData).
+// (a bulk or nested write names its table below /app-mcp/bulk/ or /app-mcp/nested/) and the data API. What may be done on the data API is judged per call (appMCP.serveData).
 func isAppMCPRoute(method, path string) bool {
 	switch path {
 	case "/app-mcp/auth/verify", "/app-mcp/models":
@@ -116,8 +116,10 @@ func isAppMCPRoute(method, path string) bool {
 	if isAppToolPath(path) {
 		return method == http.MethodPost
 	}
-	if table, ok := strings.CutPrefix(path, appBulkPrefix); ok {
-		return method == http.MethodPost && table != "" && !strings.ContainsAny(table, "/.\\")
+	for _, prefix := range []string{appBulkPrefix, appNestedPrefix} {
+		if table, ok := strings.CutPrefix(path, prefix); ok {
+			return method == http.MethodPost && table != "" && !strings.ContainsAny(table, "/.\\")
+		}
 	}
 	return isAppDataPath(path)
 }

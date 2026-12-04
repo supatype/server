@@ -128,6 +128,9 @@ func createSpec(ts toolSet, c mcpserver.Caller, m Model) toolSpec {
 			if err != nil {
 				return nil, err
 			}
+			if m.Drafts {
+				return createDraftRecord(ctx, ts, c, m, body)
+			}
 			resp, err := ts.gw.rest(ctx, c, m, restCall{
 				method: http.MethodPost, query: selectOnly(m), body: body, header: returnRows(),
 			})
@@ -165,6 +168,9 @@ func updateSpec(ts toolSet, c mcpserver.Caller, m Model) toolSpec {
 			body, err := writeBody(fields, a, false)
 			if err != nil {
 				return nil, err
+			}
+			if m.Drafts {
+				return saveDraftRecord(ctx, ts, c, m, a, body)
 			}
 			row, err := oneRecord(ctx, ts, c, m, http.MethodPatch, a, body, returnRows())
 			return map[string]any{"record": row}, err
@@ -250,11 +256,7 @@ func publishSpec(ts toolSet, c mcpserver.Caller, m Model) toolSpec {
 }
 
 func publishRecord(ctx context.Context, ts toolSet, c mcpserver.Caller, m Model, p publishParams) (any, error) {
-	// publishParams holds only strings, so it always encodes.
-	body, _ := json.Marshal(p)
-	resp, err := ts.gw.rest(ctx, c, m, restCall{
-		method: http.MethodPost, fn: publishFn, body: body, header: http.Header{"Content-Profile": {publishProfile}},
-	})
+	resp, err := callDraftFn(ctx, ts, c, m, publishFn, p)
 	if err != nil {
 		return nil, err
 	}

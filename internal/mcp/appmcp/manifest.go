@@ -51,6 +51,10 @@ type Model struct {
 	Fields        []Field  `json:"fields"`
 	ConfirmDelete bool     `json:"confirm_delete"`
 	Versions      bool     `json:"versions"`
+	// Drafts is true when the model withholds writes until they are published. Its live row is never
+	// edited directly, so create and update go through the create_record and create_draft functions.
+	// A manifest without the key reads as false.
+	Drafts bool `json:"drafts"`
 	// UpsertKey is the unique field the model's _bulk tool matches records by. Empty, there is no _bulk tool.
 	UpsertKey string `json:"upsert_key"`
 }

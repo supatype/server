@@ -59,6 +59,9 @@ type AppMCPModel struct {
 	// ConfirmDelete is a pointer for the same reason as DynamicRegistration: absent means true.
 	ConfirmDelete *bool `json:"confirm_delete,omitempty"`
 	Versions      bool  `json:"versions"`
+	// Drafts says the model withholds writes until they are published, so the app MCP writes it
+	// through the create_record and create_draft functions. Absent means false.
+	Drafts bool `json:"drafts"`
 	// UpsertKey is the unique field a bulk call matches records by. Absent, the model has no _bulk tool.
 	// Push refuses it on a model with drafts or versions; the gateway refuses it there too.
 	UpsertKey string `json:"upsert_key,omitempty"`

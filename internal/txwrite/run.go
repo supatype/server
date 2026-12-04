@@ -113,7 +113,7 @@ func (e *Executor) writeSteps(ctx context.Context, tx *Tx, id Identity, plan Pla
 				return nil, err
 			}
 		}
-		rows, err := e.writeStep(ctx, tx, w, e.firesHere(ctx, id, *w), need[i], own)
+		rows, err := e.writeStep(ctx, tx, w, e.readsKey(ctx, id, *w), need[i], own)
 		if err != nil {
 			return nil, err
 		}
@@ -134,7 +134,7 @@ func (e *Executor) hooksInTransaction(ctx context.Context, id Identity, works []
 		for col, ref := range row.From {
 			value, ok := written[ref.Step][ref.Row].extras[extraRef+ref.Column]
 			if !ok {
-				return &Error{Status: http.StatusInternalServerError, Code: CodeInternal, Key: row.Key}
+				return &Error{Status: http.StatusInternalServerError, Code: CodeInternal, Key: row.Key, Path: row.Path}
 			}
 			fields[col] = value
 		}
@@ -162,6 +162,12 @@ func refColumns(plan Plan) map[int][]string {
 	return out
 }
 
+// readsKey reports whether a step reads the primary key back: for its after hook, and for a delete,
+// whose answer is the key of what it removed.
+func (e *Executor) readsKey(ctx context.Context, id Identity, w stepWork) bool {
+	return w.step.Op == OpDelete || e.firesHere(ctx, id, w)
+}
+
 // writeStep writes the step's rows, one statement each, so the row at fault is known.
 func (e *Executor) writeStep(ctx context.Context, tx *Tx, w *stepWork, withKey bool, refs []string, own map[string]bool) ([]writtenRow, error) {
 	if err := tx.SetWrite(ctx, httpMethod(w.step.Op), w.step.Table.path()); err != nil {
@@ -172,34 +178,45 @@ func (e *Executor) writeStep(ctx context.Context, tx *Tx, w *stepWork, withKey b
 	for i, row := range w.rows {
 		text, err := e.writeRow(ctx, tx, w.step, row, returning)
 		if err != nil {
-			return nil, e.mapErr(err, row.Key, own)
+			return nil, e.mapRowErr(err, row, own)
 		}
 		out[i] = splitExtras(text)
 	}
 	return out, nil
 }
 
-// writeRow runs one row's statement and returns the row it gave back as jsonb text. An update that
-// matched nothing is a row the caller cannot change: the rows it can see were found by the lock.
+// writeRow runs one row's statement and returns the row it gave back as jsonb text. An update or
+// delete that matched nothing is told apart by a read: a row the caller cannot see is not found, one it
+// can see is a row its policy will not let it change.
 func (e *Executor) writeRow(ctx context.Context, tx *Tx, s Step, row Row, returning string) (string, error) {
-	payload, err := json.Marshal(row.Fields)
+	sql, args, err := statementFor(s, row, returning)
 	if err != nil {
 		return "", err
-	}
-	cols := columnNames(row.Fields)
-	var sql string
-	var args []any
-	if s.Op == OpInsert {
-		sql, args = insertSQL(s.Table, cols, returning), []any{string(payload)}
-	} else {
-		sql, args = updateSQL(s.Table, cols, row.Match, returning, string(payload))
 	}
 	var text string
 	err = tx.Pgx().QueryRow(ctx, sql, args...).Scan(&text)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return "", &Error{Status: http.StatusForbidden, Code: CodeForbidden, Key: row.Key}
+		return "", resolveNoRow(ctx, tx.Pgx(), s.Table, row.Match, row.Path)
 	}
 	return text, err
+}
+
+// statementFor is the SQL and arguments that perform the step's operation on one row.
+func statementFor(s Step, row Row, returning string) (string, []any, error) {
+	if s.Op == OpDelete {
+		sql, args := deleteSQL(s.Table, row.Match, returning)
+		return sql, args, nil
+	}
+	payload, err := json.Marshal(row.Fields)
+	if err != nil {
+		return "", nil, err
+	}
+	cols := columnNames(row.Fields)
+	if s.Op == OpInsert {
+		return insertSQL(s.Table, cols, returning), []any{string(payload)}, nil
+	}
+	sql, args := updateSQL(s.Table, cols, row.Match, returning, string(payload))
+	return sql, args, nil
 }
 
 // splitExtras separates the record from the columns read beside it.
@@ -226,6 +243,16 @@ func flatten(works []stepWork, rows [][]writtenRow) []Written {
 		}
 	}
 	return out
+}
+
+// mapRowErr is mapErr for a statement written for row: whatever answer comes of it names the row's
+// path as well as its key.
+func (e *Executor) mapRowErr(err error, row Row, own map[string]bool) *Error {
+	mapped := e.mapErr(err, row.Key, own)
+	if mapped.Path == "" {
+		mapped.Path = row.Path
+	}
+	return mapped
 }
 
 // mapErr is MapError with the unique indexes of the upsert key: a violation of one of them is a plain

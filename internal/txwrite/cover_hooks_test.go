@@ -11,11 +11,11 @@ import (
 )
 
 func TestARefusalWithAFieldTakesItsMessageFromTheBody(t *testing.T) {
-	e := refusalError(&modelhooks.Refusal{Status: 422, Field: "title", Body: json.RawMessage(`{"error":"too short"}`)}, "k")
+	e := refusalError(&modelhooks.Refusal{Status: 422, Field: "title", Body: json.RawMessage(`{"error":"too short"}`)}, Row{Key: "k"})
 	if e.Code != CodeValidation || e.Message != "too short" || e.Field != "title" {
 		t.Errorf("got %+v", e)
 	}
-	e = refusalError(&modelhooks.Refusal{Status: 422, Field: "title", Body: json.RawMessage(`{"error":"x","message":"the message"}`)}, "k")
+	e = refusalError(&modelhooks.Refusal{Status: 422, Field: "title", Body: json.RawMessage(`{"error":"x","message":"the message"}`)}, Row{Key: "k"})
 	if e.Message != "the message" {
 		t.Errorf("message = %q", e.Message)
 	}

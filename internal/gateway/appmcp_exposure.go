@@ -87,6 +87,9 @@ func checkAppData(r *http.Request, app *proxy.AppMCP, schema string, scopes []st
 	if isPublishPath(r) {
 		return checkAppPublish(r, app, schema, scopes)
 	}
+	if fn, ok := draftFnFor(r); ok {
+		return checkAppDraft(r, fn, app, schema, scopes)
+	}
 	table, ok := restTable(r)
 	if !ok {
 		return nil, notExposed(http.StatusForbidden, "")

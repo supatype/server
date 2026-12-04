@@ -57,6 +57,30 @@ type Model struct {
 	Drafts bool `json:"drafts"`
 	// UpsertKey is the unique field the model's _bulk tool matches records by. Empty, there is no _bulk tool.
 	UpsertKey string `json:"upsert_key"`
+	// Children are the relations the model's create and update tools can write through. The gateway
+	// leaves them out when its transaction path is off, so their presence is what lets the arguments be
+	// offered. A manifest without the key reads as none.
+	Children []Child `json:"children"`
+	// nested is Children resolved against the rest of the manifest: the relations whose child model is
+	// exposed, which are the ones the tools offer. Set by resolveNested when the server is built.
+	nested []nestedRel
+}
+
+// Child is one relation of a model that its create and update tools write through.
+type Child struct {
+	// Field is the parent's relation field, and the name of the argument.
+	Field string `json:"field"`
+	// Table and Schema find the child model in the manifest.
+	Table  string `json:"table"`
+	Schema string `json:"schema"`
+	// ForeignKey are the child's columns that point at the parent, and References the parent's columns
+	// they point at. The server fills the foreign key in, so a call never carries it.
+	ForeignKey []string `json:"foreign_key"`
+	References []string `json:"references"`
+	// Ops are what the parent's tools may do to the children: create, update, delete.
+	Ops []string `json:"ops"`
+	// Max is the most children of this relation in one call.
+	Max int `json:"max"`
 }
 
 // UnmarshalJSON reads a model, where a missing confirm_delete means true, as it does in the project's

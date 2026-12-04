@@ -120,11 +120,18 @@ func createSpec(ts toolSet, c mcpserver.Caller, m Model) toolSpec {
 		name: m.tool("create"), model: m.Model, op: OpCreate, schema: createSchema(m), hints: hints(false, false, false),
 		description: fmt.Sprintf("Create a %s record. %s", m.Model, m.Description),
 		run: func(ctx context.Context, a toolArgs) (any, error) {
-			fields := m.CreateFields()
-			if err := unknownFields(m, a, fields, false); err != nil {
+			plain, nested, err := m.splitNested(a, OpCreate)
+			if err != nil {
 				return nil, err
 			}
-			body, err := writeBody(fields, a, true)
+			fields := m.CreateFields()
+			if err := unknownFields(m, plain, fields, false); err != nil {
+				return nil, err
+			}
+			if nested != nil {
+				return runNested(ctx, ts, c, m, OpCreate, a, plain, *nested)
+			}
+			body, err := writeBody(fields, plain, true)
 			if err != nil {
 				return nil, err
 			}
@@ -158,14 +165,21 @@ func firstRow(body []byte) (json.RawMessage, error) {
 // is no bulk write.
 func updateSpec(ts toolSet, c mcpserver.Caller, m Model) toolSpec {
 	return toolSpec{
-		name: m.tool("update"), model: m.Model, op: OpUpdate, schema: updateSchema(m), hints: hints(false, false, true),
+		name: m.tool("update"), model: m.Model, op: OpUpdate, schema: updateSchema(m), hints: hints(false, m.nestedCan(OpDelete), !m.nestedCan(OpCreate)),
 		description: fmt.Sprintf("Change fields of one %s record by its key. Give the key and at least one field. %s", m.Model, m.Description),
 		run: func(ctx context.Context, a toolArgs) (any, error) {
-			fields := m.UpdateFields()
-			if err := unknownFields(m, a, fields, true); err != nil {
+			plain, nested, err := m.splitNested(a, OpUpdate)
+			if err != nil {
 				return nil, err
 			}
-			body, err := writeBody(fields, a, false)
+			fields := m.UpdateFields()
+			if err := unknownFields(m, plain, fields, true); err != nil {
+				return nil, err
+			}
+			if nested != nil {
+				return runNested(ctx, ts, c, m, OpUpdate, a, plain, *nested)
+			}
+			body, err := writeBody(fields, plain, false)
 			if err != nil {
 				return nil, err
 			}

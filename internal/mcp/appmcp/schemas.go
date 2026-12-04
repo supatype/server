@@ -107,6 +107,7 @@ func getSchema(m Model) schema {
 
 func createSchema(m Model) schema {
 	props, required := writeProps(m.CreateFields())
+	addNestedProps(m, props, OpCreate)
 	return objectSchema(props, required)
 }
 
@@ -118,6 +119,7 @@ func updateSchema(m Model) schema {
 	for name, s := range fields {
 		props[name] = s
 	}
+	addNestedProps(m, props, OpUpdate)
 	return objectSchema(props, required)
 }
 

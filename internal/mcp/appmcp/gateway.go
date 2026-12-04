@@ -226,6 +226,8 @@ var refusalText = map[string]string{
 	"upstream_unavailable":  "the function behind this tool did not answer",
 	"tool_misconfigured":    "this tool is not set up correctly: tell the app's developer",
 	"duplicate_key":         "two records in the call have the same key",
+	"not_found":             "no record matched under this parent: a key that is not one of its own is refused, so nothing was written",
+	"too_many":              "the call holds too many records, so nothing was written",
 	"conflict":              "a record conflicts with one that already exists, so nothing was written",
 	"changed":               "a record was created or removed by someone else while this call ran, so nothing was written: send the call again",
 	"invalid_record":        "the database refused a record, so nothing was written",
@@ -243,6 +245,7 @@ func refusal(resp mcpserver.UpstreamResponse, token string) *gatewayError {
 		Column     string `json:"column"`
 		Path       string `json:"path"`
 		Key        string `json:"key"`
+		Max        int    `json:"max"`
 		Constraint string `json:"constraint"`
 		Message    string `json:"message"`
 	}
@@ -256,6 +259,12 @@ func refusal(resp mcpserver.UpstreamResponse, token string) *gatewayError {
 			}
 			if e.Key != "" {
 				text += fmt.Sprintf(" (record %q)", e.Key)
+			}
+			if e.Path != "" {
+				text += fmt.Sprintf(" at %s", e.Path)
+			}
+			if e.Max > 0 {
+				text += fmt.Sprintf(" (at most %d)", e.Max)
 			}
 			if e.Constraint != "" {
 				text += fmt.Sprintf(" (constraint %q)", e.Constraint)

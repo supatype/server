@@ -82,6 +82,9 @@ type fakeGateway struct {
 	// bulkStatus and bulkBody answer the gateway's bulk route.
 	bulkStatus int
 	bulkBody   string
+	// nestedStatus and nestedBody answer the gateway's nested write route.
+	nestedStatus int
+	nestedBody   string
 	// blockToken, when set, holds every data call made with that bearer until restDelay is closed.
 	blockToken  string
 	restDelay   chan struct{}
@@ -91,7 +94,7 @@ type fakeGateway struct {
 func newFakeGateway(t *testing.T) *fakeGateway {
 	t.Helper()
 	g := &fakeGateway{
-		manifest: testManifest, verifyStatus: 200, keyStatus: 200, restStatus: 200, restBody: `[]`, bulkStatus: 200, bulkBody: `{"results":[]}`, origins: `{"origins":[]}`, originsStatus: 200,
+		manifest: testManifest, verifyStatus: 200, keyStatus: 200, restStatus: 200, restBody: `[]`, bulkStatus: 200, bulkBody: `{"results":[]}`, nestedStatus: 200, nestedBody: `{}`, origins: `{"origins":[]}`, originsStatus: 200,
 		verifyBody: `{"sub":"u1","email":"u1@example.test","client_id":"client-1","scopes":["mcp:read","mcp:write"]}`,
 	}
 	g.srv = httptest.NewServer(http.HandlerFunc(g.serve))
@@ -124,6 +127,8 @@ func (g *fakeGateway) serve(w http.ResponseWriter, r *http.Request) {
 		g.rest(w, token)
 	case strings.HasPrefix(r.URL.Path, "/app-mcp/bulk/"):
 		g.answer(w, g.bulkStatus, g.bulkBody, nil)
+	case strings.HasPrefix(r.URL.Path, "/app-mcp/nested/"):
+		g.answer(w, g.nestedStatus, g.nestedBody, nil)
 	default:
 		w.WriteHeader(http.StatusNotFound)
 	}

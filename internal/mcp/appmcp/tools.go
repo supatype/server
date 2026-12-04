@@ -120,13 +120,23 @@ func createSpec(ts toolSet, c mcpserver.Caller, m Model) toolSpec {
 		name: m.tool("create"), model: m.Model, op: OpCreate, schema: createSchema(m), hints: hints(false, false, false),
 		description: fmt.Sprintf("Create a %s record. %s", m.Model, m.Description),
 		run: func(ctx context.Context, a toolArgs) (any, error) {
-			fields := m.CreateFields()
-			if err := unknownFields(m, a, fields, false); err != nil {
-				return nil, err
-			}
-			body, err := writeBody(fields, a, true)
+			plain, nested, err := m.splitNested(a, OpCreate)
 			if err != nil {
 				return nil, err
+			}
+			fields := m.CreateFields()
+			if err := unknownFields(m, plain, fields, false); err != nil {
+				return nil, err
+			}
+			if nested != nil {
+				return runNested(ctx, ts, c, m, OpCreate, a, plain, *nested)
+			}
+			body, err := writeBody(fields, plain, true)
+			if err != nil {
+				return nil, err
+			}
+			if m.Drafts {
+				return createDraftRecord(ctx, ts, c, m, body)
 			}
 			resp, err := ts.gw.rest(ctx, c, m, restCall{
 				method: http.MethodPost, query: selectOnly(m), body: body, header: returnRows(),
@@ -155,16 +165,26 @@ func firstRow(body []byte) (json.RawMessage, error) {
 // is no bulk write.
 func updateSpec(ts toolSet, c mcpserver.Caller, m Model) toolSpec {
 	return toolSpec{
-		name: m.tool("update"), model: m.Model, op: OpUpdate, schema: updateSchema(m), hints: hints(false, false, true),
+		name: m.tool("update"), model: m.Model, op: OpUpdate, schema: updateSchema(m), hints: hints(false, m.nestedCan(OpDelete), !m.nestedCan(OpCreate)),
 		description: fmt.Sprintf("Change fields of one %s record by its key. Give the key and at least one field. %s", m.Model, m.Description),
 		run: func(ctx context.Context, a toolArgs) (any, error) {
-			fields := m.UpdateFields()
-			if err := unknownFields(m, a, fields, true); err != nil {
-				return nil, err
-			}
-			body, err := writeBody(fields, a, false)
+			plain, nested, err := m.splitNested(a, OpUpdate)
 			if err != nil {
 				return nil, err
+			}
+			fields := m.UpdateFields()
+			if err := unknownFields(m, plain, fields, true); err != nil {
+				return nil, err
+			}
+			if nested != nil {
+				return runNested(ctx, ts, c, m, OpUpdate, a, plain, *nested)
+			}
+			body, err := writeBody(fields, plain, false)
+			if err != nil {
+				return nil, err
+			}
+			if m.Drafts {
+				return saveDraftRecord(ctx, ts, c, m, a, body)
 			}
 			row, err := oneRecord(ctx, ts, c, m, http.MethodPatch, a, body, returnRows())
 			return map[string]any{"record": row}, err
@@ -250,11 +270,7 @@ func publishSpec(ts toolSet, c mcpserver.Caller, m Model) toolSpec {
 }
 
 func publishRecord(ctx context.Context, ts toolSet, c mcpserver.Caller, m Model, p publishParams) (any, error) {
-	// publishParams holds only strings, so it always encodes.
-	body, _ := json.Marshal(p)
-	resp, err := ts.gw.rest(ctx, c, m, restCall{
-		method: http.MethodPost, fn: publishFn, body: body, header: http.Header{"Content-Profile": {publishProfile}},
-	})
+	resp, err := callDraftFn(ctx, ts, c, m, publishFn, p)
 	if err != nil {
 		return nil, err
 	}

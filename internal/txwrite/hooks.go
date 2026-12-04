@@ -25,24 +25,35 @@ type stepWork struct {
 
 func (w *stepWork) hasWork() bool { return w.target.HasWork() }
 
-func hookOp(op Op) modelhooks.Operation {
-	switch op {
-	case OpUpdate:
-		return modelhooks.OpUpdate
-	case OpDelete:
-		return modelhooks.OpDelete
+// opKinds is what each Op is to a hook and to the database: the operation a hook is told and the HTTP
+// method a request for it carries. It is also the list of Ops a plan may use.
+var opKinds = map[Op]struct {
+	hook   modelhooks.Operation
+	method string
+}{
+	OpInsert: {modelhooks.OpInsert, http.MethodPost},
+	OpUpdate: {modelhooks.OpUpdate, http.MethodPatch},
+	OpDelete: {modelhooks.OpDelete, http.MethodDelete},
+}
+
+// opKind is the entry for op. An Op the table does not know is read as an insert, and a plan that uses
+// one is refused before anything runs.
+func opKind(op Op) (modelhooks.Operation, string) {
+	k, ok := opKinds[op]
+	if !ok {
+		k = opKinds[OpInsert]
 	}
-	return modelhooks.OpInsert
+	return k.hook, k.method
+}
+
+func hookOp(op Op) modelhooks.Operation {
+	hook, _ := opKind(op)
+	return hook
 }
 
 func httpMethod(op Op) string {
-	switch op {
-	case OpUpdate:
-		return http.MethodPatch
-	case OpDelete:
-		return http.MethodDelete
-	}
-	return http.MethodPost
+	_, method := opKind(op)
+	return method
 }
 
 // newWork copies the plan's steps and reads each table's hook work from the project's maps.
@@ -281,10 +292,7 @@ func (s Step) checkRow(row Row, fields map[string]json.RawMessage) error {
 	if err := s.Table.checkColumns(row, fields); err != nil {
 		return err
 	}
-	if err := checkFrom(row, fields); err != nil {
-		return err
-	}
-	if err := checkPinned(row, fields); err != nil {
+	if err := checkFixed(row, fields); err != nil {
 		return err
 	}
 	if k := s.Table.UpsertKey; k != "" && !sameKey(fields[k], row) {
@@ -302,10 +310,7 @@ func (s Step) checkPatch(row Row, out []byte) (map[string]json.RawMessage, error
 	if err := s.Table.checkColumns(row, fields); err != nil {
 		return nil, err
 	}
-	if err := checkFrom(row, fields); err != nil {
-		return nil, err
-	}
-	if err := checkPinned(row, fields); err != nil {
+	if err := checkFixed(row, fields); err != nil {
 		return nil, err
 	}
 	if k := s.Table.UpsertKey; k != "" {
@@ -319,35 +324,31 @@ func (s Step) checkPatch(row Row, out []byte) (map[string]json.RawMessage, error
 	return fields, nil
 }
 
-// checkFrom refuses a replacement that moved a column filled from an earlier step's row. A child's
-// foreign key is the parent the caller named, so a hook that changes it, or drops it, would write the
-// child somewhere else. row.Fields holds the filled values by now.
-func checkFrom(row Row, fields map[string]json.RawMessage) error {
-	for col := range row.From {
-		if !sameValue(row.Fields[col], fields[col]) {
-			return hookInvalid(row, "the hook changed a column that is taken from another row")
+// checkFixed refuses a replacement that moved a column the request fixes: one filled from an earlier
+// step's row (Row.From, whose value row.Fields holds by now) or one pinned to a literal (Row.Pinned). A
+// child's foreign key is the parent the caller named, so a hook that changes it, or drops it from a row
+// that carried it, would write the child under another parent. A column the row never carried may stay
+// absent, and may be added only with the fixed value.
+func checkFixed(row Row, fields map[string]json.RawMessage) error {
+	for col, want := range fixedValues(row) {
+		v, has := fields[col]
+		if _, carried := row.Fields[col]; (!has && carried) || (has && !sameValue(want, v)) {
+			return hookInvalid(row, "the hook changed a column that is fixed by the request")
 		}
 	}
 	return nil
 }
 
-// checkPinned refuses a replacement that moved a pinned column: a different value, or a value dropped
-// from a row that carried one. A column the row never carried may be absent, and may be added only
-// with the pinned value.
-func checkPinned(row Row, fields map[string]json.RawMessage) error {
-	for col, want := range row.Pinned {
-		v, has := fields[col]
-		if !has {
-			if _, carried := row.Fields[col]; carried {
-				return hookInvalid(row, "the hook dropped a column that is fixed by the request")
-			}
-			continue
-		}
-		if got, ok := jsonText(v); !ok || got != want {
-			return hookInvalid(row, "the hook changed a column that is fixed by the request")
-		}
+// fixedValues are the columns of row a hook may not move, each with the value it must keep as JSON.
+func fixedValues(row Row) map[string]json.RawMessage {
+	out := make(map[string]json.RawMessage, len(row.From)+len(row.Pinned))
+	for col := range row.From {
+		out[col] = row.Fields[col]
 	}
-	return nil
+	for col, text := range row.Pinned {
+		out[col], _ = json.Marshal(text) // a string always encodes
+	}
+	return out
 }
 
 // sameValue reports whether two JSON values are the same scalar, as text, so a number written as a

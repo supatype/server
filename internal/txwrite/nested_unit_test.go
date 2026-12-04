@@ -42,7 +42,7 @@ func TestAHookMayNotChangeAColumnTakenFromAnotherRow(t *testing.T) {
 	row := Row{Path: "fields.create[1]", From: map[string]Ref{"id": {}},
 		Fields: map[string]json.RawMessage{"id": json.RawMessage(`5`), "title": json.RawMessage(`"x"`)}}
 	same := map[string]json.RawMessage{"id": json.RawMessage(`"5"`), "title": json.RawMessage(`"y"`)}
-	if err := checkFrom(row, same); err != nil {
+	if err := checkFixed(row, same); err != nil {
 		t.Errorf("a hook that kept the value (as text) and changed another column: %v", err)
 	}
 	for name, fields := range map[string]map[string]json.RawMessage{
@@ -50,7 +50,7 @@ func TestAHookMayNotChangeAColumnTakenFromAnotherRow(t *testing.T) {
 		"dropped": {"title": json.RawMessage(`"y"`)},
 		"nulled":  {"id": json.RawMessage(`null`)},
 	} {
-		e := answer(t, checkFrom(row, fields))
+		e := answer(t, checkFixed(row, fields))
 		if e.Status != http.StatusBadGateway || e.Code != CodeHookInvalid || e.Path != row.Path {
 			t.Errorf("%s: %+v, want 502 hook_invalid at the row's path", name, e)
 		}
@@ -84,7 +84,7 @@ func TestAHookMayNotMoveAPinnedColumn(t *testing.T) {
 		"patch adds it with its value":         {patch, map[string]json.RawMessage{"iface_id": json.RawMessage(`"7"`)}, true},
 		"patch adds another value":             {patch, map[string]json.RawMessage{"iface_id": json.RawMessage(`"8"`)}, false},
 	} {
-		err := checkPinned(c.row, c.fields)
+		err := checkFixed(c.row, c.fields)
 		if c.ok {
 			if err != nil {
 				t.Errorf("%s: %v", name, err)

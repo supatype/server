@@ -121,7 +121,7 @@ func (p Plan) validate() error {
 		if len(s.Rows) == 0 || len(s.Table.Columns) == 0 || s.Table.Name == "" {
 			return errInvalidInput(fmt.Sprintf("step %d has no rows or no table", i))
 		}
-		if s.Op != OpInsert && s.Op != OpUpdate && s.Op != OpDelete {
+		if _, known := opKinds[s.Op]; !known {
 			return errInvalidInput(fmt.Sprintf("step %d has an unknown operation", i))
 		}
 		for _, r := range s.Rows {

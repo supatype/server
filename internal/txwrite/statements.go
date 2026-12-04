@@ -131,6 +131,11 @@ const catalogColumnsSQL = `SELECT a.attname::text, pg_catalog.format_type(a.attt
   FROM pg_catalog.pg_attribute a
  WHERE a.attrelid = $1::text::regclass AND a.attnum > 0 AND NOT a.attisdropped`
 
+// catalogColumnsAllSQL is catalogColumnsSQL for many tables at once, with the position of each in $1.
+const catalogColumnsAllSQL = `SELECT t.i::int, a.attname::text, pg_catalog.format_type(a.atttypid, a.atttypmod)
+  FROM unnest($1::text[]) WITH ORDINALITY AS t(rel, i)
+  JOIN pg_catalog.pg_attribute a ON a.attrelid = t.rel::regclass AND a.attnum > 0 AND NOT a.attisdropped`
+
 // catalogUniqueSQL names the unique indexes that cover only the upsert key, so a unique violation on
 // one of them is told apart from one on another constraint. A violation reports the index's name.
 const catalogUniqueSQL = `SELECT c.relname::text

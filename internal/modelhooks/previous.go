@@ -163,13 +163,16 @@ type previousResponse struct {
 }
 
 // Handler serves the callback. Mounted at PreviousPathPrefix on the outer mux.
+//
+// The mux routes on the prefix and leaves the request's path whole, so the token is whatever follows
+// the prefix. A caller that stripped the prefix first is answered the same way.
 func (c *Callback) Handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		if req.Method != http.MethodPost {
 			utilities.WriteJSON(w, http.StatusMethodNotAllowed, map[string]string{"message": "POST only"})
 			return
 		}
-		token := strings.TrimPrefix(req.URL.Path, "/")
+		token := strings.TrimPrefix(strings.TrimPrefix(req.URL.Path, strings.TrimSuffix(PreviousPathPrefix, "/")), "/")
 		claims, err := c.verify(token)
 		if err != nil {
 			// No detail: a caller poking at this endpoint learns only that the token was not good.

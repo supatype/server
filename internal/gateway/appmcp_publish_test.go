@@ -113,7 +113,7 @@ func TestAppMCPPublishNeedsTheWriteScope(t *testing.T) {
 func TestAppMCPEveryOtherRpcStaysRefused(t *testing.T) {
 	body := `{"model_table":"post","record_id":"p1"}`
 	targets := []string{
-		"/rest/v1/rpc/unpublish", "/rest/v1/rpc/create_draft", "/rest/v1/rpc/restore_version", "/rest/v1/rpc/schedule",
+		"/rest/v1/rpc/unpublish", "/rest/v1/rpc/create_drafts", "/rest/v1/rpc/restore_version", "/rest/v1/rpc/schedule",
 		"/rest/v1/rpc/publish_all", "/rest/v1/rpc/Publish", "/rest/v1/rpc/publish/", "/rest/v1/rpc/publish/extra",
 		"/rest/v1/rpc/publis%68", "/rest/v1/rpc/", "/rest/v1/rpc",
 	}

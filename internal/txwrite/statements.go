@@ -131,6 +131,11 @@ const catalogColumnsSQL = `SELECT a.attname::text, pg_catalog.format_type(a.attt
   FROM pg_catalog.pg_attribute a
  WHERE a.attrelid = $1::text::regclass AND a.attnum > 0 AND NOT a.attisdropped`
 
+// catalogColumnsAllSQL is catalogColumnsSQL for many tables at once, with the position of each in $1.
+const catalogColumnsAllSQL = `SELECT t.i::int, a.attname::text, pg_catalog.format_type(a.atttypid, a.atttypmod)
+  FROM unnest($1::text[]) WITH ORDINALITY AS t(rel, i)
+  JOIN pg_catalog.pg_attribute a ON a.attrelid = t.rel::regclass AND a.attnum > 0 AND NOT a.attisdropped`
+
 // catalogUniqueSQL names the unique indexes that cover only the upsert key, so a unique violation on
 // one of them is told apart from one on another constraint. A violation reports the index's name.
 const catalogUniqueSQL = `SELECT c.relname::text
@@ -138,3 +143,23 @@ const catalogUniqueSQL = `SELECT c.relname::text
   JOIN pg_catalog.pg_class c ON c.oid = i.indexrelid
   JOIN pg_catalog.pg_attribute a ON a.attrelid = i.indrelid AND a.attname = $2
  WHERE i.indrelid = $1::text::regclass AND i.indisunique AND i.indnatts = 1 AND i.indkey[0] = a.attnum`
+
+// deleteSQL removes the row named by match and gives back what the write path reads back of any
+// written row.
+func deleteSQL(t Table, match map[string]string, returning string) (string, []any) {
+	where, args := matchWhere(t, match, 1)
+	return asJSON("DELETE FROM " + t.qualified() + where + " RETURNING " + returning), args
+}
+
+// visibleSQL is a plain read of the rows match names, as the caller sees them. It is how a write that
+// found nothing tells a row the caller cannot see from one it can see but not change (design finding 3).
+func visibleSQL(t Table, match map[string]string) (string, []any) {
+	where, args := matchWhere(t, match, 1)
+	return "SELECT 1 FROM " + t.qualified() + where, args
+}
+
+// lockRowSQL locks the rows match names as the caller, so the table's UPDATE policy decides.
+func lockRowSQL(t Table, match map[string]string) (string, []any) {
+	sql, args := visibleSQL(t, match)
+	return sql + " FOR UPDATE", args
+}

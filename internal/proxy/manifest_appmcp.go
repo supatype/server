@@ -59,9 +59,60 @@ type AppMCPModel struct {
 	// ConfirmDelete is a pointer for the same reason as DynamicRegistration: absent means true.
 	ConfirmDelete *bool `json:"confirm_delete,omitempty"`
 	Versions      bool  `json:"versions"`
+	// Drafts says the model withholds writes until they are published, so the app MCP writes it
+	// through the create_record and create_draft functions. Absent means false.
+	Drafts bool `json:"drafts"`
 	// UpsertKey is the unique field a bulk call matches records by. Absent, the model has no _bulk tool.
 	// Push refuses it on a model with drafts or versions; the gateway refuses it there too.
 	UpsertKey string `json:"upsert_key,omitempty"`
+	// Children are the HasMany relations a call to this model's create and update tools may write
+	// through the parent (nested writes). Absent means none.
+	Children []AppMCPChild `json:"children,omitempty"`
+}
+
+// AppMCPChild is one relation an agent can write through the parent's tools: the child table, the
+// columns that tie it to the parent, and what may be done to it.
+type AppMCPChild struct {
+	// Field is the parent's HasMany field, and the key of the call's children object.
+	Field  string `json:"field"`
+	Table  string `json:"table"`
+	Schema string `json:"schema,omitempty"`
+	// ForeignKey are the child's columns that point at the parent's References, pairwise. The server fills
+	// them from the parent; a call never sends them.
+	ForeignKey []string `json:"foreign_key"`
+	References []string `json:"references"`
+	// Ops is what the parent's tools may do to these children: create, update and delete.
+	Ops []string `json:"ops"`
+	// Max is the most children of this relation in one call. Zero reads as the ceiling, AppMCPChildCeiling.
+	Max int `json:"max"`
+}
+
+// AppMCPChildCeiling is the most rows of one relation a nested call may carry, and the most rows in
+// the whole call, whatever a manifest declares. Zero or more than it reads as it (spec 6, rule 6).
+const AppMCPChildCeiling = 50
+
+// EffectiveMax is the relation's cap: its declared Max, never above the ceiling.
+func (c AppMCPChild) EffectiveMax() int {
+	if c.Max <= 0 || c.Max > AppMCPChildCeiling {
+		return AppMCPChildCeiling
+	}
+	return c.Max
+}
+
+// KeyColumns are the child columns that name one child under its parent: the child model's key
+// without the foreign key, which the server fills from the parent.
+func (c AppMCPChild) KeyColumns(key []string) []string {
+	return slices.DeleteFunc(slices.Clone(key), func(col string) bool { return slices.Contains(c.ForeignKey, col) })
+}
+
+// Child is the declared relation called field.
+func (m AppMCPModel) Child(field string) (AppMCPChild, bool) {
+	for _, c := range m.Children {
+		if c.Field == field {
+			return c, true
+		}
+	}
+	return AppMCPChild{}, false
 }
 
 // AppMCPField is one exposed field of an AppMCPModel. Only exposed fields are listed.
@@ -172,6 +223,7 @@ func cloneAppMCP(a *AppMCP) *AppMCP {
 		cp.Models[i].Operations = slices.Clone(cp.Models[i].Operations)
 		cp.Models[i].Key = slices.Clone(cp.Models[i].Key)
 		cp.Models[i].Fields = slices.Clone(cp.Models[i].Fields)
+		cp.Models[i].Children = cloneChildren(cp.Models[i].Children)
 	}
 	return &cp
 }
@@ -213,4 +265,15 @@ func unionDisabled(a, b DisabledOps) DisabledOps {
 		}
 	}
 	return DisabledOps{Operations: ops}
+}
+
+// cloneChildren is a copy of the relations with their own column and operation lists.
+func cloneChildren(in []AppMCPChild) []AppMCPChild {
+	out := slices.Clone(in)
+	for i := range out {
+		out[i].ForeignKey = slices.Clone(out[i].ForeignKey)
+		out[i].References = slices.Clone(out[i].References)
+		out[i].Ops = slices.Clone(out[i].Ops)
+	}
+	return out
 }

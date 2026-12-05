@@ -42,36 +42,43 @@ func NewTenantManifestCache(vk Client, ttl time.Duration, base func() *proxy.Rou
 
 // Get returns the merged manifest for ref, or base() when ref is empty.
 func (c *TenantManifestCache) Get(ctx context.Context, ref string) (*proxy.RouteManifest, error) {
-	if c == nil || c.vk == nil {
+	if c == nil || c.vk == nil || ref == "" {
 		return proxy.CloneRouteManifest(c.base()), nil
 	}
-	if ref == "" {
-		return proxy.CloneRouteManifest(c.base()), nil
-	}
-
-	c.mu.Lock()
-	if e, ok := c.byRef[ref]; ok && time.Now().Before(e.exp) {
-		out := proxy.CloneRouteManifest(e.m)
-		c.mu.Unlock()
-		return out, nil
-	}
-	c.mu.Unlock()
-
+	// The cache is read inside the flight, not before it: a request that read it just before
+	// another's fetch stored the entry would otherwise start a second fetch.
 	v, err, _ := c.sf.Do(ref, func() (any, error) {
-		base := proxy.CloneRouteManifest(c.base())
-		merged, err := LoadMergedManagedManifest(ctx, c.vk, ref, base)
-		if err != nil {
-			return nil, err
+		if m, ok := c.fresh(ref); ok {
+			return m, nil
 		}
-		c.mu.Lock()
-		c.byRef[ref] = tenantManifestEntry{m: proxy.CloneRouteManifest(merged), exp: time.Now().Add(c.ttl)}
-		c.mu.Unlock()
-		return merged, nil
+		return c.load(ctx, ref)
 	})
 	if err != nil {
 		return nil, err
 	}
 	return proxy.CloneRouteManifest(v.(*proxy.RouteManifest)), nil
+}
+
+// fresh is the cached manifest for ref while it has not expired. Get hands out a copy of it.
+func (c *TenantManifestCache) fresh(ref string) (*proxy.RouteManifest, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if e, ok := c.byRef[ref]; ok && time.Now().Before(e.exp) {
+		return e.m, true
+	}
+	return nil, false
+}
+
+// load fetches and merges the manifest for ref and caches it.
+func (c *TenantManifestCache) load(ctx context.Context, ref string) (*proxy.RouteManifest, error) {
+	merged, err := LoadMergedManagedManifest(ctx, c.vk, ref, proxy.CloneRouteManifest(c.base()))
+	if err != nil {
+		return nil, err
+	}
+	c.mu.Lock()
+	c.byRef[ref] = tenantManifestEntry{m: proxy.CloneRouteManifest(merged), exp: time.Now().Add(c.ttl)}
+	c.mu.Unlock()
+	return merged, nil
 }
 
 // Flush drops all cached entries (e.g. after local manifest file changes).

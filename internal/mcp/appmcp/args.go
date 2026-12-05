@@ -113,6 +113,15 @@ func keyQuery(m Model, key map[string]string) url.Values {
 // every required field. An update must change at least one. Nothing is passed on that was not
 // checked against the model.
 func writeBody(fields []Field, a toolArgs, create bool) ([]byte, error) {
+	body, err := writeFields(fields, a, create)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(body)
+}
+
+// writeFields is writeBody's checked body before it is encoded, for a caller that adds to it.
+func writeFields(fields []Field, a toolArgs, create bool) (map[string]json.RawMessage, error) {
 	body := map[string]json.RawMessage{}
 	byName := map[string]Field{}
 	for _, f := range fields {
@@ -135,7 +144,7 @@ func writeBody(fields []Field, a toolArgs, create bool) ([]byte, error) {
 	} else if len(body) == 0 {
 		return nil, fmt.Errorf("give at least one field to change (fields: %s)", fieldList(fields))
 	}
-	return json.Marshal(body)
+	return body, nil
 }
 
 func requireFields(fields []Field, body map[string]json.RawMessage) error {

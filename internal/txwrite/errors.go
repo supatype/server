@@ -13,13 +13,17 @@ import (
 // never carries SQL, a detail or a hint, because a unique violation's detail prints the conflicting
 // value and a hint can name objects the caller cannot see.
 type Error struct {
-	Status     int
-	Code       string
-	Key        string // the record to blame, when one is
+	Status int
+	Code   string
+	Key    string // the record to blame, when one is
+	// Path names the row of the caller's request to blame (Row.Path), or is empty when the call as a
+	// whole is at fault.
+	Path       string `json:"path"`
 	Field      string // a validator's field
 	Constraint string // a constraint a conflict names, when it is not the upsert key
 	Message    string
 	RetryAfter int    // seconds, for busy
+	Max        int    // the cap a too_many answer names
 	Body       []byte // a hook's own refusal body, passed on verbatim
 }
 
@@ -37,6 +41,7 @@ const (
 	CodeTimeout       = "timeout"
 	CodeConflict      = "conflict"
 	CodeForbidden     = "forbidden"
+	CodeNotFound      = "not_found"
 	CodeInvalidRecord = "invalid_record"
 	CodeInvalidInput  = "invalid_input"
 	CodeToolFailed    = "tool_failed"
@@ -49,6 +54,7 @@ const (
 	CodeValidation      = "validation_failed"
 	CodeHookUnavailable = "hook_unavailable"
 	CodeHookInvalid     = "hook_invalid"
+	CodeTooMany         = "too_many"
 )
 
 func errUnavailable(why string) *Error {
@@ -57,6 +63,14 @@ func errUnavailable(why string) *Error {
 
 func errBusy() *Error {
 	return &Error{Status: http.StatusServiceUnavailable, Code: CodeBusy, RetryAfter: 1}
+}
+
+func errNotFound(path string) *Error {
+	return &Error{Status: http.StatusNotFound, Code: CodeNotFound, Path: path}
+}
+
+func errForbidden(path string) *Error {
+	return &Error{Status: http.StatusForbidden, Code: CodeForbidden, Path: path}
 }
 
 func errTimeout() *Error {

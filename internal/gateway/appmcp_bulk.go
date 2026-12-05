@@ -46,12 +46,17 @@ func (d *Deps) txExecutor() *txwrite.Executor {
 
 // withBulkOnlyWhereItRuns drops the upsert key from the models the MCP is told about when this server has
 // no transaction path, or the model has drafts or versions, so the MCP leaves its _bulk tool out of
-// tools/list instead of offering a tool every call of which would be refused.
+// tools/list instead of offering a tool every call of which would be refused. It also drops the
+// children, so the MCP leaves the children arguments out of the input schemas: a nested write runs on
+// the same path, and a drafts model is refused by the route.
 func withBulkOnlyWhereItRuns(models []proxy.AppMCPModel, pathOn bool) []proxy.AppMCPModel {
 	out := slices.Clone(models)
 	for i := range out {
 		if !pathOn || out[i].Versions {
 			out[i].UpsertKey = ""
+		}
+		if !pathOn || out[i].Drafts {
+			out[i].Children = nil
 		}
 	}
 	return out
@@ -76,7 +81,7 @@ func respondBulk(w http.ResponseWriter, a *appMCP, caller appCaller, r *http.Req
 	}
 	ex := a.writes()
 	if err := ex.Available(); err != nil {
-		writeTxError(w, err)
+		writeTxError(w, err, false)
 		return
 	}
 	id, err := a.bulkIdentity(r, caller)
@@ -86,7 +91,7 @@ func respondBulk(w http.ResponseWriter, a *appMCP, caller appCaller, r *http.Req
 	}
 	results, err := ex.Upsert(r.Context(), txwrite.UpsertCall{Identity: id, Table: bulkTable(model, a.restSchema(r)), Records: records})
 	if err != nil {
-		writeTxError(w, err)
+		writeTxError(w, err, false)
 		return
 	}
 	utilities.WriteJSON(w, http.StatusOK, map[string]any{"results": bulkResults(model, results)})
@@ -104,8 +109,8 @@ func bulkModel(app *proxy.AppMCP, schema, table string, scopes []string) (proxy.
 	if model.Versions {
 		return model, notExposed(http.StatusBadRequest, "")
 	}
-	if !slices.Contains(scopes, scopeWrite) {
-		return model, &appRefusal{status: http.StatusForbidden, code: "insufficient_scope", scope: scopeWrite}
+	if ref := requireWrite(scopes); ref != nil {
+		return model, ref
 	}
 	if f, ok := model.Field(model.UpsertKey); !ok || !f.Writable {
 		return model, notExposed(http.StatusBadRequest, model.UpsertKey)
@@ -143,10 +148,8 @@ func readBulkRecords(r *http.Request, model proxy.AppMCPModel) ([]map[string]jso
 }
 
 func checkBulkRecord(model proxy.AppMCPModel, rec map[string]json.RawMessage) *appRefusal {
-	for _, column := range sortedKeys(rec) {
-		if f, ok := model.Field(column); !ok || !f.Writable {
-			return notExposed(http.StatusBadRequest, column)
-		}
+	if ref := refuseUnwritable(model, rec); ref != nil {
+		return ref
 	}
 	if _, ok := rec[model.UpsertKey]; !ok {
 		return &appRefusal{status: http.StatusBadRequest, code: "invalid_body", message: "every record needs " + model.UpsertKey}
@@ -202,8 +205,9 @@ func bulkResults(model proxy.AppMCPModel, results []txwrite.UpsertResult) []map[
 
 // writeTxError answers a transaction path error as design 3.7 lists them. It carries the code and the
 // record to blame, a constraint's name, a validator's field and a hook's own body, never SQL, a detail
-// or a hint.
-func writeTxError(w http.ResponseWriter, err error) {
+// or a hint. A nested write passes withPath: every one of its errors says which row of the request it
+// blames, "" when the call as a whole is at fault.
+func writeTxError(w http.ResponseWriter, err error, withPath bool) {
 	var e *txwrite.Error
 	if !errors.As(err, &e) {
 		utilities.WriteJSON(w, http.StatusInternalServerError, map[string]string{"error": txwrite.CodeInternal})
@@ -212,13 +216,20 @@ func writeTxError(w http.ResponseWriter, err error) {
 	if e.RetryAfter > 0 {
 		w.Header().Set("Retry-After", strconv.Itoa(e.RetryAfter))
 	}
-	utilities.WriteJSON(w, e.Status, txErrorBody(e))
+	utilities.WriteJSON(w, e.Status, txErrorBody(e, withPath))
 }
 
-func txErrorBody(e *txwrite.Error) map[string]any {
+// txErrorBody is the JSON of e. The path is there when it names a row, and on a nested write always.
+func txErrorBody(e *txwrite.Error, withPath bool) map[string]any {
 	body := map[string]any{"error": e.Code}
 	if e.Key != "" {
 		body["key"] = e.Key
+	}
+	if e.Path != "" || withPath {
+		body["path"] = e.Path
+	}
+	if e.Max > 0 {
+		body["max"] = e.Max
 	}
 	switch {
 	case e.Code == txwrite.CodeValidation:

@@ -39,6 +39,14 @@ type appRefusal struct {
 	message string
 }
 
+// requireWrite is the refusal a token without the write scope gets, nil when it has it.
+func requireWrite(scopes []string) *appRefusal {
+	if slices.Contains(scopes, scopeWrite) {
+		return nil
+	}
+	return &appRefusal{status: http.StatusForbidden, code: "insufficient_scope", scope: scopeWrite}
+}
+
 func notExposed(status int, column string) *appRefusal {
 	return &appRefusal{status: status, code: "not_exposed", column: column}
 }
@@ -84,8 +92,8 @@ func restTable(r *http.Request) (string, bool) {
 
 // checkAppData judges one call. It returns what to change before forwarding it, or why not to.
 func checkAppData(r *http.Request, app *proxy.AppMCP, schema string, scopes []string) (*dataCall, *appRefusal) {
-	if isPublishPath(r) {
-		return checkAppPublish(r, app, schema, scopes)
+	if fn, ok := appRPCFor(r); ok {
+		return checkAppRPC(r, fn, app, schema, scopes)
 	}
 	table, ok := restTable(r)
 	if !ok {
@@ -96,8 +104,10 @@ func checkAppData(r *http.Request, app *proxy.AppMCP, schema string, scopes []st
 	if !ok || !known || !app.Allows(model, op) {
 		return nil, notExposed(http.StatusForbidden, "")
 	}
-	if op != "read" && !slices.Contains(scopes, scopeWrite) {
-		return nil, &appRefusal{status: http.StatusForbidden, code: "insufficient_scope", scope: scopeWrite}
+	if op != "read" {
+		if ref := requireWrite(scopes); ref != nil {
+			return nil, ref
+		}
 	}
 	returns, ref := checkAppHeaders(r, schema)
 	if ref != nil {
@@ -246,14 +256,24 @@ func checkAppBody(r *http.Request, model proxy.AppMCPModel, allowMany bool) ([]b
 	if !ok {
 		return nil, invalidBody()
 	}
+	if ref := refuseUnwritable(model, rows...); ref != nil {
+		return nil, ref
+	}
+	return raw, nil
+}
+
+// refuseUnwritable is the first column of rows that is not an exposed, writable field of model, as a
+// not_exposed refusal. Every write a call carries is held to it: a create or update body, a bulk record
+// and the rows of a nested write.
+func refuseUnwritable(model proxy.AppMCPModel, rows ...map[string]json.RawMessage) *appRefusal {
 	for _, row := range rows {
 		for _, column := range sortedKeys(row) {
 			if f, ok := model.Field(column); !ok || !f.Writable {
-				return nil, notExposed(http.StatusBadRequest, column)
+				return notExposed(http.StatusBadRequest, column)
 			}
 		}
 	}
-	return raw, nil
+	return nil
 }
 
 // readAppBody reads a JSON write body under the cap, so the call can be checked and sent on again.

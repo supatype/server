@@ -36,12 +36,13 @@ func (t Table) qualified() string {
 // path is request.path as PostgREST sees it for a write to the table.
 func (t Table) path() string { return "/" + t.Name }
 
-// Op is the write a step performs. Phase 4 adds delete.
+// Op is the write a step performs. A delete names its rows by Match and writes no fields.
 type Op string
 
 const (
 	OpInsert Op = "insert"
 	OpUpdate Op = "update"
+	OpDelete Op = "delete"
 )
 
 // Row is one row a step writes.
@@ -50,13 +51,22 @@ type Row struct {
 	Index int
 	// Key is the canonical text of the key, to blame a record in an error.
 	Key string
-	// Fields is what is written.
+	// Path names the row in the caller's request (for example "fields.create[2]"), and is copied into
+	// every Error raised for the row so the caller can tell which one failed. Key serves bulk, which
+	// names a record by its upsert key.
+	Path string
+	// Fields is what is written. A delete has none.
 	Fields map[string]json.RawMessage
-	// Match names the row an update changes: column to canonical text. Update only.
+	// Match names the row an update or delete changes: column to canonical text.
 	Match map[string]string
 	// From fills a field from an earlier step's written row (phase 4: a child's foreign key from its
 	// parent's id). The value is read from the row as the database returned it.
 	From map[string]Ref
+	// Pinned names columns of the row a hook may not move: column to canonical text of the value the
+	// caller's request fixes. A child's foreign key on an update path (where it is written into Fields
+	// on an insert and only named in Match on an update) is the parent the caller named, so a hook that
+	// changes, adds another value for, or drops it would write the child under another parent.
+	Pinned map[string]string
 	// rawKey is the upsert key as the caller wrote it, for telling a hook that changed it from one that
 	// only repeated it.
 	rawKey string
@@ -111,7 +121,7 @@ func (p Plan) validate() error {
 		if len(s.Rows) == 0 || len(s.Table.Columns) == 0 || s.Table.Name == "" {
 			return errInvalidInput(fmt.Sprintf("step %d has no rows or no table", i))
 		}
-		if s.Op != OpInsert && s.Op != OpUpdate {
+		if _, known := opKinds[s.Op]; !known {
 			return errInvalidInput(fmt.Sprintf("step %d has an unknown operation", i))
 		}
 		for _, r := range s.Rows {
@@ -134,8 +144,11 @@ func (p Plan) validateRow(i int, s Step, r Row) error {
 			return errInvalidInput(fmt.Sprintf("step %d matches on a column the table does not have", i))
 		}
 	}
-	if s.Op == OpUpdate && len(r.Match) == 0 {
-		return errInvalidInput(fmt.Sprintf("step %d updates a row it does not name", i))
+	if s.Op != OpInsert && len(r.Match) == 0 {
+		return errInvalidInput(fmt.Sprintf("step %d changes a row it does not name", i))
+	}
+	if s.Op == OpDelete && (len(r.Fields) > 0 || len(r.From) > 0) {
+		return errInvalidInput(fmt.Sprintf("step %d deletes a row and gives it fields", i))
 	}
 	for name, ref := range r.From {
 		if _, ok := s.Table.Columns[name]; !ok || ref.Step < 0 || ref.Step >= i || ref.Row < 0 || ref.Row >= len(p.Steps[ref.Step].Rows) {

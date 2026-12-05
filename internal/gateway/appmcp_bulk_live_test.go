@@ -33,16 +33,18 @@ const (
 
 var liveSeq atomic.Int64
 
-// liveBulk is one test's schema with a tasks table (owner-only row rules) and a rig whose bulk route runs
-// on a real transaction path.
-type liveBulk struct {
+// liveDB is one test's schema in the supatype Postgres image and a rig whose app MCP routes run on a real
+// transaction path.
+type liveDB struct {
 	t      *testing.T
 	admin  *pgxpool.Pool
 	schema string
 	rig    *appRig
 }
 
-func newLiveBulk(t *testing.T) *liveBulk {
+// newLiveDB builds a fresh schema named from prefix with the tables the statements of tables create,
+// and serves the manifest built for that schema.
+func newLiveDB(t *testing.T, prefix string, tables func(schema string) []string, manifest func(schema string) *proxy.RouteManifest) *liveDB {
 	t.Helper()
 	adminDSN, dataDSN := os.Getenv(envLiveAdmin), os.Getenv(envLiveData)
 	if adminDSN == "" || dataDSN == "" {
@@ -54,35 +56,43 @@ func newLiveBulk(t *testing.T) *liveBulk {
 		t.Fatal(err)
 	}
 	t.Cleanup(admin.Close)
-	l := &liveBulk{t: t, admin: admin, schema: fmt.Sprintf("gwb_%d_%d", time.Now().UnixNano()%1_000_000, liveSeq.Add(1))}
+	l := &liveDB{t: t, admin: admin, schema: fmt.Sprintf("%s_%d_%d", prefix, time.Now().UnixNano()%1_000_000, liveSeq.Add(1))}
 	l.exec(`create schema if not exists auth`,
 		`create or replace function auth.uid() returns uuid language sql stable as
 		   $$ select nullif(nullif(current_setting('request.jwt.claims', true), '')::jsonb ->> 'sub', '')::uuid $$`,
 		`grant usage on schema auth to anon, authenticated, service_role`,
 		`grant execute on function auth.uid() to anon, authenticated, service_role`,
 		`create schema `+l.schema,
-		`grant usage on schema `+l.schema+` to authenticated`,
-		fmt.Sprintf(`create table %s.task (
-			id uuid primary key default gen_random_uuid(), external_id text not null unique,
-			owner uuid not null default auth.uid(), title text, status text not null default 'open',
-			created_at timestamptz not null default now())`, l.schema),
-		fmt.Sprintf(`alter table %s.task enable row level security`, l.schema),
-		fmt.Sprintf(`create policy r on %s.task for select using (owner = auth.uid())`, l.schema),
-		fmt.Sprintf(`create policy i on %s.task for insert with check (owner = auth.uid())`, l.schema),
-		fmt.Sprintf(`create policy u on %s.task for update using (owner = auth.uid()) with check (owner = auth.uid())`, l.schema),
-		fmt.Sprintf(`grant select, insert, update on %s.task to authenticated`, l.schema))
+		`grant usage on schema `+l.schema+` to authenticated`)
 	t.Cleanup(func() { l.exec(`drop schema if exists ` + l.schema + ` cascade`) })
+	l.exec(tables(l.schema)...)
 
 	pool, err := txwrite.OpenPool(ctx, dataDSN, 2)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(pool.Close)
-	l.rig = newAppRigWith(t, bulkManifest(l.schema), withTx(txwrite.New(txwrite.Config{Pool: pool})))
+	l.rig = newAppRigWith(t, manifest(l.schema), withTx(txwrite.New(txwrite.Config{Pool: pool})))
 	return l
 }
 
-func (l *liveBulk) exec(stmts ...string) {
+func newLiveBulk(t *testing.T) *liveDB {
+	return newLiveDB(t, "gwb", func(s string) []string {
+		return []string{
+			fmt.Sprintf(`create table %s.task (
+			id uuid primary key default gen_random_uuid(), external_id text not null unique,
+			owner uuid not null default auth.uid(), title text, status text not null default 'open',
+			created_at timestamptz not null default now())`, s),
+			fmt.Sprintf(`alter table %s.task enable row level security`, s),
+			fmt.Sprintf(`create policy r on %s.task for select using (owner = auth.uid())`, s),
+			fmt.Sprintf(`create policy i on %s.task for insert with check (owner = auth.uid())`, s),
+			fmt.Sprintf(`create policy u on %s.task for update using (owner = auth.uid()) with check (owner = auth.uid())`, s),
+			fmt.Sprintf(`grant select, insert, update on %s.task to authenticated`, s),
+		}
+	}, bulkManifest)
+}
+
+func (l *liveDB) exec(stmts ...string) {
 	l.t.Helper()
 	for _, s := range stmts {
 		if _, err := l.admin.Exec(context.Background(), s); err != nil {
@@ -91,7 +101,7 @@ func (l *liveBulk) exec(stmts ...string) {
 	}
 }
 
-func (l *liveBulk) scalar(sql string) string {
+func (l *liveDB) scalar(sql string) string {
 	l.t.Helper()
 	var out string
 	if err := l.admin.QueryRow(context.Background(), sql).Scan(&out); err != nil {
@@ -100,7 +110,7 @@ func (l *liveBulk) scalar(sql string) string {
 	return out
 }
 
-func (l *liveBulk) post(sub, body string) (int, http.Header, map[string]any) {
+func (l *liveDB) post(sub, body string) (int, http.Header, map[string]any) {
 	l.t.Helper()
 	token := signApp(l.t, appClaims(withClaim("sub", sub)))
 	rec := l.rig.do(http.MethodPost, "/app-mcp/bulk/task", proven(token, testMCPKey, body))

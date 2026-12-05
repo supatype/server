@@ -192,14 +192,14 @@ func TestTxErrorsAreAnsweredAsDesign37Lists(t *testing.T) {
 			map[string]any{"error": "invalid_record", "key": "k", "message": "null value in column"}, ""},
 	} {
 		rec := &recorderWriter{header: http.Header{}}
-		writeTxError(rec, tc.err)
+		writeTxError(rec, tc.err, false)
 		got := bodyOf(rec.body)
 		if rec.status != tc.status || rec.header.Get("Retry-After") != tc.retry || !sameJSON(got, tc.want) {
 			t.Errorf("%s: %d %v retry %q, want %d %v", tc.err.Code, rec.status, got, rec.header.Get("Retry-After"), tc.status, tc.want)
 		}
 	}
 	rec := &recorderWriter{header: http.Header{}}
-	writeTxError(rec, errors.New("boom: secret detail"))
+	writeTxError(rec, errors.New("boom: secret detail"), false)
 	if rec.status != 500 || strings.Contains(string(rec.body), "secret") {
 		t.Errorf("an unknown error: %d %s, want a bare 500", rec.status, rec.body)
 	}

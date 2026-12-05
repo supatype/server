@@ -298,7 +298,7 @@ func TestConcurrentRequestsCollapseIntoOneFetch(t *testing.T) {
 	}
 	wg.Wait()
 
-	if cache.Gets > 4 {
-		t.Errorf("fetched %d times for one tenant, want the requests to have collapsed", cache.Gets)
+	if cache.Gets != 1 {
+		t.Errorf("fetched %d times for one tenant, want the requests to have collapsed into one", cache.Gets)
 	}
 }

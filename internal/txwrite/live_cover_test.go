@@ -27,8 +27,8 @@ func TestLiveBeginRefusesClaimsThatCannotBeEncoded(t *testing.T) {
 	tx.Close()
 }
 
-// An update of a row the caller cannot update matches nothing, which is 403 and not a silent no-op, and a
-// field value that is not JSON is the caller's error, not a write.
+// An update of a row the caller cannot update matches nothing, which is an answer and not a silent no-op:
+// 404 when the caller cannot read the row either, 403 when it can. A field value that is not JSON is the caller's error, not a write.
 func TestLiveRunRefusesWhatTheCallerMayNotChangeAndWhatCannotBeEncoded(t *testing.T) {
 	l := newLive(t)
 	tbl := l.task()
@@ -38,8 +38,13 @@ func TestLiveRunRefusesWhatTheCallerMayNotChangeAndWhatCannotBeEncoded(t *testin
 
 	update := Plan{Steps: []Step{{Table: tbl, Op: OpUpdate, Rows: []Row{{Key: "theirs", Fields: map[string]json.RawMessage{"title": json.RawMessage(`"x"`)}, Match: map[string]string{"external_id": "theirs"}}}}}}
 	_, err := ex.Run(context.Background(), l.identity(alice), update)
+	if e := answer(t, err); e.Status != http.StatusNotFound || e.Code != CodeNotFound {
+		t.Errorf("got %+v, want 404 not_found for a row the caller cannot read", e)
+	}
+	l.exec(fmt.Sprintf(`create policy everyone_reads on %s.%s for select using (true)`, tbl.Schema, tbl.Name))
+	_, err = ex.Run(context.Background(), l.identity(alice), update)
 	if e := answer(t, err); e.Status != http.StatusForbidden || e.Code != CodeForbidden {
-		t.Errorf("got %+v, want 403 forbidden", e)
+		t.Errorf("got %+v, want 403 forbidden for a row the caller can read but not change", e)
 	}
 
 	broken := Plan{Steps: []Step{{Table: tbl, Op: OpInsert, Rows: []Row{{Key: "k", Fields: map[string]json.RawMessage{"title": json.RawMessage(`{`)}}}}}}

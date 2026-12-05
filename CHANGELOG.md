@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.12.0](https://github.com/supatype/server/compare/v2.11.0...v2.12.0) (2026-12-05)
+
+
+### Features
+
+* **app-mcp:** nested writes, and drafts models written as drafts ([#161](https://github.com/supatype/server/issues/161)) ([74bb92b](https://github.com/supatype/server/commit/74bb92bd588fd09a6b562a1ea7f965be9f3d6bb5))
+
 ## [2.11.0](https://github.com/supatype/server/compare/v2.10.0...v2.11.0) (2026-12-04)
 
 

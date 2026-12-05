@@ -536,10 +536,10 @@
   },
   {
     "name": "interface_get",
-    "title": "Get a Interface record",
+    "title": "Get an Interface record",
     "description": "Get one Interface record by its key. A data interface the user designs",
     "annotations": {
-      "title": "Get a Interface record",
+      "title": "Get an Interface record",
       "readOnlyHint": true,
       "openWorldHint": false
     },
@@ -585,10 +585,10 @@
   },
   {
     "name": "interface_create",
-    "title": "Create a Interface record",
-    "description": "Create a Interface record. A data interface the user designs",
+    "title": "Create an Interface record",
+    "description": "Create an Interface record. A data interface the user designs",
     "annotations": {
-      "title": "Create a Interface record",
+      "title": "Create an Interface record",
       "destructiveHint": false,
       "openWorldHint": false
     },
@@ -634,10 +634,10 @@
   },
   {
     "name": "interface_update",
-    "title": "Update a Interface record",
+    "title": "Update an Interface record",
     "description": "Change fields of one Interface record by its key. Give the key and at least one field. A data interface the user designs",
     "annotations": {
-      "title": "Update a Interface record",
+      "title": "Update an Interface record",
       "idempotentHint": false,
       "destructiveHint": true,
       "openWorldHint": false
@@ -878,10 +878,10 @@
   },
   {
     "name": "interface_field_get",
-    "title": "Get a InterfaceField record",
+    "title": "Get an InterfaceField record",
     "description": "Get one InterfaceField record by its key. One field of an interface",
     "annotations": {
-      "title": "Get a InterfaceField record",
+      "title": "Get an InterfaceField record",
       "readOnlyHint": true,
       "openWorldHint": false
     },
@@ -947,10 +947,10 @@
   },
   {
     "name": "interface_field_create",
-    "title": "Create a InterfaceField record",
-    "description": "Create a InterfaceField record. One field of an interface",
+    "title": "Create an InterfaceField record",
+    "description": "Create an InterfaceField record. One field of an interface",
     "annotations": {
-      "title": "Create a InterfaceField record",
+      "title": "Create an InterfaceField record",
       "destructiveHint": false,
       "openWorldHint": false
     },
@@ -983,10 +983,10 @@
   },
   {
     "name": "interface_field_update",
-    "title": "Update a InterfaceField record",
+    "title": "Update an InterfaceField record",
     "description": "Change fields of one InterfaceField record by its key. Give the key and at least one field. One field of an interface",
     "annotations": {
-      "title": "Update a InterfaceField record",
+      "title": "Update an InterfaceField record",
       "idempotentHint": true,
       "destructiveHint": false,
       "openWorldHint": false
@@ -1023,10 +1023,10 @@
   },
   {
     "name": "interface_field_delete",
-    "title": "Delete a InterfaceField record",
+    "title": "Delete an InterfaceField record",
     "description": "Delete one InterfaceField record by its key. This cannot be undone. One field of an interface",
     "annotations": {
-      "title": "Delete a InterfaceField record",
+      "title": "Delete an InterfaceField record",
       "destructiveHint": true,
       "openWorldHint": false
     },

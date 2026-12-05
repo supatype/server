@@ -167,6 +167,16 @@ func (m Model) fieldsWhere(keep func(Field) bool) []Field {
 // tool is the name of the model's tool for a kind: list, get, create, update, delete or publish.
 func (m Model) tool(kind string) string { return m.Prefix() + "_" + kind }
 
+// aRecord is the model as one record in a sentence: "a Task record", or "an Invoice record" before a
+// vowel. The TypeScript derivation words it the same way, and the golden file holds both to it.
+func (m Model) aRecord() string {
+	article := "a"
+	if m.Model != "" && strings.ContainsRune("aeiouAEIOU", rune(m.Model[0])) {
+		article = "an"
+	}
+	return article + " " + m.Model + " record"
+}
+
 // Tool is one custom tool as the gateway lists it: what the MCP needs to show and call it. What runs it
 // and who may call it stay with the gateway, which judges every call.
 type Tool struct {

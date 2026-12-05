@@ -25,6 +25,25 @@ func tenantBypassPaths(path string) bool {
 	return path == "/auth/v1" || strings.HasPrefix(path, "/auth/v1/")
 }
 
+// authDiscoveryPaths are the RFC 8414 section 3.1 addresses of the sign-in server's metadata for the
+// issuer at /auth/v1: the well-known segment first, then the issuer's path. The gateway answers them
+// (authDiscoveryRoute) with the same document as the suffix-style one under /auth/v1.
+var authDiscoveryPaths = map[string]struct{}{
+	"/.well-known/oauth-authorization-server/auth/v1": {},
+	"/.well-known/openid-configuration/auth/v1":       {},
+}
+
+// isAuthDiscoveryRequest reports whether r asks for one of the two metadata documents. Those are
+// public by definition, a client reads them before it can sign in, and carry no tenant headers.
+// GET only, and exactly those paths: no other route gains an unauthenticated way in.
+func isAuthDiscoveryRequest(r *http.Request) bool {
+	if r.Method != http.MethodGet {
+		return false
+	}
+	_, ok := authDiscoveryPaths[r.URL.Path]
+	return ok
+}
+
 func TenantMiddleware(secret string, next http.Handler) http.Handler {
 	return TenantMiddlewareKeys(TenantKeys{LegacySecret: secret}, next)
 }
@@ -94,7 +113,7 @@ func signatureMatches(sig, tenantID, key string) bool {
 // against whichever of the keys k holds.
 func TenantMiddlewareKeys(k TenantKeys, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if tenantBypassPaths(r.URL.Path) || fromOwnInternalEntrance(r, k.ManagedRef) {
+		if tenantBypassPaths(r.URL.Path) || isAuthDiscoveryRequest(r) || fromOwnInternalEntrance(r, k.ManagedRef) {
 			next.ServeHTTP(w, r)
 			return
 		}

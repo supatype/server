@@ -61,6 +61,10 @@ type OpenIDConfigurationResponse struct {
 	// Metadata Document (draft-ietf-oauth-client-id-metadata-document), which is how MCP clients
 	// identify themselves without registering first.
 	ClientIDMetadataDocumentSupported bool `json:"client_id_metadata_document_supported"`
+
+	// AuthorizationResponseIssParameterSupported tells clients every authorization response redirect
+	// carries an iss parameter (RFC 9207), which they should check against this document's issuer.
+	AuthorizationResponseIssParameterSupported bool `json:"authorization_response_iss_parameter_supported"`
 }
 
 // WellKnownOpenID handles both OIDC Discovery and OAuth 2.0 Authorization Server Metadata endpoints
@@ -119,15 +123,16 @@ func buildOpenIDConfiguration(config *conf.GlobalConfiguration) OpenIDConfigurat
 		UserInfoEndpoint:      issuer + "/oauth/userinfo",
 
 		// OAuth 2.1 / OIDC Supported Features
-		ResponseTypesSupported:            []string{"code"},
-		ResponseModesSupported:            []string{"query"},
-		GrantTypesSupported:               []string{"authorization_code", "refresh_token"},
-		SubjectTypesSupported:             []string{"public"},
-		IDTokenSigningAlgValuesSupported:  idTokenAlgs,
-		TokenEndpointAuthMethodsSupported: []string{"client_secret_basic", "client_secret_post", "none"},
-		CodeChallengeMethodsSupported:     []string{"S256", "plain"},
-		ClientIDMetadataDocumentSupported: true,
-		ScopesSupported:                   discoveryScopes(canSignIDTokens),
+		ResponseTypesSupported:                     []string{"code"},
+		ResponseModesSupported:                     []string{"query"},
+		GrantTypesSupported:                        []string{"authorization_code", "refresh_token"},
+		SubjectTypesSupported:                      []string{"public"},
+		IDTokenSigningAlgValuesSupported:           idTokenAlgs,
+		TokenEndpointAuthMethodsSupported:          []string{"client_secret_basic", "client_secret_post", "none"},
+		CodeChallengeMethodsSupported:              []string{"S256", "plain"},
+		ClientIDMetadataDocumentSupported:          true,
+		AuthorizationResponseIssParameterSupported: true,
+		ScopesSupported:                            discoveryScopes(canSignIDTokens),
 
 		// OIDC Standard Claims
 		ClaimsSupported: []string{

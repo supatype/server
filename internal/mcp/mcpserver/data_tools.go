@@ -31,7 +31,7 @@ type toolDef[In, Out any] struct {
 
 // register adds the tool to the server, behind the guard every tool runs under.
 func register[In, Out any](s *sdk.Server, ts toolSet, c Caller, d toolDef[In, Out]) {
-	tool := newTool(d.name, d.title, d.description, d.hints)
+	tool := NewTool(d.name, d.title, d.description, d.hints)
 	tool.InputSchema = cachedSchemaOf[In](d.name, d.in)
 	tool.OutputSchema = cachedSchemaOf[Out](d.name, d.out)
 	sdk.AddTool(s, tool, guarded(ts, c, d.name, d.op, d.elevated, d.run))

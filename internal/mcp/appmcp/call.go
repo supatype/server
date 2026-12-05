@@ -57,7 +57,8 @@ func hints(readOnly, destructive, idempotent bool) *sdk.ToolAnnotations {
 
 // add registers the tool on the server, behind the guard every call runs under.
 func (ts toolSet) add(s *sdk.Server, c mcpserver.Caller, spec toolSpec) {
-	tool := &sdk.Tool{Name: spec.name, Title: spec.title, Description: spec.description, Annotations: mcpserver.WithTitle(spec.hints, spec.title), InputSchema: spec.schema}
+	tool := mcpserver.NewTool(spec.name, spec.title, spec.description, spec.hints)
+	tool.InputSchema = spec.schema
 	if spec.output != nil {
 		tool.OutputSchema = spec.output
 	}

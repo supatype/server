@@ -349,6 +349,7 @@ func TestTitleOfToolNameFollowsTheTypeScriptDerivation(t *testing.T) {
 		"getHTTPStatus":    "GetHTTPStatus",
 		"a__b--c":          "A b c",
 		"_lead":            "Lead",
+		"__":               "__",
 		"":                 "",
 	} {
 		if got := titleOfToolName(name); got != want {

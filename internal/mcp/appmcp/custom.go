@@ -39,12 +39,12 @@ func toolSpecs(ts toolSet, c mcpserver.Caller, mf Manifest) []toolSpec {
 
 // titleOfToolName is the title of a custom tool, made from its name the way the TypeScript derivation
 // makes it: underscores and hyphens become spaces and the first letter is capitalised, so
-// summarise_week is "Summarise week".
+// summarise_week is "Summarise week". A name of separators alone is its own title, so no tool is without one.
 func titleOfToolName(name string) string {
 	words := strings.FieldsFunc(name, func(r rune) bool { return r == '_' || r == '-' })
 	title := strings.Join(words, " ")
 	if title == "" {
-		return title
+		return name
 	}
 	first, size := utf8.DecodeRuneInString(title)
 	return string(unicode.ToUpper(first)) + title[size:]

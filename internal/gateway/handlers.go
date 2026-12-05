@@ -21,6 +21,7 @@ import (
 	"github.com/supatype/server/internal/platformproxy"
 	"github.com/supatype/server/internal/proxy"
 	"github.com/supatype/server/internal/publicenv"
+	"github.com/supatype/server/internal/readonly"
 	"github.com/supatype/server/internal/restcache"
 	"github.com/supatype/server/internal/serviceswitch"
 	"github.com/supatype/server/internal/sqlrunner"
@@ -54,6 +55,16 @@ func upstreamProxy(u *url.URL, opts ...func(*proxy.ProxyOpts)) http.Handler {
 // carries its WebSocket upgrades and names the server localhost.
 func devServerProxy(u *url.URL) http.Handler {
 	return proxy.DevServerProxy(u, upstreamOpts())
+}
+
+// withReadOnlyRefusal makes an upstream PostgREST's read-only refusal (25006) the plan limit answer.
+// Only a Cloud server applies it: a self-hosted one has no allowance to name.
+func withReadOnlyRefusal(cfg *config.Config) func(*proxy.ProxyOpts) {
+	return func(o *proxy.ProxyOpts) {
+		if cfg.IsManaged() {
+			o.ModifyResponse = readonly.RewriteResponse
+		}
+	}
 }
 
 // withHeaders adds request headers to an upstream proxy.
@@ -222,7 +233,7 @@ func restProxyHandler(d *Deps) http.Handler {
 				headers["Prefer"] = fmt.Sprintf("max-rows=%s", maxRows)
 			}
 			return headers
-		})).ServeHTTP(w, req)
+		}), withReadOnlyRefusal(d.Config)).ServeHTTP(w, req)
 	})
 }
 

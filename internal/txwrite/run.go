@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/supatype/server/internal/readonly"
 )
 
 // maxTxTime is the most one write transaction may run, whatever is left of the call's budget.
@@ -260,7 +261,11 @@ func (e *Executor) mapRowErr(err error, row Row, own map[string]bool) *Error {
 
 // mapErr is MapError with the unique indexes of the upsert key: a violation of one of them is a plain
 // conflict, and a violation of any other names its constraint.
+// On a managed server a read-only refusal (25006) is the plan limit answer, not an internal error.
 func (e *Executor) mapErr(err error, key string, own map[string]bool) *Error {
+	if e.cfg.Managed && readonly.IsError(err) {
+		return &Error{Status: readonly.Status, Code: readonly.Code, Message: readonly.Message}
+	}
 	var pg *pgconn.PgError
 	if errors.As(err, &pg) && own[pg.ConstraintName] {
 		return MapError(err, key, pg.ConstraintName)

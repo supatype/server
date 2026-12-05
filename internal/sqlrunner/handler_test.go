@@ -504,3 +504,22 @@ func TestAFailureKeepsItsCause(t *testing.T) {
 		t.Errorf("message = %q", wrapped.Error())
 	}
 }
+
+// A write refused because the database is read-only is the plan limit refusal on a Cloud server, and
+// the database's own message anywhere else.
+func TestAReadOnlyRefusalIsThePlanLimitOnlyOnACloudServer(t *testing.T) {
+	readOnly := &pgconn.PgError{Code: "25006", Message: "cannot execute INSERT in a read-only transaction"}
+	pool := func() Pools {
+		return serving(&fakePool{tx: &fakeTx{rows: &fakeRows{columns: []string{"n"}, err: readOnly}}})
+	}
+
+	cloud := post(t, authorised(&config.Config{Mode: "managed"}), pool(), `{"query":"insert into t values (1)"}`, nil)
+	if cloud.Code != http.StatusForbidden || errorBody(t, cloud) != "database_limit_reached" {
+		t.Errorf("managed: %d %s, want 403 database_limit_reached", cloud.Code, cloud.Body.String())
+	}
+
+	own := post(t, authorised(&config.Config{Mode: "standalone"}), pool(), `{"query":"insert into t values (1)"}`, nil)
+	if own.Code != http.StatusUnprocessableEntity || !strings.Contains(errorBody(t, own), "read-only transaction") {
+		t.Errorf("self-hosted: %d %s, want the database's own 422", own.Code, own.Body.String())
+	}
+}

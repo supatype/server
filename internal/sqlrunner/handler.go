@@ -26,6 +26,7 @@ import (
 	"github.com/sirupsen/logrus"
 	"github.com/supatype/server/internal/config"
 	"github.com/supatype/server/internal/modes"
+	"github.com/supatype/server/internal/readonly"
 	"github.com/supatype/server/internal/utilities"
 )
 
@@ -87,6 +88,10 @@ func Handler(cfg *config.Config, pools Pools) http.Handler {
 		schema := resolveSchema(cfg, r.Header.Get("Authorization"), requested)
 		rows, err := run(r.Context(), pool, schema, query)
 		if err != nil {
+			if cfg.IsManaged() && readonly.IsError(err) {
+				utilities.WriteJSON(w, readonly.Status, readonly.Refusal())
+				return
+			}
 			writeError(w, statusFor(err), err)
 			return
 		}

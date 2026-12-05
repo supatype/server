@@ -20,7 +20,8 @@ var errNoRecord = errors.New("no record matched: it does not exist, or the app's
 // Studio MCP, ordered and paged.
 func listSpec(ts toolSet, c mcpserver.Caller, m Model) toolSpec {
 	return toolSpec{
-		name: m.tool("list"), model: m.Model, op: OpRead, schema: listSchema(m), output: listOutputSchema(m), hints: hints(true, false, false),
+		title: fmt.Sprintf("List %s records", m.Model),
+		name:  m.tool("list"), model: m.Model, op: OpRead, schema: listSchema(m), output: listOutputSchema(m), hints: hints(true, false, false),
 		description: fmt.Sprintf("List %s records you can see, filtered, ordered and paged (limit 1 to 100). %s", m.Model, m.Description),
 		run: func(ctx context.Context, a toolArgs) (any, error) {
 			return runList(ctx, ts, c, m, a)
@@ -77,7 +78,8 @@ func runList(ctx context.Context, ts toolSet, c mcpserver.Caller, m Model, a too
 // getSpec is <prefix>_get: one record by its key.
 func getSpec(ts toolSet, c mcpserver.Caller, m Model) toolSpec {
 	return toolSpec{
-		name: m.tool("get"), model: m.Model, op: OpRead, schema: getSchema(m), output: getOutputSchema(m), hints: hints(true, false, false),
+		title: fmt.Sprintf("Get a %s record", m.Model),
+		name:  m.tool("get"), model: m.Model, op: OpRead, schema: getSchema(m), output: getOutputSchema(m), hints: hints(true, false, false),
 		description: fmt.Sprintf("Get one %s record by its key. %s", m.Model, m.Description),
 		run: func(ctx context.Context, a toolArgs) (any, error) {
 			if err := a.only(m.Key...); err != nil {
@@ -117,7 +119,8 @@ func returnRows() http.Header { return http.Header{"Prefer": {"return=representa
 // createSpec is <prefix>_create: a new record from the writable fields.
 func createSpec(ts toolSet, c mcpserver.Caller, m Model) toolSpec {
 	return toolSpec{
-		name: m.tool("create"), model: m.Model, op: OpCreate, schema: createSchema(m), hints: hints(false, false, false),
+		title: fmt.Sprintf("Create a %s record", m.Model),
+		name:  m.tool("create"), model: m.Model, op: OpCreate, schema: createSchema(m), hints: hints(false, false, false),
 		description: fmt.Sprintf("Create a %s record. %s", m.Model, m.Description),
 		run: func(ctx context.Context, a toolArgs) (any, error) {
 			plain, nested, err := m.splitNested(a, OpCreate)
@@ -165,7 +168,8 @@ func firstRow(body []byte) (json.RawMessage, error) {
 // is no bulk write.
 func updateSpec(ts toolSet, c mcpserver.Caller, m Model) toolSpec {
 	return toolSpec{
-		name: m.tool("update"), model: m.Model, op: OpUpdate, schema: updateSchema(m), hints: hints(false, m.nestedCan(OpDelete), !m.nestedCan(OpCreate)),
+		title: fmt.Sprintf("Update a %s record", m.Model),
+		name:  m.tool("update"), model: m.Model, op: OpUpdate, schema: updateSchema(m), hints: hints(false, m.nestedCan(OpDelete), !m.nestedCan(OpCreate)),
 		description: fmt.Sprintf("Change fields of one %s record by its key. Give the key and at least one field. %s", m.Model, m.Description),
 		run: func(ctx context.Context, a toolArgs) (any, error) {
 			plain, nested, err := m.splitNested(a, OpUpdate)
@@ -197,7 +201,8 @@ func updateSpec(ts toolSet, c mcpserver.Caller, m Model) toolSpec {
 // unconsidered call.
 func deleteSpec(ts toolSet, c mcpserver.Caller, m Model) toolSpec {
 	return toolSpec{
-		name: m.tool("delete"), model: m.Model, op: OpDelete, schema: deleteSchema(m), hints: hints(false, true, false),
+		title: fmt.Sprintf("Delete a %s record", m.Model),
+		name:  m.tool("delete"), model: m.Model, op: OpDelete, schema: deleteSchema(m), hints: hints(false, true, false),
 		description: fmt.Sprintf("Delete one %s record by its key. This cannot be undone. %s", m.Model, m.Description),
 		run: func(ctx context.Context, a toolArgs) (any, error) {
 			allowed := m.Key
@@ -250,7 +255,8 @@ type publishParams struct {
 // publishSpec is <prefix>_publish: makes a versioned record's draft live.
 func publishSpec(ts toolSet, c mcpserver.Caller, m Model) toolSpec {
 	return toolSpec{
-		name: m.tool("publish"), model: m.Model, op: OpPublish, schema: publishSchema(m), hints: hints(false, false, false),
+		title: fmt.Sprintf("Publish a %s record", m.Model),
+		name:  m.tool("publish"), model: m.Model, op: OpPublish, schema: publishSchema(m), hints: hints(false, false, false),
 		description: fmt.Sprintf("Publish a %s record, making its latest draft live. %s", m.Model, m.Description),
 		run: func(ctx context.Context, a toolArgs) (any, error) {
 			if err := a.only(append(append([]string{}, m.Key...), "locales")...); err != nil {

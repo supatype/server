@@ -125,7 +125,8 @@ func addModelResource(s *sdk.Server, m Model, specs []toolSpec) {
 // already answered it.
 func whoamiSpec(c mcpserver.Caller) toolSpec {
 	return toolSpec{
-		name: "whoami", description: "Who is signed in: the user's id and email, and what this connection may do. Call it to know whose data you are working with.",
+		title: "Who am I",
+		name:  "whoami", description: "Who is signed in: the user's id and email, and what this connection may do. Call it to know whose data you are working with.",
 		hints: hints(true, false, false), schema: emptySchema, op: OpRead,
 		run: func(context.Context, toolArgs) (any, error) {
 			return whoami{ID: c.Sub, Email: c.Email, ClientID: c.ClientID, Scopes: scopesOf(c.Perms)}, nil

@@ -29,7 +29,8 @@ func (m Model) bulkEnabled() bool {
 // transaction. Calling it again with the same records leaves the same state, which is what idempotent says.
 func bulkSpec(ts toolSet, c mcpserver.Caller, m Model) toolSpec {
 	return toolSpec{
-		name: m.tool("bulk"), model: m.Model, op: opBulk, schema: bulkSchema(m), output: bulkOutputSchema(m), hints: hints(false, false, true),
+		title: fmt.Sprintf("Create or update %s records in bulk", m.Model),
+		name:  m.tool("bulk"), model: m.Model, op: opBulk, schema: bulkSchema(m), output: bulkOutputSchema(m), hints: hints(false, false, true),
 		description: fmt.Sprintf("Create or update 1 to %d %s records in one transaction, matched by %s. All succeed or none do. %s",
 			bulkMaxRecords, m.Model, m.UpsertKey, m.Description),
 		run: func(ctx context.Context, a toolArgs) (any, error) {

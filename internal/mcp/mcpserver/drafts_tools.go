@@ -54,6 +54,7 @@ type saveDraftInput struct {
 func addSaveDraft(s *sdk.Server, ts toolSet, c Caller) {
 	register(s, ts, c, toolDef[saveDraftInput, createOutput]{
 		name:        "save_draft",
+		title:       "Save a draft",
 		description: "Save a new draft of a record on a model that keeps drafts. The live record does not change until publish is called.",
 		hints:       annotations(false, false),
 		op:          OpWrite,
@@ -92,6 +93,7 @@ type publishOutput struct {
 func addPublish(s *sdk.Server, ts toolSet, c Caller) {
 	register(s, ts, c, toolDef[publishInput, publishOutput]{
 		name:        "publish",
+		title:       "Publish a record",
 		description: "Publish a record of a model that keeps drafts, making a version live. Pass version to publish a specific one, and locales to publish only some locales.",
 		hints:       annotations(false, false),
 		op:          OpWrite,
@@ -113,6 +115,7 @@ type unpublishInput struct {
 func addUnpublish(s *sdk.Server, ts toolSet, c Caller) {
 	register(s, ts, c, toolDef[unpublishInput, publishOutput]{
 		name:        "unpublish",
+		title:       "Unpublish a record",
 		description: "Take a record of a model that keeps drafts out of publication, so it stops being served live. Pass locales to unpublish only some locales.",
 		hints:       annotations(false, true),
 		op:          OpWrite,
@@ -170,6 +173,7 @@ type previewRequest struct {
 func addPreviewLink(s *sdk.Server, ts toolSet, c Caller) {
 	register(s, ts, c, toolDef[previewLinkInput, previewOutput]{
 		name:        "preview_link",
+		title:       "Create a preview link",
 		description: "Create a link that lets someone without an account read the draft of one record. The answer holds the link's code, which is shown only once.",
 		hints:       annotations(false, false),
 		op:          OpWrite,
@@ -206,6 +210,7 @@ type versionsOutput struct {
 func addListVersions(s *sdk.Server, ts toolSet, c Caller) {
 	register(s, ts, c, toolDef[listVersionsInput, versionsOutput]{
 		name:        "list_versions",
+		title:       "List versions",
 		description: "List the version history of a record on a model that keeps drafts, newest first, with each version's status (draft or published) and locales.",
 		hints:       annotations(true, false),
 		op:          OpRead,

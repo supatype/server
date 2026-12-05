@@ -77,3 +77,16 @@ func annotations(readOnly, destructive bool) *sdk.ToolAnnotations {
 	}
 	return a
 }
+
+// WithTitle is hints with the tool's title set in them. A client may read the title from the tool or
+// from its annotations, so both carry the same one. The hints given are not changed.
+func WithTitle(hints *sdk.ToolAnnotations, title string) *sdk.ToolAnnotations {
+	titled := *hints
+	titled.Title = title
+	return &titled
+}
+
+// newTool is a tool's listing: its name, the title a person sees, what it does, and its hints.
+func newTool(name, title, description string, hints *sdk.ToolAnnotations) *sdk.Tool {
+	return &sdk.Tool{Name: name, Title: title, Description: description, Annotations: WithTitle(hints, title)}
+}

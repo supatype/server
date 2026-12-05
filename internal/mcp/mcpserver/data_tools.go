@@ -19,6 +19,7 @@ const descValues = "the fields to write, as a JSON object of field name to value
 // what it needs of the caller, and what it does.
 type toolDef[In, Out any] struct {
 	name        string
+	title       string
 	description string
 	hints       *sdk.ToolAnnotations
 	op          Operation
@@ -30,13 +31,10 @@ type toolDef[In, Out any] struct {
 
 // register adds the tool to the server, behind the guard every tool runs under.
 func register[In, Out any](s *sdk.Server, ts toolSet, c Caller, d toolDef[In, Out]) {
-	sdk.AddTool(s, &sdk.Tool{
-		Name:         d.name,
-		Description:  d.description,
-		Annotations:  d.hints,
-		InputSchema:  cachedSchemaOf[In](d.name, d.in),
-		OutputSchema: cachedSchemaOf[Out](d.name, d.out),
-	}, guarded(ts, c, d.name, d.op, d.elevated, d.run))
+	tool := newTool(d.name, d.title, d.description, d.hints)
+	tool.InputSchema = cachedSchemaOf[In](d.name, d.in)
+	tool.OutputSchema = cachedSchemaOf[Out](d.name, d.out)
+	sdk.AddTool(s, tool, guarded(ts, c, d.name, d.op, d.elevated, d.run))
 }
 
 // open resolves the model a call names and the channel to the gateway.
@@ -86,6 +84,7 @@ type listRecordsOutput struct {
 func addListRecords(s *sdk.Server, ts toolSet, c Caller) {
 	register(s, ts, c, toolDef[listRecordsInput, listRecordsOutput]{
 		name:        "list_records",
+		title:       "List records",
 		description: "List records of a model, with optional filters, ordering, columns and paging. Returns the records and, when the gateway reports it, the total count.",
 		hints:       annotations(true, false),
 		op:          OpRead,
@@ -137,6 +136,7 @@ type recordOutput struct {
 func addGetRecord(s *sdk.Server, ts toolSet, c Caller) {
 	register(s, ts, c, toolDef[getRecordInput, recordOutput]{
 		name:        "get_record",
+		title:       "Get a record",
 		description: "Get one record of a model by its key.",
 		hints:       annotations(true, false),
 		op:          OpRead,
@@ -190,6 +190,7 @@ type createOutput struct {
 func addCreateRecord(s *sdk.Server, ts toolSet, c Caller) {
 	register(s, ts, c, toolDef[createRecordInput, createOutput]{
 		name:        "create_record",
+		title:       "Create a record",
 		description: "Create a record. On a model that keeps drafts the record is created as an unpublished draft and stays unpublished until publish is called.",
 		hints:       annotations(false, false),
 		op:          OpWrite,
@@ -256,6 +257,7 @@ type updateRecordInput struct {
 func addUpdateRecord(s *sdk.Server, ts toolSet, c Caller) {
 	register(s, ts, c, toolDef[updateRecordInput, createOutput]{
 		name:        "update_record",
+		title:       "Update a record",
 		description: "Update fields of a record. On a model that keeps drafts this saves a new draft and the live record does not change until publish is called.",
 		hints:       annotations(false, true),
 		op:          OpWrite,
@@ -291,6 +293,7 @@ type deleteRecordInput struct {
 func addDeleteRecord(s *sdk.Server, ts toolSet, c Caller) {
 	register(s, ts, c, toolDef[deleteRecordInput, recordOutput]{
 		name:        "delete_record",
+		title:       "Delete a record",
 		description: "Delete a record by its key. This cannot be undone. Returns the record that was deleted.",
 		hints:       annotations(false, true),
 		op:          OpWrite,

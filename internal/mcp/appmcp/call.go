@@ -33,6 +33,7 @@ type toolSet struct {
 // call acts on, for the audit line.
 type toolSpec struct {
 	name        string
+	title       string
 	description string
 	hints       *sdk.ToolAnnotations
 	schema      schema
@@ -56,7 +57,7 @@ func hints(readOnly, destructive, idempotent bool) *sdk.ToolAnnotations {
 
 // add registers the tool on the server, behind the guard every call runs under.
 func (ts toolSet) add(s *sdk.Server, c mcpserver.Caller, spec toolSpec) {
-	tool := &sdk.Tool{Name: spec.name, Description: spec.description, Annotations: spec.hints, InputSchema: spec.schema}
+	tool := &sdk.Tool{Name: spec.name, Title: spec.title, Description: spec.description, Annotations: mcpserver.WithTitle(spec.hints, spec.title), InputSchema: spec.schema}
 	if spec.output != nil {
 		tool.OutputSchema = spec.output
 	}

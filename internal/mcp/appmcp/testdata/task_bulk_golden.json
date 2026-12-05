@@ -1,7 +1,9 @@
 {
   "name": "task_bulk",
+  "title": "Create or update Task records in bulk",
   "description": "Create or update 1 to 50 Task records in one transaction, matched by external_id. All succeed or none do. A to-do item that belongs to the signed-in user",
   "annotations": {
+    "title": "Create or update Task records in bulk",
     "idempotentHint": true,
     "destructiveHint": false,
     "openWorldHint": false

@@ -106,3 +106,39 @@ func TestHoldCacheFailsOpen(t *testing.T) {
 		t.Errorf("a failure is remembered too, lookups = %d", lookup.calls)
 	}
 }
+
+func TestSignInHoldReportsARequestItCannotBuild(t *testing.T) {
+	c := &Client{BaseURL: "://nonsense", HTTP: &http.Client{}}
+	if _, err := c.SignInHold(context.Background(), "proj-1", ""); err == nil {
+		t.Error("an unusable base URL must be an error")
+	}
+}
+
+func TestSignInHoldReportsAnUnreachableControlPlane(t *testing.T) {
+	c := &Client{BaseURL: "http://127.0.0.1:1", HTTP: &http.Client{Timeout: time.Second}}
+	if _, err := c.SignInHold(context.Background(), "proj-1", ""); err == nil {
+		t.Error("a connection that fails must be an error")
+	}
+}
+
+func TestSignInHoldReportsAnAnswerItCannotRead(t *testing.T) {
+	c := newClient(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{"held":`)) })
+	if _, err := c.SignInHold(context.Background(), "proj-1", ""); err == nil {
+		t.Error("a truncated answer must be an error, not a guess")
+	}
+}
+
+// Without an injected clock the cache keeps real time, and a fresh answer is
+// still inside its lifetime on the next call.
+func TestHoldCacheKeepsRealTimeByDefault(t *testing.T) {
+	lookup := &countingHolds{held: true}
+	cache := &HoldCache{Lookup: lookup}
+	first := cache.Held(context.Background(), "proj-1")
+	second := cache.Held(context.Background(), "proj-1")
+	if !first || !second {
+		t.Fatal("want held both times")
+	}
+	if lookup.calls != 1 {
+		t.Errorf("lookups = %d, want 1 inside the default lifetime", lookup.calls)
+	}
+}

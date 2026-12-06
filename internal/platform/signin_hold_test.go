@@ -20,7 +20,9 @@ type fakeHolds struct {
 	held    bool
 	counted map[string]bool
 	err     error
-	asked   []string
+	// memberErr fails only the question about one person.
+	memberErr error
+	asked     []string
 }
 
 func (h *fakeHolds) SignInHold(_ context.Context, _ string, member string) (controlplane.SignInHold, error) {
@@ -31,6 +33,9 @@ func (h *fakeHolds) SignInHold(_ context.Context, _ string, member string) (cont
 	}
 	if h.err != nil {
 		return controlplane.SignInHold{}, h.err
+	}
+	if member != "" && h.memberErr != nil {
+		return controlplane.SignInHold{}, h.memberErr
 	}
 	return controlplane.SignInHold{Held: h.held, Counted: h.counted[member]}, nil
 }
@@ -158,6 +163,24 @@ func TestAHoldThatCannotBeCheckedLetsTheSignInThrough(t *testing.T) {
 
 	if rec.Code != http.StatusOK {
 		t.Errorf("status = %d, want the sign-in through", rec.Code)
+	}
+}
+
+// A held org whose control plane cannot say whether one person is counted
+// lets that person in, and counts them.
+func TestAPersonThatCannotBeCheckedIsLetThrough(t *testing.T) {
+	store := &recordingStore{}
+	holds := &fakeHolds{held: true, memberErr: errors.New("control plane down")}
+	g := heldGateway(store, holds)
+
+	rec := signIn(g, signedIn("anyone"), "/auth/v1/token?grant_type=password")
+	g.Close()
+
+	if rec.Code != http.StatusOK || len(holds.asked) != 1 {
+		t.Errorf("status = %d, asked = %v, want the sign-in through after one question", rec.Code, holds.asked)
+	}
+	if got := store.recorded(); len(got) == 0 {
+		t.Error("a person let through must be counted")
 	}
 }
 

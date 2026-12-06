@@ -64,7 +64,7 @@ func IsError(err error) bool {
 // whose JSON body carries code 25006 becomes the 403 refusal. Anything else, a body it cannot read in
 // full included, goes on exactly as it came.
 func RewriteResponse(resp *http.Response) error {
-	if !isJSONError(resp) {
+	if isRead(resp.Request) || !isJSONError(resp) {
 		return nil
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxErrorBody+1))
@@ -74,6 +74,13 @@ func RewriteResponse(resp *http.Response) error {
 		return err
 	}
 	return replaceWithRefusal(resp)
+}
+
+// isRead reports whether the request was a GET or HEAD. PostgREST runs those in a read-only
+// transaction of its own, so a 25006 there (a function that writes, called with GET) is the
+// caller's mistake on any project, not the plan limit.
+func isRead(req *http.Request) bool {
+	return req != nil && (req.Method == http.MethodGet || req.Method == http.MethodHead)
 }
 
 // isJSONError is an error status with a plain JSON body, the only response worth reading.

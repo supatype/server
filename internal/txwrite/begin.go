@@ -158,16 +158,23 @@ func (e *Executor) Begin(ctx context.Context, id Identity, opts BeginOptions) (*
 	return t, nil
 }
 
+// accessMode is the access mode a transaction names when it begins: READ ONLY for a read, and none
+// for a write. A write must not name READ WRITE, because that overrides the login's
+// default_transaction_read_only, which is how Supatype Cloud makes a project read-only: the write
+// would go through. With none named, the login's default decides.
+func accessMode(opts BeginOptions) pgx.TxAccessMode {
+	if opts.ReadOnly {
+		return pgx.ReadOnly
+	}
+	return ""
+}
+
 func (e *Executor) begin(ctx context.Context, conn *pgxpool.Conn, id Identity, opts BeginOptions) (*Tx, error) {
 	info, err := infoFor(ctx, conn.Conn())
 	if err != nil {
 		return nil, destroyOnError(conn, err)
 	}
-	access := pgx.ReadWrite
-	if opts.ReadOnly {
-		access = pgx.ReadOnly
-	}
-	tx, err := conn.BeginTx(ctx, pgx.TxOptions{AccessMode: access})
+	tx, err := conn.BeginTx(ctx, pgx.TxOptions{AccessMode: accessMode(opts)})
 	if err != nil {
 		return nil, err
 	}

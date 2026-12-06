@@ -95,3 +95,19 @@ func TestIsErrorFindsTheSQLStateInAWrappedError(t *testing.T) {
 		t.Error("something other than a 25006 was recognised")
 	}
 }
+
+// PostgREST runs every GET and HEAD in a read-only transaction of its own, so a function that
+// writes, called with GET, is refused with 25006 on any project. That is the caller's mistake, not
+// the plan limit, and its answer must go on as PostgREST gave it.
+func TestAReadRequestRefusedAsReadOnlyGoesOnUnchanged(t *testing.T) {
+	for _, method := range []string{http.MethodGet, http.MethodHead} {
+		resp := upstreamResponse(http.StatusMethodNotAllowed, "application/json", postgrestReadOnly)
+		resp.Request = httptest.NewRequest(method, "/rpc/writes_a_row", nil)
+		if err := RewriteResponse(resp); err != nil {
+			t.Fatal(err)
+		}
+		if resp.StatusCode != http.StatusMethodNotAllowed {
+			t.Errorf("%s: status = %d, want PostgREST's own 405", method, resp.StatusCode)
+		}
+	}
+}

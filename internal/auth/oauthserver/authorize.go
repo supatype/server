@@ -463,17 +463,17 @@ func (s *Server) validateRemainingAuthorizeParams(params *AuthorizeParams) error
 	if params.ResponseType == "" {
 		params.ResponseType = models.OAuthServerResponseTypeCode.String()
 	}
-	params.Scope = effectiveScope(params.Scope, params.Resource, s.config.OAuthServer.DefaultScope)
-
 	// OAuth 2.1 only supports "code" response type
 	if params.ResponseType != models.OAuthServerResponseTypeCode.String() {
 		return errors.New("only response_type=code is supported")
 	}
 
-	// Validate scopes
-	if err := validateScopesForResource(params.Scope, params.Resource); err != nil {
+	// Resolve the scope: the default when none was asked, then validate it
+	scope, err := resolveAuthorizeScope(&s.config.OAuthServer, params.Scope, params.Resource)
+	if err != nil {
 		return err
 	}
+	params.Scope = scope
 	if err := checkOpenIDSigning(params.Scope, &s.config.JWT); err != nil {
 		return err
 	}

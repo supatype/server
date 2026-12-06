@@ -480,7 +480,18 @@ func (s *Server) handleAuthorizationCodeGrant(ctx context.Context, w http.Respon
 		oauthResponse["id_token"] = tokenResponse.IDToken
 	}
 
+	s.addGrantedScope(oauthResponse, tokenResponse)
+
 	return shared.SendJSON(w, http.StatusOK, oauthResponse)
+}
+
+// addGrantedScope adds scope to a token response for a resource with a scope policy. RFC 6749 section
+// 5.1 requires it when the granted scope differs from the one requested, which a person narrowing the
+// grant or choosing organisations makes it. A resource with no policy is answered as it always was.
+func (s *Server) addGrantedScope(response map[string]interface{}, issued *tokens.AccessTokenResponse) {
+	if _, ok := scopePolicyFor(s.config.OAuthServer.ResourceScopes, issued.Resource); ok && issued.Scope != "" {
+		response["scope"] = issued.Scope
+	}
 }
 
 // handleRefreshTokenGrant handles the refresh_token grant type
@@ -517,6 +528,7 @@ func (s *Server) handleRefreshTokenGrant(ctx context.Context, w http.ResponseWri
 		"expires_in":    tokenResponse.ExpiresIn,
 		"refresh_token": tokenResponse.RefreshToken,
 	}
+	s.addGrantedScope(oauthResponse, tokenResponse)
 
 	return shared.SendJSON(w, http.StatusOK, oauthResponse)
 }

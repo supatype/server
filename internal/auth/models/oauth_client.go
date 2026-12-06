@@ -34,6 +34,14 @@ const (
 	OAuthServerRegistrationMetadataDocument = "metadata_document"
 )
 
+// IsSelfRegistered reports whether a client of this registration type introduced itself (dynamic
+// registration, a client metadata document) rather than being registered by an administrator. It is
+// true for everything but the manual type, so a type added later gets the strict treatment until it is
+// deliberately listed here.
+func IsSelfRegistered(registrationType string) bool {
+	return registrationType != OAuthServerRegistrationManual
+}
+
 // OAuthServerClient represents an OAuth client application registered with this OAuth server
 type OAuthServerClient struct {
 	ID                      uuid.UUID `json:"client_id" db:"id"`

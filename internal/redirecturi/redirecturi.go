@@ -1,7 +1,7 @@
-// Package redirecturi is the one rule for what an OAuth client may register as a redirect URI. The
-// authorization server applies it to registered and dynamically registered clients and to the
-// redirect URIs of a client metadata document alike, so a client cannot get a weaker rule by
-// choosing how it is introduced.
+// Package redirecturi holds the rules for what an OAuth client may register as a redirect URI. Validate
+// is the general rule; ValidateSelfRegistered is the stricter one the authorization server applies to
+// dynamically registered clients and to the redirect URIs of a client metadata document, so a client
+// that introduces itself cannot claim a private-use scheme.
 package redirecturi
 
 import (
@@ -19,15 +19,27 @@ var dangerousSchemes = []string{"javascript", "data", "file", "vbscript", "about
 //   - https://tools.ietf.org/html/rfc3986#section-4.3
 //   - https://tools.ietf.org/html/rfc6819#section-5.1.1
 func Validate(uri string) error {
-	if uri == "" {
-		return errors.New("redirect URI cannot be empty")
+	parsed, err := parse(uri)
+	if err != nil {
+		return err
 	}
+	return validateParsed(parsed)
+}
 
+// parse is the one place a redirect URI is parsed, so each rule parses it exactly once.
+func parse(uri string) (*url.URL, error) {
+	if uri == "" {
+		return nil, errors.New("redirect URI cannot be empty")
+	}
 	parsed, err := url.Parse(uri)
 	if err != nil {
-		return errors.New("invalid URL format")
+		return nil, errors.New("invalid URL format")
 	}
+	return parsed, nil
+}
 
+// validateParsed is the general rule applied to a URI that has already been parsed.
+func validateParsed(parsed *url.URL) error {
 	if parsed.Scheme == "" || parsed.Host == "" {
 		return errors.New("must have scheme and host")
 	}
@@ -50,5 +62,23 @@ func Validate(uri string) error {
 		return errors.New("fragment not allowed in redirect URI")
 	}
 
+	return nil
+}
+
+// ValidateSelfRegistered is Validate for a client that introduced itself, by dynamic registration or a
+// client metadata document, rather than being registered by an administrator. Anyone can make such a
+// client, so a private-use scheme (myapp://) that another app on the device could claim is refused:
+// the redirect must be https, or http on a loopback host (which Validate already limits http to).
+func ValidateSelfRegistered(uri string) error {
+	parsed, err := parse(uri)
+	if err != nil {
+		return err
+	}
+	if err := validateParsed(parsed); err != nil {
+		return err
+	}
+	if !strings.EqualFold(parsed.Scheme, "https") && !strings.EqualFold(parsed.Scheme, "http") {
+		return fmt.Errorf("scheme '%s' is not allowed: use https, or http on a loopback host", parsed.Scheme)
+	}
 	return nil
 }

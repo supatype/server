@@ -135,6 +135,10 @@ func (s *Server) decideForPlatform(tx *storage.Connection, authorizationID strin
 }
 
 func (s *Server) approveForPlatform(tx *storage.Connection, auth *models.OAuthServerAuthorization, userID uuid.UUID) (string, error) {
+	// This route carries no scope choice, so a resource that needs one (organisations) is refused here.
+	if err := s.applyGrantedScope(tx, auth, nil); err != nil {
+		return "", err
+	}
 	if err := auth.Approve(tx); err != nil {
 		return "", apierrors.NewInternalServerError("error approving authorization").WithInternalError(err)
 	}

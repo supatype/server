@@ -20,7 +20,7 @@ import (
 )
 
 // validateRedirectURIList validates a list of redirect URIs
-func validateRedirectURIList(redirectURIs []string, required bool) error {
+func validateRedirectURIList(redirectURIs []string, required bool, rule func(string) error) error {
 	if required && len(redirectURIs) == 0 {
 		return apierrors.NewBadRequestError(apierrors.ErrorCodeValidationFailed, "redirect_uris is required")
 	}
@@ -34,7 +34,7 @@ func validateRedirectURIList(redirectURIs []string, required bool) error {
 	}
 
 	for _, uri := range redirectURIs {
-		if err := validateRedirectURI(uri); err != nil {
+		if err := rule(uri); err != nil {
 			return apierrors.NewBadRequestError(apierrors.ErrorCodeValidationFailed, "invalid redirect_uri '%s': %v", uri, err)
 		}
 	}
@@ -124,7 +124,7 @@ type OAuthServerClientRegisterParams struct {
 // validate validates the OAuth client registration parameters
 func (p *OAuthServerClientRegisterParams) validate() error {
 	// Validate redirect URIs (required for registration)
-	if err := validateRedirectURIList(p.RedirectURIs, true); err != nil {
+	if err := validateRedirectURIList(p.RedirectURIs, true, redirectRuleFor(p.RegistrationType)); err != nil {
 		return err
 	}
 
@@ -185,6 +185,17 @@ func (p *OAuthServerClientRegisterParams) validate() error {
 //   - https://tools.ietf.org/html/rfc6819#section-5.1.1
 func validateRedirectURI(uri string) error {
 	return redirecturi.Validate(uri)
+}
+
+// redirectRuleFor is the redirect URI rule for a client registered the given way. A self-registered
+// client (dynamic, or any type other than manual) introduced itself, so it gets the stricter rule; an
+// administrator's client keeps the general one, which allows private-use schemes for first-party
+// native apps.
+func redirectRuleFor(registrationType string) func(string) error {
+	if models.IsSelfRegistered(registrationType) {
+		return redirecturi.ValidateSelfRegistered
+	}
+	return validateRedirectURI
 }
 
 // generateClientSecret generates a secure random client secret
@@ -361,9 +372,12 @@ func (p *OAuthServerClientUpdateParams) isEmpty() bool {
 
 // validate validates the OAuth client update parameters
 func (p *OAuthServerClientUpdateParams) validate() error {
+	// Only an administrator can reach this (PUT /admin/oauth/clients/{client_id}, behind
+	// requireAdminCredentials), so the general redirect rule applies, as it does to a client an
+	// administrator registers.
 	// Validate redirect URIs if provided
 	if p.RedirectURIs != nil {
-		if err := validateRedirectURIList(*p.RedirectURIs, false); err != nil {
+		if err := validateRedirectURIList(*p.RedirectURIs, false, validateRedirectURI); err != nil {
 			return err
 		}
 	}

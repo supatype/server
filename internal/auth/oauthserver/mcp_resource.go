@@ -116,7 +116,7 @@ func checkClientMayUseResource(client *models.OAuthServerClient, resource string
 // clientVerified is true for a client an administrator registered, false for a self-registered one.
 // The approval page shows the second kind as unverified.
 func clientVerified(client *models.OAuthServerClient) bool {
-	return client.RegistrationType == models.OAuthServerRegistrationManual
+	return !models.IsSelfRegistered(client.RegistrationType)
 }
 
 // authorizationPageFor is the approval page for a resource: its own entry, else the

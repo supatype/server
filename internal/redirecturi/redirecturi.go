@@ -1,7 +1,7 @@
-// Package redirecturi is the one rule for what an OAuth client may register as a redirect URI. The
-// authorization server applies it to registered and dynamically registered clients and to the
-// redirect URIs of a client metadata document alike, so a client cannot get a weaker rule by
-// choosing how it is introduced.
+// Package redirecturi holds the rules for what an OAuth client may register as a redirect URI. Validate
+// is the general rule; ValidateSelfRegistered is the stricter one the authorization server applies to
+// dynamically registered clients and to the redirect URIs of a client metadata document, so a client
+// that introduces itself cannot claim a private-use scheme.
 package redirecturi
 
 import (
@@ -50,5 +50,20 @@ func Validate(uri string) error {
 		return errors.New("fragment not allowed in redirect URI")
 	}
 
+	return nil
+}
+
+// ValidateSelfRegistered is Validate for a client that introduced itself, by dynamic registration or a
+// client metadata document, rather than being registered by an administrator. Anyone can make such a
+// client, so a private-use scheme (myapp://) that another app on the device could claim is refused:
+// the redirect must be https, or http on a loopback host (which Validate already limits http to).
+func ValidateSelfRegistered(uri string) error {
+	if err := Validate(uri); err != nil {
+		return err
+	}
+	parsed, _ := url.Parse(uri) // Validate has parsed it
+	if !strings.EqualFold(parsed.Scheme, "https") && !strings.EqualFold(parsed.Scheme, "http") {
+		return fmt.Errorf("scheme '%s' is not allowed: use https, or http on a loopback host", parsed.Scheme)
+	}
 	return nil
 }

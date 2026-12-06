@@ -79,8 +79,10 @@ func TestHoldCacheRemembersTheAnswerForItsLifetime(t *testing.T) {
 	lookup := &countingHolds{held: true}
 	cache := &HoldCache{Lookup: lookup, TTL: 30 * time.Second, Now: func() time.Time { return now }}
 
-	if !cache.Held(context.Background(), "proj-1") || !cache.Held(context.Background(), "proj-1") {
-		t.Fatal("want held")
+	first := cache.Held(context.Background(), "proj-1")
+	second := cache.Held(context.Background(), "proj-1")
+	if !first || !second {
+		t.Fatal("want held both times")
 	}
 	if lookup.calls != 1 {
 		t.Errorf("lookups = %d, want 1 inside the lifetime", lookup.calls)

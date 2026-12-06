@@ -100,21 +100,20 @@ func bodyIsReadOnly(raw []byte) bool {
 	return json.Unmarshal(raw, &e) == nil && e.Code == SQLState
 }
 
+// refusalJSON is the refusal, encoded once. Strings and an int always encode.
+var refusalJSON, _ = json.Marshal(Refusal())
+
 // replaceWithRefusal swaps the response for the refusal.
 func replaceWithRefusal(resp *http.Response) error {
-	out, err := json.Marshal(Refusal())
-	if err != nil {
-		return err
-	}
 	if err := resp.Body.Close(); err != nil {
 		return err
 	}
-	resp.Body = io.NopCloser(bytes.NewReader(out))
+	resp.Body = io.NopCloser(bytes.NewReader(refusalJSON))
 	resp.StatusCode = Status
 	resp.Status = strconv.Itoa(Status) + " " + http.StatusText(Status)
-	resp.ContentLength = int64(len(out))
+	resp.ContentLength = int64(len(refusalJSON))
 	resp.Header.Set("Content-Type", "application/json")
-	resp.Header.Set("Content-Length", strconv.Itoa(len(out)))
+	resp.Header.Set("Content-Length", strconv.Itoa(len(refusalJSON)))
 	return nil
 }
 

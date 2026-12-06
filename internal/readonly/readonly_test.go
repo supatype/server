@@ -111,3 +111,21 @@ func TestAReadRequestRefusedAsReadOnlyGoesOnUnchanged(t *testing.T) {
 		}
 	}
 }
+
+// failingCloser is an upstream body that reads fine and cannot be closed.
+type failingCloser struct{ io.Reader }
+
+func (failingCloser) Close() error { return errors.New("close failed") }
+
+// An upstream body that will not close is an upstream failure, not a refusal sent over a leaked body.
+func TestAnUpstreamBodyThatWillNotCloseIsReportedAsAFailure(t *testing.T) {
+	resp := upstreamResponse(http.StatusMethodNotAllowed, "application/json", postgrestReadOnly)
+	resp.Request = httptest.NewRequest(http.MethodPost, "/notes", nil)
+	resp.Body = failingCloser{Reader: resp.Body}
+	if err := RewriteResponse(resp); err == nil || err.Error() != "close failed" {
+		t.Fatalf("err = %v, want the close failure", err)
+	}
+	if resp.StatusCode != http.StatusMethodNotAllowed {
+		t.Errorf("status = %d, want the upstream's own 405 left in place", resp.StatusCode)
+	}
+}

@@ -43,13 +43,15 @@ func TestOAuthServerValidateResourceScopes(t *testing.T) {
 	policy := ResourceScopes{"https://mcp.example.com/mcp": {"mcp:read", "org:*"}}
 
 	cfg := OAuthServerConfiguration{ResourceScopes: policy}
-	require.NoError(t, cfg.Validate(), "no allowed list: any resource")
+	err := cfg.Validate()
+	require.Error(t, err, "a policy with no allow-list would fail open")
+	require.Contains(t, err.Error(), "ALLOWED_RESOURCES")
 
 	cfg.AllowedResources = []string{"https://mcp.example.com/mcp"}
 	require.NoError(t, cfg.Validate())
 
 	cfg.AllowedResources = []string{"https://other.example.com/mcp"}
-	err := cfg.Validate()
+	err = cfg.Validate()
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "https://mcp.example.com/mcp")
 	require.Contains(t, err.Error(), "ALLOWED_RESOURCES")
@@ -69,6 +71,10 @@ func TestLoadGlobalReadsResourceScopesFromEnv(t *testing.T) {
 		t.Setenv(k, v)
 	}
 	t.Setenv("SUPATYPE_OAUTH_SERVER_RESOURCE_SCOPES", "https://mcp.example.com/mcp=mcp:read|mcp:write|org:*")
+	_, err := LoadGlobal("")
+	require.ErrorContains(t, err, "ALLOWED_RESOURCES", "a policy with no allow-list fails open, so it fails at load")
+
+	t.Setenv("SUPATYPE_OAUTH_SERVER_ALLOWED_RESOURCES", "https://mcp.example.com/mcp")
 	gc, err := LoadGlobal("")
 	require.NoError(t, err)
 	require.Equal(t, ResourceScopes{"https://mcp.example.com/mcp": {"mcp:read", "mcp:write", "org:*"}}, gc.OAuthServer.ResourceScopes)

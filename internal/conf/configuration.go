@@ -103,11 +103,15 @@ type OAuthServerConfiguration struct {
 	DefaultScope string `json:"default_scope" split_words:"true" default:"email"`
 }
 
-// Validate refuses a resource scope policy for a resource the authorize endpoint would refuse anyway,
-// which is a misspelt resource that would otherwise leave its policy silently unused.
+// Validate refuses a resource scope policy that cannot hold. With no allow-list any resource is
+// accepted, so a policy would fail open for every resource it does not name. With one, a policy for a
+// resource the authorize endpoint would refuse anyway is a misspelling that leaves it silently unused.
 func (c *OAuthServerConfiguration) Validate() error {
-	if len(c.AllowedResources) == 0 {
+	if len(c.ResourceScopes) == 0 {
 		return nil
+	}
+	if len(c.AllowedResources) == 0 {
+		return errors.New("SUPATYPE_OAUTH_SERVER_RESOURCE_SCOPES needs SUPATYPE_OAUTH_SERVER_ALLOWED_RESOURCES: without an allow-list any other resource would be issued tokens with no scope policy")
 	}
 	allowed := map[string]bool{}
 	for _, r := range c.AllowedResources {

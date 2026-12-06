@@ -135,10 +135,9 @@ jobs:
       # With a password, the same server also stands in for the
       # password-requiring Valkey of the Test workflow, so the refusals of a
       # missing and a wrong password are checked against pg_keyspace's own
-      # replies. Without one those tests skip. TestAReconnectLogsInAgain is
-      # skipped here only: it forces a reconnect with CLIENT KILL, which
-      # pg_keyspace answers OK without closing the connection, so it would test
-      # nothing and fail saying so. The Test workflow runs it against Valkey.
+      # replies. Without one those tests skip. The tests that drop a connection
+      # use CLIENT KILL with the ID and USER filters, which pg_keyspace closes
+      # the connection for, as Redis and Valkey do.
       - name: The client surface, against pg_keyspace
         env:
           SUPATYPE_TEST_KEYSPACE_ADDR: 127.0.0.1:6379
@@ -146,7 +145,7 @@ jobs:
           SUPATYPE_TEST_KEYSPACE_PASSWORD: ${{ steps.auth.outputs.password }}
           SUPATYPE_TEST_KEYSPACE_AUTH_ADDR: 127.0.0.1:6379
           SUPATYPE_TEST_KEYSPACE_AUTH_PASSWORD: ${{ steps.auth.outputs.password }}
-        run: go test -race -count=1 -v -skip TestAReconnectLogsInAgain ./internal/data/keyspace/...
+        run: go test -race -count=1 -v ./internal/data/keyspace/...
 
       - name: Show the keyspace log on failure
         if: failure()

@@ -1,0 +1,106 @@
+package controlplane
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"sync"
+	"testing"
+	"time"
+)
+
+// The gateway asks whether its organisation takes new users this month, and
+// about one person, on a signed path that names the project and the person.
+func TestSignInHoldSignsTheEscapedPathAndReadsTheAnswer(t *testing.T) {
+	var gotRaw, gotSig string
+	c := newClient(t, func(w http.ResponseWriter, r *http.Request) {
+		gotRaw = r.URL.EscapedPath()
+		gotSig = r.Header.Get("X-Supatype-Internal-Sig")
+		_, _ = w.Write([]byte(`{"held":true,"counted":true}`))
+	})
+
+	hold, err := c.SignInHold(context.Background(), "proj-1", "oidc:auth0:a/b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !hold.Held || !hold.Counted {
+		t.Errorf("hold = %+v", hold)
+	}
+	want := "/internal/projects/proj-1/mau-hold/oidc:auth0:a%2Fb"
+	if gotRaw != want {
+		t.Errorf("path = %q, want %q", gotRaw, want)
+	}
+	if _, sig := Sign("secret", "GET", want, fixedNow()); gotSig != sig {
+		t.Error("the escaped path, as sent, must be what is signed")
+	}
+}
+
+func TestSignInHoldWithoutAPersonAsksOnlyAboutTheOrg(t *testing.T) {
+	var gotPath string
+	c := newClient(t, func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		_, _ = w.Write([]byte(`{"held":false}`))
+	})
+	hold, err := c.SignInHold(context.Background(), "proj-1", "")
+	if err != nil || hold.Held {
+		t.Fatalf("hold = %+v, err = %v", hold, err)
+	}
+	if gotPath != "/internal/projects/proj-1/mau-hold" {
+		t.Errorf("path = %q", gotPath)
+	}
+}
+
+func TestSignInHoldReportsAnUnexpectedStatus(t *testing.T) {
+	c := newClient(t, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusForbidden) })
+	if _, err := c.SignInHold(context.Background(), "proj-1", ""); err == nil {
+		t.Error("a refused call must be an error, so the caller can fail open")
+	}
+}
+
+type countingHolds struct {
+	mu    sync.Mutex
+	calls int
+	held  bool
+	err   error
+}
+
+func (h *countingHolds) SignInHold(context.Context, string, string) (SignInHold, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.calls++
+	return SignInHold{Held: h.held}, h.err
+}
+
+// The held state is asked once and then trusted briefly, so a held org's
+// sign-ins do not each wait on the control plane for it, and a lift reaches
+// the gateway within the lifetime.
+func TestHoldCacheRemembersTheAnswerForItsLifetime(t *testing.T) {
+	now := fixedNow()
+	lookup := &countingHolds{held: true}
+	cache := &HoldCache{Lookup: lookup, TTL: 30 * time.Second, Now: func() time.Time { return now }}
+
+	if !cache.Held(context.Background(), "proj-1") || !cache.Held(context.Background(), "proj-1") {
+		t.Fatal("want held")
+	}
+	if lookup.calls != 1 {
+		t.Errorf("lookups = %d, want 1 inside the lifetime", lookup.calls)
+	}
+	lookup.held = false
+	now = now.Add(31 * time.Second)
+	if cache.Held(context.Background(), "proj-1") {
+		t.Error("a lifted hold must reach the gateway once the lifetime is over")
+	}
+}
+
+// A control plane that cannot answer must never stop anyone signing in.
+func TestHoldCacheFailsOpen(t *testing.T) {
+	lookup := &countingHolds{held: true, err: errors.New("unreachable")}
+	cache := &HoldCache{Lookup: lookup, Now: fixedNow}
+	if cache.Held(context.Background(), "proj-1") {
+		t.Error("a failed lookup must read as not held")
+	}
+	cache.Held(context.Background(), "proj-1")
+	if lookup.calls != 1 {
+		t.Errorf("a failure is remembered too, lookups = %d", lookup.calls)
+	}
+}

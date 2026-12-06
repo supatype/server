@@ -10,7 +10,6 @@ package platform
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"net/http"
 	"strings"
 	"time"
@@ -31,6 +30,9 @@ const (
 	orgLookupTimeout = 150 * time.Millisecond
 	// tallyTimeout bounds the write to the keyspace.
 	tallyTimeout = 50 * time.Millisecond
+	// holdTimeout bounds a sign-in hold question. It is only asked on a sign-in,
+	// and the second question, about one person, reads a month of day-sets.
+	holdTimeout = 500 * time.Millisecond
 
 	// asyncWorkers caps how much of the control plane this process can occupy at
 	// once, and asyncDepth is the burst it absorbs before shedding. Both exist
@@ -52,6 +54,9 @@ type Gateway struct {
 	policy   robots.Policy
 	control  *controlplane.Client
 	orgs     *controlplane.OrgCache
+	// holds is nil where the organisation is never held, which keeps sign-ins
+	// exactly as they were.
+	holds    *controlplane.HoldCache
 	recorder mau.Recorder
 	queue    *async.Queue
 }
@@ -73,12 +78,19 @@ func New(cfg *config.Config, store mau.Store) *Gateway {
 		HTTP:    &http.Client{Timeout: orgLookupTimeout},
 	}
 
+	holdClient := &controlplane.Client{
+		BaseURL: base,
+		Secret:  cfg.InternalHMACSecret,
+		HTTP:    &http.Client{Timeout: holdTimeout},
+	}
+
 	return &Gateway{
 		tenantID: strings.TrimSpace(cfg.ManagedProjectRef),
 		salt:     cfg.MAUEmailSalt,
 		policy:   robots.Policy{NonProd: cfg.NonProd.Bool(), BlockBots: cfg.BlockBotUA.Bool()},
 		control:  client,
 		orgs:     &controlplane.OrgCache{Lookup: client},
+		holds:    &controlplane.HoldCache{Lookup: holdClient},
 		recorder: mau.Recorder{Store: store, Salt: cfg.MAUEmailSalt},
 		queue:    async.New(asyncWorkers, asyncDepth),
 	}
@@ -155,16 +167,18 @@ func (g *Gateway) reportActivity(r *http.Request) {
 //
 // The response is streamed to the caller as it is written; the copy kept here is
 // only so the user object can be read afterwards. The customer never waits for
-// the tally.
+// the tally. A sign-in while the organisation takes no new users is the one
+// exception (signin_hold.go).
 func (g *Gateway) serveAuthAndTally(w http.ResponseWriter, r *http.Request, next http.Handler) {
-	grantType := r.URL.Query().Get("grant_type")
+	eligible := mau.Eligible(r.Method, r.URL.Path, r.URL.Query().Get("grant_type"))
+	if eligible && g.signInsHeld(r.Context()) {
+		g.serveHeldSignIn(w, r, next)
+		return
+	}
 	recorder := &boundedRecorder{ResponseWriter: w, status: http.StatusOK, limit: captureLimit}
 	next.ServeHTTP(recorder, r)
 
-	if recorder.status < 200 || recorder.status >= 300 {
-		return
-	}
-	if !mau.Eligible(r.Method, r.URL.Path, grantType) {
+	if recorder.status < 200 || recorder.status >= 300 || !eligible {
 		return
 	}
 	user, ok := userFromAuthResponse(recorder)
@@ -182,12 +196,7 @@ func userFromAuthResponse(recorder *boundedRecorder) (map[string]any, bool) {
 		logrus.Debug("platform: auth response exceeded the capture limit, tally skipped")
 		return nil, false
 	}
-	var payload map[string]any
-	if json.Unmarshal(recorder.body.Bytes(), &payload) != nil {
-		return nil, false
-	}
-	user, _ := payload["user"].(map[string]any)
-	return user, user != nil
+	return userFromBody(recorder.body.Bytes())
 }
 
 // tally resolves the organisation and records the user, off the request path.

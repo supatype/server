@@ -52,8 +52,8 @@ func TestSignInHoldWithoutAPersonAsksOnlyAboutTheOrg(t *testing.T) {
 
 func TestSignInHoldReportsAnUnexpectedStatus(t *testing.T) {
 	c := newClient(t, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusForbidden) })
-	if _, err := c.SignInHold(context.Background(), "proj-1", ""); err == nil {
-		t.Error("a refused call must be an error, so the caller can fail open")
+	if _, err := c.SignInHold(context.Background(), "proj-1", ""); !errors.Is(err, ErrRefused) {
+		t.Errorf("a refused call must be an ErrRefused, so the caller can fail open and say so: %v", err)
 	}
 }
 
@@ -104,6 +104,20 @@ func TestHoldCacheFailsOpen(t *testing.T) {
 	cache.Held(context.Background(), "proj-1")
 	if lookup.calls != 1 {
 		t.Errorf("a failure is remembered too, lookups = %d", lookup.calls)
+	}
+}
+
+// OnFailure hears each failed lookup once, not each cached repeat of it, so a
+// gateway whose hold check is refused says so instead of quietly never holding.
+func TestHoldCacheReportsFailuresOnce(t *testing.T) {
+	lookup := &countingHolds{err: ErrRefused}
+	var told []error
+	cache := &HoldCache{Lookup: lookup, Now: fixedNow, OnFailure: func(_ string, err error) { told = append(told, err) }}
+	for i := 0; i < 5; i++ {
+		cache.Held(context.Background(), "proj-1")
+	}
+	if len(told) != 1 || !errors.Is(told[0], ErrRefused) {
+		t.Errorf("told %v, want the one refusal", told)
 	}
 }
 

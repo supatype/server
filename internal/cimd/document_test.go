@@ -121,13 +121,13 @@ func TestParseDocumentCleansDisplayFields(t *testing.T) {
 	}
 }
 
-// A document's redirect URIs get the rule registered clients get: http only for loopback (whatever
+// A document's redirect URIs get the rule self-registered clients get: https, or http only for loopback (whatever
 // the scheme's case), and none of the dangerous schemes.
 func TestParseDocumentRedirectURIsFollowTheRegisteredClientRule(t *testing.T) {
 	const id = "https://client.example/meta.json"
 	for uri, ok := range map[string]bool{
 		"https://client.example/cb":  true,
-		"myapp://cb":                 true,
+		"myapp://cb":                 false,
 		"http://localhost:8080/cb":   true,
 		"http://evil.example/cb":     false,
 		"HTTP://evil/cb":             false,

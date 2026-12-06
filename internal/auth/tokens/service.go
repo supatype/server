@@ -114,6 +114,11 @@ type AccessTokenResponse struct {
 	ProviderRefreshToken string       `json:"provider_refresh_token,omitempty"`
 	WeakPassword         interface{}  `json:"weak_password,omitempty"`
 	IDToken              string       `json:"id_token,omitempty"` // OIDC ID Token
+
+	// Scope and Resource are the OAuth server session's scope and RFC 8707 resource. They are not
+	// part of this JSON; the OAuth server's token endpoint reads them to answer with the granted scope.
+	Scope    string `json:"-"`
+	Resource string `json:"-"`
 }
 
 // GenerateAccessTokenParams contains parameters for generating access tokens
@@ -632,6 +637,8 @@ func (s *Service) RefreshTokenGrant(ctx context.Context, db *storage.Connection,
 				ExpiresAt:    expiresAt,
 				RefreshToken: issuedToken,
 				User:         user,
+				Scope:        utilities.StringValue(session.Scopes),
+				Resource:     utilities.StringValue(session.Resource),
 			}
 
 			return nil
@@ -658,6 +665,9 @@ func (s *Service) RefreshTokenGrant(ctx context.Context, db *storage.Connection,
 // authorised for a resource (an MCP sign-in) gets the shorter OAuthExp; every other session keeps
 // Exp. An unset OAuthExp falls back to the default, so a config built without LoadGlobal still
 // gets the short lifetime.
+//
+// Unlike NamesResource this treats only nil or empty as "no resource": a resource equal to the user
+// audience keeps the ordinary lifetime on purpose, as it is issued the ordinary user token.
 func AccessTokenLifetime(jwtCfg *conf.JWTConfiguration, resource *string) int {
 	if resource == nil || *resource == "" {
 		return jwtCfg.Exp
@@ -677,6 +687,9 @@ func (s *Service) GenerateAccessToken(r *http.Request, tx *storage.Connection, p
 	sid := params.SessionID.String()
 	session, terr := models.FindSessionByID(tx, *params.SessionID, false)
 	if terr != nil {
+		return "", 0, terr
+	}
+	if terr := RequireResourceAudience(&config.OAuthServer, params.User.Aud, session.OAuthClientID, session.Resource); terr != nil {
 		return "", 0, terr
 	}
 	aal, amr, terr := session.CalculateAALAndAMR(params.User)
@@ -957,6 +970,8 @@ func (s *Service) IssueRefreshToken(r *http.Request, responseHeaders http.Header
 		ExpiresAt:    expiresAt,
 		RefreshToken: refreshToken,
 		User:         user,
+		Scope:        utilities.StringValue(grantParams.Scopes),
+		Resource:     utilities.StringValue(grantParams.Resource),
 	}, nil
 }
 

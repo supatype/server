@@ -3,7 +3,6 @@ package controlplane
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"net/url"
 	"sync"
@@ -42,7 +41,7 @@ func (c *Client) SignInHold(ctx context.Context, projectRef, member string) (Sig
 	}
 	defer drain(res)
 	if res.StatusCode != http.StatusOK {
-		return SignInHold{}, fmt.Errorf("controlplane: sign-in hold returned %d", res.StatusCode)
+		return SignInHold{}, statusError("sign-in hold", res.StatusCode)
 	}
 	var hold SignInHold
 	if err := json.NewDecoder(res.Body).Decode(&hold); err != nil {
@@ -74,6 +73,9 @@ type HoldCache struct {
 	TTL time.Duration
 	// Now is overridable for tests.
 	Now func() time.Time
+	// OnFailure, when set, is told of each lookup that failed. A failure is
+	// remembered like an answer, so it is told at most once per TTL.
+	OnFailure func(projectRef string, err error)
 
 	mu    sync.Mutex
 	held  bool
@@ -104,5 +106,8 @@ func (c *HoldCache) Held(ctx context.Context, projectRef string) bool {
 	hold, err := c.Lookup.SignInHold(ctx, projectRef, "")
 	c.held = err == nil && hold.Held
 	c.until = c.now().Add(c.ttl())
+	if err != nil && c.OnFailure != nil {
+		c.OnFailure(projectRef, err)
+	}
 	return c.held
 }

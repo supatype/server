@@ -71,6 +71,10 @@ type UserDetailsResponse struct {
 // ConsentRequest represents a consent decision request
 type ConsentRequest struct {
 	Action OAuthServerConsentAction `json:"action"`
+	// Scope, space separated, is the scope to grant, for a resource with a scope policy: a subset
+	// of what was asked, plus the organisations chosen. Absent grants what was asked, which a
+	// resource that takes organisations refuses. A resource with no policy takes no scope here.
+	Scope *string `json:"scope,omitempty"`
 }
 
 // ConsentResponse represents the response after processing consent
@@ -224,7 +228,8 @@ func (s *Server) OAuthServerGetAuthorization(w http.ResponseWriter, r *http.Requ
 			}
 
 			// Check if consent covers requested scopes
-			if existingConsent != nil && s.consentCoversScopes(existingConsent, authorization.Scope) {
+			if existingConsent != nil && s.consentCoversScopes(existingConsent, authorization.Scope) &&
+				mayAutoApprove(s.config.OAuthServer.ResourceScopes, utilities.StringValue(authorization.Resource)) {
 				shouldAutoApprove = true
 			}
 
@@ -329,7 +334,10 @@ func (s *Server) OAuthServerConsent(w http.ResponseWriter, r *http.Request) erro
 		}
 
 		if body.Action == OAuthServerConsentActionApprove {
-			// Approve authorization
+			// Approve authorization, granting the scope the person chose
+			if err := s.applyGrantedScope(tx, authorization, body.Scope); err != nil {
+				return err
+			}
 			if err := authorization.Approve(tx); err != nil {
 				return apierrors.NewInternalServerError("error approving authorization").WithInternalError(err)
 			}
@@ -463,17 +471,17 @@ func (s *Server) validateRemainingAuthorizeParams(params *AuthorizeParams) error
 	if params.ResponseType == "" {
 		params.ResponseType = models.OAuthServerResponseTypeCode.String()
 	}
-	params.Scope = effectiveScope(params.Scope, params.Resource, s.config.OAuthServer.DefaultScope)
-
 	// OAuth 2.1 only supports "code" response type
 	if params.ResponseType != models.OAuthServerResponseTypeCode.String() {
 		return errors.New("only response_type=code is supported")
 	}
 
-	// Validate scopes
-	if err := validateScopesForResource(params.Scope, params.Resource); err != nil {
+	// Resolve the scope: the default when none was asked, then validate it
+	scope, err := resolveAuthorizeScope(&s.config.OAuthServer, params.Scope, params.Resource)
+	if err != nil {
 		return err
 	}
+	params.Scope = scope
 	if err := checkOpenIDSigning(params.Scope, &s.config.JWT); err != nil {
 		return err
 	}
@@ -482,7 +490,7 @@ func (s *Server) validateRemainingAuthorizeParams(params *AuthorizeParams) error
 	if err := s.validateResourceParam(params.Resource); err != nil {
 		return err
 	}
-	if err := checkResourceAllowed(params.Resource, s.config.OAuthServer.AllowedResources); err != nil {
+	if err := checkResource(params.Resource, s.config.JWT.Aud, &s.config.OAuthServer); err != nil {
 		return err
 	}
 	if err := checkAppResourceHost(params.Resource, s.config.OAuthServer.AllowedResources, s.config.API.ExternalURL); err != nil {
@@ -605,6 +613,7 @@ func (s *Server) buildSuccessRedirectURL(authorization *models.OAuthServerAuthor
 	if authorization.State != nil && *authorization.State != "" {
 		q.Set("state", *authorization.State)
 	}
+	s.setIssuer(q)
 	u.RawQuery = q.Encode()
 	return u.String()
 }
@@ -618,8 +627,18 @@ func (s *Server) buildErrorRedirectURL(redirectURI, errorCode, errorDescription,
 	if state != "" {
 		q.Set("state", state)
 	}
+	s.setIssuer(q)
 	u.RawQuery = q.Encode()
 	return u.String()
+}
+
+// setIssuer adds the iss parameter RFC 9207 asks of every authorization response redirected to a client:
+// the issuer that made it, the same value as the token iss claim and the metadata issuer. Nothing is
+// added when no issuer is configured.
+func (s *Server) setIssuer(q url.Values) {
+	if s.config.JWT.Issuer != "" {
+		q.Set("iss", s.config.JWT.Issuer)
+	}
 }
 
 // authorizationRedirectURL is where the user is sent to sign in and approve an authorization for

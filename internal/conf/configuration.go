@@ -89,12 +89,40 @@ type OAuthServerConfiguration struct {
 	// refused, and for which a self-registered client is refused at authorize. Set via
 	// SUPATYPE_OAUTH_SERVER_DYNAMIC_REGISTRATION_RESOURCES, comma separated.
 	DynamicRegistrationResources []string `json:"dynamic_registration_resources" split_words:"true"`
+	// ResourceScopes gives a resource its own scope policy: the scopes it accepts at authorize, and
+	// whether the person picks organisations at consent. A resource that is not listed is unaffected.
+	// Set via SUPATYPE_OAUTH_SERVER_RESOURCE_SCOPES, comma separated resource=scope|scope pairs, where
+	// org:* in a list means the resource takes organisation scopes. Each resource must also be in
+	// AllowedResources when that list is set.
+	ResourceScopes ResourceScopes `json:"resource_scopes" split_words:"true"`
 	// PlatformConsentToken lets a platform control plane approve or deny an authorization for a
 	// named project user, server to server (Cloud's consent page). Empty leaves those routes
 	// unmounted. Set via SUPATYPE_OAUTH_SERVER_PLATFORM_CONSENT_TOKEN; never serialised.
 	PlatformConsentToken string `json:"-" split_words:"true"`
 	// Placeholder for now, for (near) future extensibility
 	DefaultScope string `json:"default_scope" split_words:"true" default:"email"`
+}
+
+// Validate refuses a resource scope policy that cannot hold. With no allow-list any resource is
+// accepted, so a policy would fail open for every resource it does not name. With one, a policy for a
+// resource the authorize endpoint would refuse anyway is a misspelling that leaves it silently unused.
+func (c *OAuthServerConfiguration) Validate() error {
+	if len(c.ResourceScopes) == 0 {
+		return nil
+	}
+	if len(c.AllowedResources) == 0 {
+		return errors.New("SUPATYPE_OAUTH_SERVER_RESOURCE_SCOPES needs SUPATYPE_OAUTH_SERVER_ALLOWED_RESOURCES: without an allow-list any other resource would be issued tokens with no scope policy")
+	}
+	allowed := map[string]bool{}
+	for _, r := range c.AllowedResources {
+		allowed[strings.TrimSpace(r)] = true
+	}
+	for resource := range c.ResourceScopes {
+		if !allowed[resource] {
+			return fmt.Errorf("SUPATYPE_OAUTH_SERVER_RESOURCE_SCOPES names %q, which is not in SUPATYPE_OAUTH_SERVER_ALLOWED_RESOURCES", resource)
+		}
+	}
+	return nil
 }
 
 type AnonymousProviderConfiguration struct {
@@ -1484,6 +1512,7 @@ func (c *GlobalConfiguration) Validate() error {
 		&c.Security,
 		&c.Sessions,
 		&c.Hook,
+		&c.OAuthServer,
 		&c.JWT.Keys,
 	}
 
@@ -1630,4 +1659,15 @@ func LoadGlobalFromDirectory(dir string) (*GlobalConfiguration, error) {
 		return nil, err
 	}
 	return LoadGlobalFromEnv()
+}
+
+// HasResourcePolicy reports whether the instance restricts which resources an OAuth client may be
+// issued tokens for, by an allow-list or a scope policy. Instances with neither keep the older
+// behaviour of issuing the user audience when no resource was asked for.
+//
+// Validate already requires AllowedResources whenever ResourceScopes is set, so at load the second
+// clause adds nothing. It stays for configurations built without Validate (tests, embedded use), so a
+// scope policy alone still switches the policy on; Validate is what guarantees the pairing at load.
+func (c *OAuthServerConfiguration) HasResourcePolicy() bool {
+	return len(c.AllowedResources) > 0 || len(c.ResourceScopes) > 0
 }

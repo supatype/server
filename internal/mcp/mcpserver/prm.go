@@ -8,13 +8,14 @@ import (
 )
 
 // ProtectedResourceMetadata is the document RFC 9728 has a client fetch to learn
-// which authorization server to use for this project's MCP resource. No scopes
-// are advertised: asking for openid makes the token endpoint mint an ID token,
-// which an HS256 project cannot sign, and the service never reads one.
+// which authorization server to use for this project's MCP resource, and which
+// scopes to ask for. Without a list a client falls back to the authorization
+// server's own, which names the app MCP scopes this resource refuses.
 func (p Project) ProtectedResourceMetadata() *oauthex.ProtectedResourceMetadata {
 	return &oauthex.ProtectedResourceMetadata{
 		Resource:               p.Resource(),
 		AuthorizationServers:   []string{p.Issuer},
+		ScopesSupported:        StudioScopes(),
 		BearerMethodsSupported: []string{"header"},
 		ResourceName:           "Supatype project MCP",
 	}

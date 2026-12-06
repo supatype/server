@@ -362,7 +362,8 @@ type Config struct {
 	ControlPlaneSecret string `envconfig:"SUPATYPE_CONTROL_PLANE_SECRET"`
 
 	// InternalHMACSecret signs calls to the cloud control plane (CloudActivityURL).
-	// It is unrelated to ControlPlaneSecret above.
+	// On Cloud it is this tenant's own key, derived by the control plane, which
+	// signs only calls about this project. It is unrelated to ControlPlaneSecret above.
 	InternalHMACSecret string `envconfig:"SUPATYPE_INTERNAL_HMAC_SECRET"`
 
 	// NonProd marks a staging or preview deployment: robots are told to stay out.

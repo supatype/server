@@ -11,8 +11,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/sirupsen/logrus"
@@ -54,6 +56,43 @@ type Gateway struct {
 	orgs     *controlplane.OrgCache
 	recorder mau.Recorder
 	queue    *async.Queue
+	refusals refusalLog
+}
+
+// refusalWarnEvery is how often a refused control plane call is logged at warn.
+// Activity is reported on every request, so logging each refusal would flood.
+const refusalWarnEvery = time.Minute
+
+// refusalLog says, at warn and at most once per refusalWarnEvery, that the
+// control plane is refusing this gateway's calls. Those calls used to fail at
+// debug, so a gateway with no signing key lost all of its activity and MAU and
+// nothing showed it. Other failures are transient and stay at debug.
+type refusalLog struct {
+	mu   sync.Mutex
+	last time.Time
+}
+
+func (l *refusalLog) report(what string, err error) {
+	if !errors.Is(err, controlplane.ErrRefused) {
+		logrus.WithError(err).Debug("platform: " + what + " failed")
+		return
+	}
+	if !l.due(time.Now()) {
+		return
+	}
+	logrus.WithError(err).Warn("platform: the control plane refused the " + what +
+		"; check this gateway's SUPATYPE_INTERNAL_HMAC_SECRET")
+}
+
+// due reports whether a warning may be logged now, and if so marks it logged.
+func (l *refusalLog) due(now time.Time) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if !l.last.IsZero() && now.Sub(l.last) < refusalWarnEvery {
+		return false
+	}
+	l.last = now
+	return true
 }
 
 // New builds the gateway from configuration, or returns nil when metering is
@@ -73,15 +112,18 @@ func New(cfg *config.Config, store mau.Store) *Gateway {
 		HTTP:    &http.Client{Timeout: orgLookupTimeout},
 	}
 
-	return &Gateway{
+	g := &Gateway{
 		tenantID: strings.TrimSpace(cfg.ManagedProjectRef),
 		salt:     cfg.MAUEmailSalt,
 		policy:   robots.Policy{NonProd: cfg.NonProd.Bool(), BlockBots: cfg.BlockBotUA.Bool()},
 		control:  client,
-		orgs:     &controlplane.OrgCache{Lookup: client},
 		recorder: mau.Recorder{Store: store, Salt: cfg.MAUEmailSalt},
 		queue:    async.New(asyncWorkers, asyncDepth),
 	}
+	g.orgs = &controlplane.OrgCache{Lookup: client, OnFailure: func(_ string, err error) {
+		g.refusals.report("org lookup", err)
+	}}
+	return g
 }
 
 // Wrap puts the gateway in front of next. A nil Gateway is the disabled case and
@@ -145,7 +187,7 @@ func (g *Gateway) reportActivity(r *http.Request) {
 		ctx, cancel := context.WithTimeout(context.Background(), activityTimeout)
 		defer cancel()
 		if err := g.control.TouchActivity(ctx, tenantID); err != nil {
-			logrus.WithError(err).Debug("platform: activity touch failed")
+			g.refusals.report("activity touch", err)
 		}
 	})
 }

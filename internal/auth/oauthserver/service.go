@@ -187,11 +187,12 @@ func validateRedirectURI(uri string) error {
 	return redirecturi.Validate(uri)
 }
 
-// redirectRuleFor is the redirect URI rule for a client registered the given way. A dynamically
-// registered client introduced itself, so it gets the stricter self-registered rule; an administrator's
-// client keeps the general one, which allows private-use schemes for first-party native apps.
+// redirectRuleFor is the redirect URI rule for a client registered the given way. A self-registered
+// client (dynamic, or any type other than manual) introduced itself, so it gets the stricter rule; an
+// administrator's client keeps the general one, which allows private-use schemes for first-party
+// native apps.
 func redirectRuleFor(registrationType string) func(string) error {
-	if registrationType == models.OAuthServerRegistrationDynamic {
+	if models.IsSelfRegistered(registrationType) {
 		return redirecturi.ValidateSelfRegistered
 	}
 	return validateRedirectURI
@@ -371,6 +372,9 @@ func (p *OAuthServerClientUpdateParams) isEmpty() bool {
 
 // validate validates the OAuth client update parameters
 func (p *OAuthServerClientUpdateParams) validate() error {
+	// Only an administrator can reach this (PUT /admin/oauth/clients/{client_id}, behind
+	// requireAdminCredentials), so the general redirect rule applies, as it does to a client an
+	// administrator registers.
 	// Validate redirect URIs if provided
 	if p.RedirectURIs != nil {
 		if err := validateRedirectURIList(*p.RedirectURIs, false, validateRedirectURI); err != nil {

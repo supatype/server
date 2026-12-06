@@ -19,15 +19,27 @@ var dangerousSchemes = []string{"javascript", "data", "file", "vbscript", "about
 //   - https://tools.ietf.org/html/rfc3986#section-4.3
 //   - https://tools.ietf.org/html/rfc6819#section-5.1.1
 func Validate(uri string) error {
-	if uri == "" {
-		return errors.New("redirect URI cannot be empty")
+	parsed, err := parse(uri)
+	if err != nil {
+		return err
 	}
+	return validateParsed(parsed)
+}
 
+// parse is the one place a redirect URI is parsed, so each rule parses it exactly once.
+func parse(uri string) (*url.URL, error) {
+	if uri == "" {
+		return nil, errors.New("redirect URI cannot be empty")
+	}
 	parsed, err := url.Parse(uri)
 	if err != nil {
-		return errors.New("invalid URL format")
+		return nil, errors.New("invalid URL format")
 	}
+	return parsed, nil
+}
 
+// validateParsed is the general rule applied to a URI that has already been parsed.
+func validateParsed(parsed *url.URL) error {
 	if parsed.Scheme == "" || parsed.Host == "" {
 		return errors.New("must have scheme and host")
 	}
@@ -58,10 +70,13 @@ func Validate(uri string) error {
 // client, so a private-use scheme (myapp://) that another app on the device could claim is refused:
 // the redirect must be https, or http on a loopback host (which Validate already limits http to).
 func ValidateSelfRegistered(uri string) error {
-	if err := Validate(uri); err != nil {
+	parsed, err := parse(uri)
+	if err != nil {
 		return err
 	}
-	parsed, _ := url.Parse(uri) // Validate has parsed it
+	if err := validateParsed(parsed); err != nil {
+		return err
+	}
 	if !strings.EqualFold(parsed.Scheme, "https") && !strings.EqualFold(parsed.Scheme, "http") {
 		return fmt.Errorf("scheme '%s' is not allowed: use https, or http on a loopback host", parsed.Scheme)
 	}

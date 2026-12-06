@@ -605,6 +605,7 @@ func (s *Server) buildSuccessRedirectURL(authorization *models.OAuthServerAuthor
 	if authorization.State != nil && *authorization.State != "" {
 		q.Set("state", *authorization.State)
 	}
+	s.setIssuer(q)
 	u.RawQuery = q.Encode()
 	return u.String()
 }
@@ -618,8 +619,18 @@ func (s *Server) buildErrorRedirectURL(redirectURI, errorCode, errorDescription,
 	if state != "" {
 		q.Set("state", state)
 	}
+	s.setIssuer(q)
 	u.RawQuery = q.Encode()
 	return u.String()
+}
+
+// setIssuer adds the iss parameter RFC 9207 asks of every authorization response redirected to a client:
+// the issuer that made it, the same value as the token iss claim and the metadata issuer. Nothing is
+// added when no issuer is configured.
+func (s *Server) setIssuer(q url.Values) {
+	if s.config.JWT.Issuer != "" {
+		q.Set("iss", s.config.JWT.Issuer)
+	}
 }
 
 // authorizationRedirectURL is where the user is sent to sign in and approve an authorization for

@@ -71,6 +71,10 @@ type UserDetailsResponse struct {
 // ConsentRequest represents a consent decision request
 type ConsentRequest struct {
 	Action OAuthServerConsentAction `json:"action"`
+	// Scope, space separated, is the scope to grant, for a resource with a scope policy: a subset
+	// of what was asked, plus the organisations chosen. Absent grants what was asked, which a
+	// resource that takes organisations refuses. A resource with no policy takes no scope here.
+	Scope *string `json:"scope,omitempty"`
 }
 
 // ConsentResponse represents the response after processing consent
@@ -224,7 +228,8 @@ func (s *Server) OAuthServerGetAuthorization(w http.ResponseWriter, r *http.Requ
 			}
 
 			// Check if consent covers requested scopes
-			if existingConsent != nil && s.consentCoversScopes(existingConsent, authorization.Scope) {
+			if existingConsent != nil && s.consentCoversScopes(existingConsent, authorization.Scope) &&
+				mayAutoApprove(s.config.OAuthServer.ResourceScopes, utilities.StringValue(authorization.Resource)) {
 				shouldAutoApprove = true
 			}
 
@@ -329,7 +334,10 @@ func (s *Server) OAuthServerConsent(w http.ResponseWriter, r *http.Request) erro
 		}
 
 		if body.Action == OAuthServerConsentActionApprove {
-			// Approve authorization
+			// Approve authorization, granting the scope the person chose
+			if err := s.applyGrantedScope(tx, authorization, body.Scope); err != nil {
+				return err
+			}
 			if err := authorization.Approve(tx); err != nil {
 				return apierrors.NewInternalServerError("error approving authorization").WithInternalError(err)
 			}

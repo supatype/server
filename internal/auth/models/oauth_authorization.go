@@ -139,6 +139,13 @@ func (auth *OAuthServerAuthorization) GetScopeList() []string {
 	return ParseScopeString(auth.Scope)
 }
 
+// SetScope replaces the scope the authorization carries, so the code, the session and the stored
+// consent that follow it carry the scope that was granted rather than the one that was requested.
+func (auth *OAuthServerAuthorization) SetScope(tx *storage.Connection, scope string) error {
+	auth.Scope = scope
+	return tx.UpdateOnly(auth, "scope")
+}
+
 // GenerateAuthorizationCode generates a new authorization code if not already set
 func (auth *OAuthServerAuthorization) GenerateAuthorizationCode() string {
 	if auth.AuthorizationCode != nil && *auth.AuthorizationCode != "" {

@@ -1,5 +1,20 @@
 # Changelog
 
+## [2.13.0](https://github.com/supatype/server/compare/v2.12.0...v2.13.0) (2026-12-06)
+
+
+### Features
+
+* **auth:** RFC 8414 discovery in managed mode and iss on authorization responses ([#170](https://github.com/supatype/server/issues/170)) ([3c39666](https://github.com/supatype/server/commit/3c3966677d66b9dc3fa72ae88d02aecf520aa1ed))
+* **mcp:** give every project and app MCP tool a title ([#164](https://github.com/supatype/server/issues/164)) ([3777bac](https://github.com/supatype/server/commit/3777bacd9e640993f03f6baeb0b2fc30a0b41916))
+* **oauth:** per-resource scope policy, consent-set scope, and resource guards ([#171](https://github.com/supatype/server/issues/171)) ([85dcf63](https://github.com/supatype/server/commit/85dcf638d9aff70b9d1ad0b10d834dfbf86bafc3))
+
+
+### Bug Fixes
+
+* **mcp:** tell clients which scopes to ask the Studio MCP for ([#173](https://github.com/supatype/server/issues/173)) ([1f6bd0a](https://github.com/supatype/server/commit/1f6bd0af6ef6322a9f7b034699cef6dc17f50c0a))
+* **platform:** log at warn when the control plane refuses a gateway's calls ([#168](https://github.com/supatype/server/issues/168)) ([64216c9](https://github.com/supatype/server/commit/64216c97f825254541d49ecdecfe1d0d04b02b22))
+
 ## [2.12.0](https://github.com/supatype/server/compare/v2.11.0...v2.12.0) (2026-12-05)
 
 

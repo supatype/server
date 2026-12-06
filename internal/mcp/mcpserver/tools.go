@@ -90,11 +90,8 @@ type describeModelInput struct {
 }
 
 func addListModels(s *sdk.Server, ts toolSet, c Caller) {
-	sdk.AddTool(s, &sdk.Tool{
-		Name:        "list_models",
-		Description: "List the models in this project.",
-		Annotations: annotations(true, false),
-	}, guarded(ts, c, "list_models", OpRead,
+	tool := NewTool("list_models", "List models", "List the models in this project.", annotations(true, false))
+	sdk.AddTool(s, tool, guarded(ts, c, "list_models", OpRead,
 		func(in listModelsInput) *bool { return in.Elevated },
 		func(ctx context.Context, in listModelsInput, _ string) (listModelsOutput, error) {
 			models, err := ts.schema.Models(ctx, c)
@@ -103,11 +100,10 @@ func addListModels(s *sdk.Server, ts toolSet, c Caller) {
 }
 
 func addDescribeModel(s *sdk.Server, ts toolSet, c Caller) {
-	sdk.AddTool(s, &sdk.Tool{
-		Name:        "describe_model",
-		Description: "Describe one model: its table, key column, fields, and whether it keeps versions and drafts.",
-		Annotations: annotations(true, false),
-	}, guarded(ts, c, "describe_model", OpRead,
+	tool := NewTool("describe_model", "Describe a model",
+		"Describe one model: its table, key column, fields, and whether it keeps versions and drafts.",
+		annotations(true, false))
+	sdk.AddTool(s, tool, guarded(ts, c, "describe_model", OpRead,
 		func(in describeModelInput) *bool { return in.Elevated },
 		func(ctx context.Context, in describeModelInput, _ string) (ModelDetail, error) {
 			return ts.schema.Model(ctx, c, in.Name)

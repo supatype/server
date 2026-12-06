@@ -1,8 +1,10 @@
 [
   {
     "name": "whoami",
+    "title": "Who am I",
     "description": "Who is signed in: the user's id and email, and what this connection may do. Call it to know whose data you are working with.",
     "annotations": {
+      "title": "Who am I",
       "readOnlyHint": true,
       "openWorldHint": false
     },
@@ -14,8 +16,10 @@
   },
   {
     "name": "task_list",
+    "title": "List Task records",
     "description": "List Task records you can see, filtered, ordered and paged (limit 1 to 100). A to-do item that belongs to the signed-in user",
     "annotations": {
+      "title": "List Task records",
       "readOnlyHint": true,
       "openWorldHint": false
     },
@@ -141,8 +145,10 @@
   },
   {
     "name": "task_get",
+    "title": "Get a Task record",
     "description": "Get one Task record by its key. A to-do item that belongs to the signed-in user",
     "annotations": {
+      "title": "Get a Task record",
       "readOnlyHint": true,
       "openWorldHint": false
     },
@@ -207,8 +213,10 @@
   },
   {
     "name": "task_create",
+    "title": "Create a Task record",
     "description": "Create a Task record. A to-do item that belongs to the signed-in user",
     "annotations": {
+      "title": "Create a Task record",
       "destructiveHint": false,
       "openWorldHint": false
     },
@@ -240,8 +248,10 @@
   },
   {
     "name": "task_update",
+    "title": "Update a Task record",
     "description": "Change fields of one Task record by its key. Give the key and at least one field. A to-do item that belongs to the signed-in user",
     "annotations": {
+      "title": "Update a Task record",
       "idempotentHint": true,
       "destructiveHint": false,
       "openWorldHint": false
@@ -277,8 +287,10 @@
   },
   {
     "name": "task_bulk",
+    "title": "Create or update Task records in bulk",
     "description": "Create or update 1 to 50 Task records in one transaction, matched by external_id. All succeed or none do. A to-do item that belongs to the signed-in user",
     "annotations": {
+      "title": "Create or update Task records in bulk",
       "idempotentHint": true,
       "destructiveHint": false,
       "openWorldHint": false
@@ -395,8 +407,10 @@
   },
   {
     "name": "task_delete",
+    "title": "Delete a Task record",
     "description": "Delete one Task record by its key. This cannot be undone. A to-do item that belongs to the signed-in user",
     "annotations": {
+      "title": "Delete a Task record",
       "destructiveHint": true,
       "openWorldHint": false
     },
@@ -420,8 +434,10 @@
   },
   {
     "name": "interface_list",
+    "title": "List Interface records",
     "description": "List Interface records you can see, filtered, ordered and paged (limit 1 to 100). A data interface the user designs",
     "annotations": {
+      "title": "List Interface records",
       "readOnlyHint": true,
       "openWorldHint": false
     },
@@ -520,8 +536,10 @@
   },
   {
     "name": "interface_get",
+    "title": "Get an Interface record",
     "description": "Get one Interface record by its key. A data interface the user designs",
     "annotations": {
+      "title": "Get an Interface record",
       "readOnlyHint": true,
       "openWorldHint": false
     },
@@ -567,8 +585,10 @@
   },
   {
     "name": "interface_create",
-    "description": "Create a Interface record. A data interface the user designs",
+    "title": "Create an Interface record",
+    "description": "Create an Interface record. A data interface the user designs",
     "annotations": {
+      "title": "Create an Interface record",
       "destructiveHint": false,
       "openWorldHint": false
     },
@@ -614,8 +634,10 @@
   },
   {
     "name": "interface_update",
+    "title": "Update an Interface record",
     "description": "Change fields of one Interface record by its key. Give the key and at least one field. A data interface the user designs",
     "annotations": {
+      "title": "Update an Interface record",
       "idempotentHint": false,
       "destructiveHint": true,
       "openWorldHint": false
@@ -726,8 +748,10 @@
   },
   {
     "name": "interface_field_list",
+    "title": "List InterfaceField records",
     "description": "List InterfaceField records you can see, filtered, ordered and paged (limit 1 to 100). One field of an interface",
     "annotations": {
+      "title": "List InterfaceField records",
       "readOnlyHint": true,
       "openWorldHint": false
     },
@@ -854,8 +878,10 @@
   },
   {
     "name": "interface_field_get",
+    "title": "Get an InterfaceField record",
     "description": "Get one InterfaceField record by its key. One field of an interface",
     "annotations": {
+      "title": "Get an InterfaceField record",
       "readOnlyHint": true,
       "openWorldHint": false
     },
@@ -921,8 +947,10 @@
   },
   {
     "name": "interface_field_create",
-    "description": "Create a InterfaceField record. One field of an interface",
+    "title": "Create an InterfaceField record",
+    "description": "Create an InterfaceField record. One field of an interface",
     "annotations": {
+      "title": "Create an InterfaceField record",
       "destructiveHint": false,
       "openWorldHint": false
     },
@@ -955,8 +983,10 @@
   },
   {
     "name": "interface_field_update",
+    "title": "Update an InterfaceField record",
     "description": "Change fields of one InterfaceField record by its key. Give the key and at least one field. One field of an interface",
     "annotations": {
+      "title": "Update an InterfaceField record",
       "idempotentHint": true,
       "destructiveHint": false,
       "openWorldHint": false
@@ -993,8 +1023,10 @@
   },
   {
     "name": "interface_field_delete",
+    "title": "Delete an InterfaceField record",
     "description": "Delete one InterfaceField record by its key. This cannot be undone. One field of an interface",
     "annotations": {
+      "title": "Delete an InterfaceField record",
       "destructiveHint": true,
       "openWorldHint": false
     },
@@ -1018,8 +1050,10 @@
   },
   {
     "name": "folder_list",
+    "title": "List Folder records",
     "description": "List Folder records you can see, filtered, ordered and paged (limit 1 to 100). A folder of notes",
     "annotations": {
+      "title": "List Folder records",
       "readOnlyHint": true,
       "openWorldHint": false
     },
@@ -1118,8 +1152,10 @@
   },
   {
     "name": "folder_get",
+    "title": "Get a Folder record",
     "description": "Get one Folder record by its key. A folder of notes",
     "annotations": {
+      "title": "Get a Folder record",
       "readOnlyHint": true,
       "openWorldHint": false
     },
@@ -1165,8 +1201,10 @@
   },
   {
     "name": "folder_update",
+    "title": "Update a Folder record",
     "description": "Change fields of one Folder record by its key. Give the key and at least one field. A folder of notes",
     "annotations": {
+      "title": "Update a Folder record",
       "idempotentHint": true,
       "destructiveHint": true,
       "openWorldHint": false
@@ -1236,8 +1274,10 @@
   },
   {
     "name": "note_list",
+    "title": "List Note records",
     "description": "List Note records you can see, filtered, ordered and paged (limit 1 to 100). A note in a folder",
     "annotations": {
+      "title": "List Note records",
       "readOnlyHint": true,
       "openWorldHint": false
     },
@@ -1346,8 +1386,10 @@
   },
   {
     "name": "note_get",
+    "title": "Get a Note record",
     "description": "Get one Note record by its key. A note in a folder",
     "annotations": {
+      "title": "Get a Note record",
       "readOnlyHint": true,
       "openWorldHint": false
     },
@@ -1399,8 +1441,10 @@
   },
   {
     "name": "note_update",
+    "title": "Update a Note record",
     "description": "Change fields of one Note record by its key. Give the key and at least one field. A note in a folder",
     "annotations": {
+      "title": "Update a Note record",
       "idempotentHint": true,
       "destructiveHint": false,
       "openWorldHint": false
@@ -1427,8 +1471,10 @@
   },
   {
     "name": "note_delete",
+    "title": "Delete a Note record",
     "description": "Delete one Note record by its key. This cannot be undone. A note in a folder",
     "annotations": {
+      "title": "Delete a Note record",
       "destructiveHint": true,
       "openWorldHint": false
     },
@@ -1448,8 +1494,10 @@
   },
   {
     "name": "summarise_week",
+    "title": "Summarise week",
     "description": "Summarise the signed-in user's tasks finished in the last seven days",
     "annotations": {
+      "title": "Summarise week",
       "readOnlyHint": true,
       "openWorldHint": false
     },
@@ -1467,8 +1515,10 @@
   },
   {
     "name": "entity_impact",
+    "title": "Entity impact",
     "description": "Which projects and tasks depend on an entity",
     "annotations": {
+      "title": "Entity impact",
       "readOnlyHint": true,
       "openWorldHint": false
     },

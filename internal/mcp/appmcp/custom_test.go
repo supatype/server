@@ -44,6 +44,7 @@ func canonical(t *testing.T, v any) string {
 // goldenTool is one entry of the monorepo's golden tool list.
 type goldenTool struct {
 	Name         string          `json:"name"`
+	Title        string          `json:"title"`
 	Description  string          `json:"description"`
 	Annotations  json.RawMessage `json:"annotations"`
 	InputSchema  json.RawMessage `json:"inputSchema"`
@@ -59,7 +60,7 @@ func toolsRig(t *testing.T, mutate func(*Deps)) *rig {
 }
 
 // The server's tool list for the monorepo's manifest is the monorepo's golden list: names,
-// descriptions, input schemas, annotations and output schemas, for every tool but _bulk, which the
+// titles, descriptions, input schemas, annotations (which carry the title too) and output schemas, for every tool but _bulk, which the
 // bulk upsert work adds. Nothing may differ.
 func TestTheToolListMatchesTheMonorepoGolden(t *testing.T) {
 	var golden []goldenTool
@@ -78,6 +79,9 @@ func TestTheToolListMatchesTheMonorepoGolden(t *testing.T) {
 			continue
 		}
 		checked++
+		if got.Title != want.Title {
+			t.Errorf("%s title = %q, want %q", want.Name, got.Title, want.Title)
+		}
 		if got.Description != want.Description {
 			t.Errorf("%s description = %q, want %q", want.Name, got.Description, want.Description)
 		}
@@ -334,4 +338,22 @@ func hintsOf(t *testing.T, annotations any) string {
 		}
 	}
 	return canonical(t, hints)
+}
+
+func TestTitleOfToolNameFollowsTheTypeScriptDerivation(t *testing.T) {
+	for name, want := range map[string]string{
+		"summarise_week":   "Summarise week",
+		"close-sprint":     "Close sprint",
+		"entity_impact_v2": "Entity impact v2",
+		"whoami":           "Whoami",
+		"getHTTPStatus":    "GetHTTPStatus",
+		"a__b--c":          "A b c",
+		"_lead":            "Lead",
+		"__":               "__",
+		"":                 "",
+	} {
+		if got := titleOfToolName(name); got != want {
+			t.Errorf("titleOfToolName(%q) = %q, want %q", name, got, want)
+		}
+	}
 }

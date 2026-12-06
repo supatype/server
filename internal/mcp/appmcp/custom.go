@@ -5,6 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"maps"
+	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/supatype/server/internal/mcp/mcpserver"
@@ -34,11 +37,25 @@ func toolSpecs(ts toolSet, c mcpserver.Caller, mf Manifest) []toolSpec {
 	return specs
 }
 
+// titleOfToolName is the title of a custom tool, made from its name the way the TypeScript derivation
+// makes it: underscores and hyphens become spaces and the first letter is capitalised, so
+// summarise_week is "Summarise week". A name of separators alone is its own title, so no tool is without one.
+func titleOfToolName(name string) string {
+	words := strings.FieldsFunc(name, func(r rune) bool { return r == '_' || r == '-' })
+	title := strings.Join(words, " ")
+	if title == "" {
+		return name
+	}
+	first, size := utf8.DecodeRuneInString(title)
+	return string(unicode.ToUpper(first)) + title[size:]
+}
+
 // customSpec is one custom tool. Its schema is the developer's, plus confirm when it asks first; its
 // annotations follow read_only and destructive.
 func customSpec(ts toolSet, c mcpserver.Caller, t Tool) toolSpec {
 	return toolSpec{
-		name: t.Name, description: t.Description, op: OpCall, schema: t.inputSchema(),
+		title: titleOfToolName(t.Name),
+		name:  t.Name, description: t.Description, op: OpCall, schema: t.inputSchema(),
 		hints: hints(t.ReadOnly, t.Destructive, false),
 		run: func(ctx context.Context, a toolArgs) (any, error) {
 			if t.Confirm {

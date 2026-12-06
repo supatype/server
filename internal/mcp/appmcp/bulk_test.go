@@ -36,7 +36,7 @@ func bulkRig(t *testing.T) (*rig, *sdk.ClientSession) {
 	return r, r.connect(t, token(t, "u1", nil))
 }
 
-// Same name, description, annotations, input and output schema as the TypeScript derivation (spec 5).
+// Same name, title, description, annotations, input and output schema as the TypeScript derivation (spec 5).
 func TestBulkToolMatchesTheSharedDerivation(t *testing.T) {
 	_, cs := bulkRig(t)
 	tool := toolNames(t, cs)["task_bulk"]
@@ -59,7 +59,7 @@ func TestBulkToolMatchesTheSharedDerivation(t *testing.T) {
 	if ann, ok := got["annotations"].(map[string]any); ok && ann["readOnlyHint"] == false {
 		delete(ann, "readOnlyHint")
 	}
-	for _, part := range []string{"name", "description", "annotations", "inputSchema", "outputSchema"} {
+	for _, part := range []string{"name", "title", "description", "annotations", "inputSchema", "outputSchema"} {
 		if !reflect.DeepEqual(got[part], want[part]) {
 			g, _ := json.MarshalIndent(got[part], "", " ")
 			w, _ := json.MarshalIndent(want[part], "", " ")

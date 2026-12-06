@@ -77,3 +77,12 @@ func annotations(readOnly, destructive bool) *sdk.ToolAnnotations {
 	}
 	return a
 }
+
+// NewTool is a tool's listing: its name, the title a person sees, what it does and its hints. A
+// client may read the title from the tool or from its annotations, so both carry the same one. The
+// hints given are not changed.
+func NewTool(name, title, description string, hints *sdk.ToolAnnotations) *sdk.Tool {
+	titled := *hints
+	titled.Title = title
+	return &sdk.Tool{Name: name, Title: title, Description: description, Annotations: &titled}
+}

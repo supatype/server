@@ -590,10 +590,7 @@ func TestSubscribeReturnsWhenTheServerDropsTheConnection(t *testing.T) {
 	}()
 	testutil.Eventually(t, "the subscription to be confirmed", func() bool { return subscribed.Load() == 1 })
 
-	kill := c.vc.B().Arbitrary("CLIENT", "KILL", "TYPE", "pubsub").Build()
-	if err := c.vc.Do(context.Background(), kill).Error(); err != nil {
-		t.Fatalf("CLIENT KILL TYPE pubsub: %v", err)
-	}
+	killSubscribers(t, c)
 	select {
 	case err := <-ended:
 		if err == nil || !strings.Contains(err.Error(), "subscription to test-config-dropped ended") {
@@ -602,6 +599,42 @@ func TestSubscribeReturnsWhenTheServerDropsTheConnection(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("Subscribe did not return after the server dropped its connection")
 	}
+}
+
+// killSubscribers drops every subscribed connection the server has, by ID. Redis also takes
+// CLIENT KILL TYPE pubsub, but pg_keyspace takes only the ID, USER and SKIPME filters, and both
+// list subscribed connections with CLIENT LIST TYPE pubsub.
+func killSubscribers(t *testing.T, c *conn) {
+	t.Helper()
+	ctx := context.Background()
+	list, err := c.vc.Do(ctx, c.vc.B().Arbitrary("CLIENT", "LIST", "TYPE", "pubsub").Build()).ToString()
+	if err != nil {
+		t.Fatalf("CLIENT LIST TYPE pubsub: %v", err)
+	}
+	ids := subscriberIDs(list)
+	if len(ids) == 0 {
+		t.Fatalf("CLIENT LIST TYPE pubsub listed no subscribed connection:\n%s", list)
+	}
+	for _, id := range ids {
+		if err := c.vc.Do(ctx, c.vc.B().Arbitrary("CLIENT", "KILL", "ID", id).Build()).Error(); err != nil {
+			t.Fatalf("CLIENT KILL ID %s: %v", id, err)
+		}
+	}
+}
+
+// subscriberIDs reads the id= field of each line of a CLIENT LIST answer. Over RESP3 Valkey sends
+// the answer as a verbatim string, which the client hands back with its txt: format prefix.
+func subscriberIDs(list string) []string {
+	var ids []string
+	list = strings.TrimPrefix(list, "txt:")
+	for _, line := range strings.Split(strings.TrimSpace(list), "\n") {
+		for _, field := range strings.Fields(line) {
+			if id, ok := strings.CutPrefix(field, "id="); ok {
+				ids = append(ids, id)
+			}
+		}
+	}
+	return ids
 }
 
 // A connection that ends without an error of its own still gives the caller one, and one that

@@ -35,9 +35,11 @@ var authDiscoveryPaths = map[string]struct{}{
 
 // isAuthDiscoveryRequest reports whether r asks for one of the two metadata documents. Those are
 // public by definition, a client reads them before it can sign in, and carry no tenant headers.
-// GET only, and exactly those paths: no other route gains an unauthenticated way in.
+// GET only, and exactly those paths: no other route gains an unauthenticated way in. A request
+// whose raw path is encoded differently from its decoded form is refused, because the router matches
+// the raw path and the two must not disagree about what was asked for.
 func isAuthDiscoveryRequest(r *http.Request) bool {
-	if r.Method != http.MethodGet {
+	if r.Method != http.MethodGet || r.URL.RawPath != "" {
 		return false
 	}
 	_, ok := authDiscoveryPaths[r.URL.Path]

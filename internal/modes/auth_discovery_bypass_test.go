@@ -48,3 +48,20 @@ func TestAuthDiscoveryBypassIsNarrow(t *testing.T) {
 		}
 	}
 }
+
+// The router matches the raw path, so a request whose encoded form differs from the allowed path
+// must not be admitted on the strength of its decoded form.
+func TestAuthDiscoveryBypassRefusesEncodedVariants(t *testing.T) {
+	for _, target := range []string{
+		"/.well-known/oauth-authorization-server%2Fauth%2Fv1",
+		"/.well-known/oauth-authorization-server/auth%2Fv1",
+		"/.well-known/oauth-authorization-server/auth/v%31",
+		"/.well-known/%6Fauth-authorization-server/auth/v1",
+		"/.well-known/oauth-authorization-server/%2e/auth/v1",
+		"/.well-known/oauth-authorization-server/auth/v1%2e",
+	} {
+		if got := answerStatus(http.MethodGet, target); got != http.StatusUnauthorized {
+			t.Errorf("GET %s = %d, want 401", target, got)
+		}
+	}
+}

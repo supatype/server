@@ -80,3 +80,15 @@ func TestDiscoveryAdvertisesAuthorizationResponseIss(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, string(body), `"authorization_response_iss_parameter_supported":true`)
 }
+
+// The metadata issuer is the configured issuer as written, which is also what the authorization
+// response sends as iss (RFC 9207) and what tokens carry. Trimming one of the three would break the
+// byte for byte match clients make.
+func TestDiscoveryIssuerIsTheConfiguredIssuerAsWritten(t *testing.T) {
+	cfg := &conf.GlobalConfiguration{}
+	cfg.JWT.Secret = "secret"
+	cfg.JWT.Issuer = "https://api.example.com/auth/v1/"
+	cfg.API.ExternalURL = "https://api.example.com"
+
+	require.Equal(t, cfg.JWT.Issuer, buildOpenIDConfiguration(cfg).Issuer)
+}

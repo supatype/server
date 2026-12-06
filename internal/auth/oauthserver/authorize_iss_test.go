@@ -50,3 +50,11 @@ func TestRFC9207NoIssuerNoParameter(t *testing.T) {
 	q := queryOf(t, issServer("").buildErrorRedirectURL("https://client.example/cb", "server_error", "x", ""))
 	require.False(t, q.Has("iss"))
 }
+
+// RFC 9207 clients compare iss with the metadata issuer byte for byte. Both carry the configured
+// issuer as written, trailing slash included, so this pins the redirect half of that pair.
+func TestRFC9207IssuerIsTheConfiguredIssuerAsWritten(t *testing.T) {
+	const issuer = "https://api.example.com/auth/v1/"
+	q := queryOf(t, issServer(issuer).buildErrorRedirectURL("https://client.example/cb", "access_denied", "no", ""))
+	require.Equal(t, issuer, q.Get("iss"))
+}

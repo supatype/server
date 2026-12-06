@@ -13,10 +13,6 @@ import (
 	"github.com/supatype/server/internal/utilities"
 )
 
-// orgScopePrefix starts a scope that names one organisation, org:<uuid>. A person adds these at
-// consent; a client never asks for one.
-const orgScopePrefix = "org:"
-
 // scopePolicy is what one resource accepts, read from SUPATYPE_OAUTH_SERVER_RESOURCE_SCOPES: the
 // base scopes it lists, in order, and whether it takes organisation scopes (the org:* marker).
 type scopePolicy struct {
@@ -59,11 +55,6 @@ func (p scopePolicy) defaultScope() string {
 	return strings.Join(p.base, " ")
 }
 
-// allows reports whether scope is one of the policy's base scopes.
-func (p scopePolicy) allows(scope string) bool {
-	return models.HasScope(p.base, scope)
-}
-
 // checkRequested refuses an authorize request that names a scope the policy does not list. An org:
 // scope is never listed, so a client cannot ask for one: they are added at consent only.
 func (p scopePolicy) checkRequested(scope string) error {
@@ -72,10 +63,10 @@ func (p scopePolicy) checkRequested(scope string) error {
 		return invalidScope("scope parameter cannot be empty")
 	}
 	for _, s := range scopes {
-		if strings.HasPrefix(s, orgScopePrefix) {
+		if strings.HasPrefix(s, conf.OrgScopePrefix) {
 			return invalidScope(fmt.Sprintf("scope %s cannot be requested: organisations are chosen when the person approves", s))
 		}
-		if !p.allows(s) {
+		if !models.HasScope(p.base, s) {
 			return invalidScope(fmt.Sprintf("unsupported scope: %s", s))
 		}
 	}
@@ -154,8 +145,8 @@ var errChooseOrganisations = fmt.Errorf("choose at least one organisation: send 
 // splitChoice separates a chosen scope string into its base scopes and its org: scopes.
 func splitChoice(chosen string) (base, orgs []string) {
 	for _, s := range models.ParseScopeString(chosen) {
-		if strings.HasPrefix(s, orgScopePrefix) {
-			orgs = append(orgs, strings.TrimPrefix(s, orgScopePrefix))
+		if strings.HasPrefix(s, conf.OrgScopePrefix) {
+			orgs = append(orgs, strings.TrimPrefix(s, conf.OrgScopePrefix))
 		} else {
 			base = append(base, s)
 		}
@@ -215,7 +206,7 @@ func orgScope(id string) (string, error) {
 	if err != nil || len(id) != len(u.String()) {
 		return "", fmt.Errorf("%q is not an organisation id: it must be a UUID", id)
 	}
-	return orgScopePrefix + u.String(), nil
+	return conf.OrgScopePrefix + u.String(), nil
 }
 
 // scopeToGrant is the scope an approval of auth grants. A resource with a policy takes the person's

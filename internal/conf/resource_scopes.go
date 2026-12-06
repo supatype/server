@@ -7,10 +7,14 @@ import (
 	"github.com/supatype/server/internal/origins"
 )
 
+// OrgScopePrefix starts a scope that names one organisation, org:<uuid>. A person adds these at
+// consent; a client never asks for one.
+const OrgScopePrefix = "org:"
+
 // OrgScopeMarker, written in a resource's scope list, says the resource takes organisation scopes
 // (org:<uuid>), which the person adds at consent. It is a marker in the policy and is never a scope
 // a client asks for or a grant holds.
-const OrgScopeMarker = "org:*"
+const OrgScopeMarker = OrgScopePrefix + "*"
 
 // ResourceScopes maps an RFC 8707 resource URI to the scopes that resource accepts, and so to its
 // consent policy. It is read from comma separated resource=scope|scope pairs, for example
@@ -75,7 +79,7 @@ func decodeScopeList(list string) ([]string, error) {
 			return nil, fmt.Errorf("scope list %q has an empty or malformed scope", list)
 		case seen[scope]:
 			return nil, fmt.Errorf("scope %q is listed twice", scope)
-		case strings.HasPrefix(scope, "org:") && scope != OrgScopeMarker:
+		case strings.HasPrefix(scope, OrgScopePrefix) && scope != OrgScopeMarker:
 			return nil, fmt.Errorf("scope %q is not allowed: write %s to take organisation scopes", scope, OrgScopeMarker)
 		}
 		seen[scope] = true

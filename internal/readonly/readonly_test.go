@@ -65,7 +65,7 @@ func TestAnyOtherUpstreamResponseGoesOnUnchanged(t *testing.T) {
 		"a body too large":       upstreamResponse(405, "application/json", long),
 		"an unparsable body":     upstreamResponse(500, "application/json", `{"code":`),
 	} {
-		want := readBodyOf(resp)
+		want := readBodyOf(t, resp)
 		status := resp.StatusCode
 		if err := RewriteResponse(resp); err != nil {
 			t.Fatalf("%s: %v", name, err)
@@ -73,17 +73,18 @@ func TestAnyOtherUpstreamResponseGoesOnUnchanged(t *testing.T) {
 		if resp.StatusCode != status {
 			t.Errorf("%s: status changed to %d", name, resp.StatusCode)
 		}
-		if got := readBodyOf(resp); got != want {
+		if got := readBodyOf(t, resp); got != want {
 			t.Errorf("%s: body changed", name)
 		}
 	}
 }
 
 // readBodyOf reads a body and puts it back, so the response can be read again.
-func readBodyOf(resp *http.Response) string {
-	b, _ := io.ReadAll(resp.Body)
-	resp.Body = io.NopCloser(strings.NewReader(string(b)))
-	return string(b)
+func readBodyOf(t *testing.T, resp *http.Response) string {
+	t.Helper()
+	body := readBody(t, resp)
+	resp.Body = io.NopCloser(strings.NewReader(body))
+	return body
 }
 
 func TestIsErrorFindsTheSQLStateInAWrappedError(t *testing.T) {

@@ -14,9 +14,8 @@ import (
 
 const postgrestReadOnlyBody = `{"code":"25006","details":null,"hint":null,"message":"cannot execute INSERT in a read-only transaction"}`
 
-// throughRestProxy sends one write through the proxy the REST mount builds, against a PostgREST that
-// refuses it as read-only, and returns what the caller sees.
-func throughRestProxy(t *testing.T, cfg *config.Config) (int, string) {
+// readOnlyUpstream is a PostgREST that refuses every request as read-only.
+func readOnlyUpstream(t *testing.T) *httptest.Server {
 	t.Helper()
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
@@ -24,7 +23,14 @@ func throughRestProxy(t *testing.T, cfg *config.Config) (int, string) {
 		_, _ = io.WriteString(w, postgrestReadOnlyBody)
 	}))
 	t.Cleanup(upstream.Close)
-	u, err := url.Parse(upstream.URL)
+	return upstream
+}
+
+// throughRestProxy sends one write through the proxy the REST mount builds, against a PostgREST that
+// refuses it as read-only, and returns what the caller sees.
+func throughRestProxy(t *testing.T, cfg *config.Config) (int, string) {
+	t.Helper()
+	u, err := url.Parse(readOnlyUpstream(t).URL)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -55,13 +61,7 @@ func TestASelfHostedServerPassesAReadOnlyDatabaseErrorThrough(t *testing.T) {
 
 // A GraphQL mutation reaches the same PostgREST as a REST write, so it gets the same answer.
 func TestAGraphQLMutationRefusedAsReadOnlyGetsThePlanLimitRefusal(t *testing.T) {
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		w.WriteHeader(http.StatusMethodNotAllowed)
-		_, _ = io.WriteString(w, postgrestReadOnlyBody)
-	}))
-	t.Cleanup(upstream.Close)
-	cfg := &config.Config{Mode: "managed", GraphQLURL: upstream.URL}
+	cfg := &config.Config{Mode: "managed", GraphQLURL: readOnlyUpstream(t).URL}
 	d := depsFor(t, cfg, &proxy.RouteManifest{Schema: "public"})
 
 	rec := httptest.NewRecorder()

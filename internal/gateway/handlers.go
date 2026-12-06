@@ -222,6 +222,7 @@ func buildREST(d *Deps) http.Handler {
 // restProxyHandler forwards to PostgREST, telling it which schema to use and
 // what row cap to apply.
 func restProxyHandler(d *Deps) http.Handler {
+	readOnlyRefusal := withReadOnlyRefusal(d.Config)
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		u, err := url.Parse(PostgRESTUpstream(d.ManifestFor(req), d.Config))
 		if err != nil {
@@ -234,7 +235,7 @@ func restProxyHandler(d *Deps) http.Handler {
 				headers["Prefer"] = fmt.Sprintf("max-rows=%s", maxRows)
 			}
 			return headers
-		}), withReadOnlyRefusal(d.Config)).ServeHTTP(w, req)
+		}), readOnlyRefusal).ServeHTTP(w, req)
 	})
 }
 
@@ -247,6 +248,7 @@ func restProxyHandler(d *Deps) http.Handler {
 // grants apply. The gateway never substitutes its service role key here; doing
 // so ran every GraphQL query with row security bypassed, whoever sent it.
 func buildGraphQL(d *Deps) http.Handler {
+	readOnlyRefusal := withReadOnlyRefusal(d.Config)
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		// Asked per request: the route manifest's services.graphql, when it says, else
 		// SUPATYPE_GRAPHQL_DISABLED (serviceswitch).
@@ -262,7 +264,7 @@ func buildGraphQL(d *Deps) http.Handler {
 			badGateway(w, "bad gateway")
 			return
 		}
-		upstreamProxy(u, withReadOnlyRefusal(d.Config)).ServeHTTP(w, rewriteToGraphQLRPC(req))
+		upstreamProxy(u, readOnlyRefusal).ServeHTTP(w, rewriteToGraphQLRPC(req))
 	})
 }
 

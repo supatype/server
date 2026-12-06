@@ -708,7 +708,7 @@ func (c *Config) IsManaged() bool {
 // which is a per-project gateway and the platform server. In every other mode the header is whatever
 // the caller sent, and nothing may be namespaced by it.
 func (c *Config) VerifiesTenantHeader() bool {
-	if c == nil || strings.TrimSpace(c.Mode) != "managed" {
+	if !c.IsManaged() {
 		return false
 	}
 	for _, k := range []string{c.TenantMasterSecret, c.TenantSigningKey, c.TenantHMACSecret} {

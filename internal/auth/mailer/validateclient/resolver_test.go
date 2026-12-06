@@ -111,8 +111,12 @@ const (
 	// own MX, so this must still be accepted.
 	fixtureHostAOnly = "a.dnstest.supatype.io."
 
-	// Deliberately absent. Its NXDOMAIN is the fixture, so nothing must ever
-	// be created at this name.
+	// Deliberately without an address or MX. supatype.io carries a wildcard
+	// for project hosts, and Cloudflare applies it at any depth, so a name
+	// with no records at all would answer with the load balancer. A single
+	// TXT record holds the wildcard off, and the lookup then returns no
+	// address, which the resolver reports as not found just as it would an
+	// NXDOMAIN. That TXT record must stay, and no A, AAAA or MX may be added.
 	fixtureHostAbsent = "nx.dnstest.supatype.io."
 
 	// A lookup that fails in a way that says nothing about deliverability. A
@@ -200,10 +204,10 @@ func TestLiveDNSStillMatchesTheFixture(t *testing.T) {
 			fixtureHostAOnly, len(addrs), err)
 	}
 
-	// Absent, and it has to stay that way: its NXDOMAIN is the fixture, so
-	// creating any record at this name would silently delete a test case.
+	// No address, and it has to stay that way. If its TXT record is removed,
+	// the supatype.io wildcard answers for it and this fails.
 	if _, err := net.DefaultResolver.LookupHost(ctx, fixtureHostAbsent); !isHostNotFound(err) {
-		t.Errorf("%s must not exist, but the lookup no longer says not-found: %v",
+		t.Errorf("%s must have no address, but the lookup no longer says not-found. Check its TXT record still holds off the supatype.io wildcard: %v",
 			fixtureHostAbsent, err)
 	}
 }

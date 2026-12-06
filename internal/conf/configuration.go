@@ -1660,3 +1660,10 @@ func LoadGlobalFromDirectory(dir string) (*GlobalConfiguration, error) {
 	}
 	return LoadGlobalFromEnv()
 }
+
+// HasResourcePolicy reports whether the instance restricts which resources an OAuth client may be
+// issued tokens for, by an allow-list or a scope policy. Instances with neither keep the older
+// behaviour of issuing the user audience when no resource was asked for.
+func (c *OAuthServerConfiguration) HasResourcePolicy() bool {
+	return len(c.AllowedResources) > 0 || len(c.ResourceScopes) > 0
+}

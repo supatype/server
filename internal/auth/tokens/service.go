@@ -686,6 +686,9 @@ func (s *Service) GenerateAccessToken(r *http.Request, tx *storage.Connection, p
 	if terr != nil {
 		return "", 0, terr
 	}
+	if terr := RequireResourceAudience(&config.OAuthServer, params.User.Aud, session.OAuthClientID, session.Resource); terr != nil {
+		return "", 0, terr
+	}
 	aal, amr, terr := session.CalculateAALAndAMR(params.User)
 	if terr != nil {
 		return "", 0, terr

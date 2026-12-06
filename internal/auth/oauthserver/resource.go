@@ -36,6 +36,23 @@ func checkResourceAllowed(resource string, allowed []string) error {
 	return &authorizeError{code: oAuth2ErrorInvalidTarget, message: fmt.Sprintf("resource %q is not allowed", resource)}
 }
 
+// checkResourceRequired refuses a request that names no resource, or names the user audience, on an
+// instance with a resource policy. A token with no resource carries the user audience, which the
+// gateway, auth API and PostgREST accept, so a client that could reach it would get a user token
+// outside every scope the policy sets. Instances with no policy keep today's behaviour.
+func checkResourceRequired(resource, userAud string, cfg *conf.OAuthServerConfiguration) error {
+	if !cfg.HasResourcePolicy() {
+		return nil
+	}
+	if resource == "" {
+		return &authorizeError{code: oAuth2ErrorInvalidTarget, message: "resource is required: this server issues tokens only for an allowed resource"}
+	}
+	if resource == userAud {
+		return &authorizeError{code: oAuth2ErrorInvalidTarget, message: fmt.Sprintf("resource %q is not allowed", resource)}
+	}
+	return nil
+}
+
 // checkResourcePKCE requires S256 when a resource is requested. A token bound to a resource is
 // accepted by a third party server, so the code behind it must not be exchangeable by anyone who
 // saw a plain challenge. Requests without a resource may still use plain.

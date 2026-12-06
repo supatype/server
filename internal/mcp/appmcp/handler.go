@@ -131,14 +131,24 @@ func (e *endpoint) metadata(w http.ResponseWriter, r *http.Request) {
 		mcpserver.WriteJSONError(w, http.StatusBadRequest, "bad_tenant", err.Error())
 		return
 	}
-	auth.ProtectedResourceMetadataHandler(&oauthex.ProtectedResourceMetadata{
+	auth.ProtectedResourceMetadataHandler(ProtectedResourceMetadata(p, e.names.name(r, p))).ServeHTTP(w, r)
+}
+
+// ProtectedResourceMetadata is the document RFC 9728 has a client fetch to learn the app resource,
+// its issuer and the scopes to ask for. The authorization server accepts exactly these scopes for the
+// app resource, so a client that asks for what this lists is not refused.
+func ProtectedResourceMetadata(p mcpserver.Project, name string) *oauthex.ProtectedResourceMetadata {
+	return &oauthex.ProtectedResourceMetadata{
 		Resource:               appResource(p),
 		AuthorizationServers:   []string{issuerOf(p)},
-		ScopesSupported:        []string{ScopeRead, ScopeWrite},
+		ScopesSupported:        Scopes(),
 		BearerMethodsSupported: []string{"header"},
-		ResourceName:           e.names.name(r, p),
-	}).ServeHTTP(w, r)
+		ResourceName:           name,
+	}
 }
+
+// Scopes are the scopes the app MCP advertises and its 401 challenge names.
+func Scopes() []string { return []string{ScopeRead, ScopeWrite} }
 
 // ServeHTTP is the protected endpoint. Stateless: every request is verified and gets a server built
 // for that caller, so a scope change shows in tools/list on the next call and no session outlives
@@ -158,9 +168,10 @@ func (e *endpoint) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	auth.RequireBearerToken(e.claimsVerifier(p), &auth.RequireBearerTokenOptions{
+	bearer := auth.RequireBearerToken(e.claimsVerifier(p), &auth.RequireBearerTokenOptions{
 		ResourceMetadataURL: metadataURL(p), ClockSkew: mcpserver.ClockSkew,
-	})(http.HandlerFunc(e.admitted)).ServeHTTP(w, r)
+	})(http.HandlerFunc(e.admitted))
+	mcpserver.NameScopesInChallenge(Scopes(), bearer).ServeHTTP(w, r)
 }
 
 // bearerOf reads a bearer token from the Authorization header.
@@ -312,7 +323,7 @@ func (e *endpoint) serverFor(r *http.Request) *sdk.Server {
 func writeRefusal(w http.ResponseWriter, p mcpserver.Project, err error) {
 	switch {
 	case errors.Is(err, mcpserver.ErrTokenRefused):
-		w.Header().Set("WWW-Authenticate", fmt.Sprintf("Bearer resource_metadata=%q", metadataURL(p)))
+		w.Header().Set("WWW-Authenticate", mcpserver.Challenge(metadataURL(p), Scopes()))
 		mcpserver.WriteJSONError(w, http.StatusUnauthorized, "invalid_token", err.Error())
 	case errors.Is(err, mcpserver.ErrProjectPaused):
 		mcpserver.WriteJSONError(w, http.StatusServiceUnavailable, "project_paused", mcpserver.ErrProjectPaused.Error())

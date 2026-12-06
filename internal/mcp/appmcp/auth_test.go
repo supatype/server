@@ -12,7 +12,7 @@ import (
 
 const initializeBody = `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}`
 
-const wantChallenge = `Bearer resource_metadata="` + testOrigin + `/.well-known/oauth-protected-resource/mcp/v1"`
+const wantChallenge = `Bearer resource_metadata="` + testOrigin + `/.well-known/oauth-protected-resource/mcp/v1", scope="mcp:read mcp:write"`
 
 func rawPost(t *testing.T, url, authorization string) *http.Response {
 	t.Helper()

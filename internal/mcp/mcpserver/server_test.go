@@ -92,13 +92,14 @@ func postBody(t *testing.T, url, authorization string, h http.Header, body strin
 }
 
 func challengeFor(tenant Tenant) string {
-	return `Bearer resource_metadata="` + projectOf(tenant).MetadataURL() + `"`
+	return `Bearer resource_metadata="` + projectOf(tenant).MetadataURL() + `", scope="profile email phone"`
 }
 
 type metadataDoc struct {
 	Resource             string   `json:"resource"`
 	AuthorizationServers []string `json:"authorization_servers"`
 	BearerMethods        []string `json:"bearer_methods_supported"`
+	ScopesSupported      []string `json:"scopes_supported"`
 }
 
 func getMetadata(t *testing.T, url string, tenant Tenant) (int, metadataDoc) {
@@ -129,6 +130,9 @@ func TestProtectedResourceMetadataIsPerTenant(t *testing.T) {
 			}
 			if len(doc.AuthorizationServers) != 1 || doc.AuthorizationServers[0] != p.Issuer {
 				t.Fatalf("%s %s: authorization_servers = %v", path, tenant, doc.AuthorizationServers)
+			}
+			if strings.Join(doc.ScopesSupported, " ") != "profile email phone" {
+				t.Fatalf("%s: scopes_supported = %v", path, doc.ScopesSupported)
 			}
 			if len(doc.BearerMethods) != 1 || doc.BearerMethods[0] != "header" {
 				t.Fatalf("%s: bearer methods = %v", path, doc.BearerMethods)

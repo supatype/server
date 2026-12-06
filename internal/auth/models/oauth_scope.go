@@ -78,3 +78,17 @@ const (
 func IsMCPScope(scope string) bool {
 	return scope == ScopeMCPRead || scope == ScopeMCPWrite
 }
+
+// ResourceScopesWithoutIDToken are the scopes accepted for a resource that is not the app MCP, less
+// openid. Asking for openid makes the token endpoint mint an ID token, which a project that signs
+// with a shared secret cannot do, so a resource that advertises scopes leaves it out. It is built from
+// SupportedOAuthScopes, so the list cannot drift from what the authorization server accepts.
+func ResourceScopesWithoutIDToken() []string {
+	scopes := make([]string, 0, len(SupportedOAuthScopes))
+	for _, scope := range SupportedOAuthScopes {
+		if scope != ScopeOpenID {
+			scopes = append(scopes, scope)
+		}
+	}
+	return scopes
+}

@@ -17,7 +17,7 @@ func RequireResourceAudience(cfg *conf.OAuthServerConfiguration, userAud string,
 	if !cfg.HasResourcePolicy() || clientID == nil || *clientID == uuid.Nil {
 		return nil
 	}
-	if resource == nil || *resource == "" || *resource == userAud {
+	if !NamesResource(userAud, resource) {
 		return apierrors.NewOAuthError("invalid_target", "this server issues OAuth client tokens only for an allowed resource")
 	}
 	return nil

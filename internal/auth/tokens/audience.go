@@ -12,8 +12,16 @@ import "github.com/golang-jwt/jwt/v5"
 // (Decision-MCP-Token-Passthrough-2026-11-28, step zero). A refresh of that session reads the same
 // session resource, so it stays narrow.
 func AccessTokenAudience(userAud string, resource *string) jwt.ClaimStrings {
-	if resource == nil || *resource == "" || *resource == userAud {
+	if !NamesResource(userAud, resource) {
 		return jwt.ClaimStrings{userAud}
 	}
 	return jwt.ClaimStrings{*resource}
+}
+
+// NamesResource reports whether resource names a real RFC 8707 resource: it is set, not empty, and not
+// the user audience. A resource equal to the user audience names no resource, because a token for it
+// is a user token. The access token audience, the issuance guard and the authorize check all use this
+// one rule.
+func NamesResource(userAud string, resource *string) bool {
+	return resource != nil && *resource != "" && *resource != userAud
 }

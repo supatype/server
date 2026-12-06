@@ -61,3 +61,24 @@ func TestCheckResourceRequired(t *testing.T) {
 	require.NoError(t, checkResourceRequired("", "authenticated", none), "no policy keeps today's behaviour")
 	require.NoError(t, checkResourceRequired("authenticated", "authenticated", none))
 }
+
+// checkResource runs the required, user-audience and allow-list steps in that order, so the
+// first reason a request fails is the one reported.
+func TestCheckResourceRunsEveryStepInOrder(t *testing.T) {
+	const mcp = "https://mcp.example.com/mcp"
+	cfg := &conf.OAuthServerConfiguration{AllowedResources: []string{mcp}}
+
+	require.NoError(t, checkResource(mcp, "authenticated", cfg))
+	for resource, want := range map[string]string{
+		"":                         "resource is required: this server issues tokens only for an allowed resource",
+		"authenticated":            `resource "authenticated" is not allowed`,
+		"https://evil.example.com": `resource "https://evil.example.com" is not allowed`,
+	} {
+		err := checkResource(resource, "authenticated", cfg)
+		var authzErr *authorizeError
+		require.True(t, errors.As(err, &authzErr), "resource %q", resource)
+		require.Equal(t, "invalid_target", authzErr.code)
+		require.Equal(t, want, authzErr.message)
+	}
+	require.NoError(t, checkResource("", "authenticated", &conf.OAuthServerConfiguration{}), "no policy keeps today's behaviour")
+}

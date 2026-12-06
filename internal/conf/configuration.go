@@ -1664,6 +1664,10 @@ func LoadGlobalFromDirectory(dir string) (*GlobalConfiguration, error) {
 // HasResourcePolicy reports whether the instance restricts which resources an OAuth client may be
 // issued tokens for, by an allow-list or a scope policy. Instances with neither keep the older
 // behaviour of issuing the user audience when no resource was asked for.
+//
+// Validate already requires AllowedResources whenever ResourceScopes is set, so at load the second
+// clause adds nothing. It stays for configurations built without Validate (tests, embedded use), so a
+// scope policy alone still switches the policy on; Validate is what guarantees the pairing at load.
 func (c *OAuthServerConfiguration) HasResourcePolicy() bool {
 	return len(c.AllowedResources) > 0 || len(c.ResourceScopes) > 0
 }

@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/supatype/server/internal/auth/models"
+	"github.com/supatype/server/internal/auth/tokens"
 	"github.com/supatype/server/internal/conf"
 )
 
@@ -22,8 +23,8 @@ type authorizeError struct {
 
 func (e *authorizeError) Error() string { return e.message }
 
-// checkResourceAllowed refuses a resource that is not in the allow-list. An empty list allows any
-// resource, so deployments that never configured one keep their behaviour.
+// checkResourceAllowed is the allow-list step of checkResource. It refuses a resource that is not in
+// the list. An empty list allows any resource, so deployments that never configured one keep their behaviour.
 func checkResourceAllowed(resource string, allowed []string) error {
 	if resource == "" || len(allowed) == 0 {
 		return nil
@@ -41,16 +42,23 @@ func checkResourceAllowed(resource string, allowed []string) error {
 // gateway, auth API and PostgREST accept, so a client that could reach it would get a user token
 // outside every scope the policy sets. Instances with no policy keep today's behaviour.
 func checkResourceRequired(resource, userAud string, cfg *conf.OAuthServerConfiguration) error {
-	if !cfg.HasResourcePolicy() {
+	if !cfg.HasResourcePolicy() || tokens.NamesResource(userAud, &resource) {
 		return nil
 	}
 	if resource == "" {
 		return &authorizeError{code: oAuth2ErrorInvalidTarget, message: "resource is required: this server issues tokens only for an allowed resource"}
 	}
-	if resource == userAud {
-		return &authorizeError{code: oAuth2ErrorInvalidTarget, message: fmt.Sprintf("resource %q is not allowed", resource)}
+	return &authorizeError{code: oAuth2ErrorInvalidTarget, message: fmt.Sprintf("resource %q is not allowed", resource)}
+}
+
+// checkResource is the whole resource check at authorize: on an instance with a resource policy the
+// resource must be present and must not be the user audience, and whenever an allow-list is set it
+// must be on it. The steps run in that order so the first reason a request fails is the one reported.
+func checkResource(resource, userAud string, cfg *conf.OAuthServerConfiguration) error {
+	if err := checkResourceRequired(resource, userAud, cfg); err != nil {
+		return err
 	}
-	return nil
+	return checkResourceAllowed(resource, cfg.AllowedResources)
 }
 
 // checkResourcePKCE requires S256 when a resource is requested. A token bound to a resource is

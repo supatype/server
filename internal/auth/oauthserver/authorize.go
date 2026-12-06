@@ -490,10 +490,7 @@ func (s *Server) validateRemainingAuthorizeParams(params *AuthorizeParams) error
 	if err := s.validateResourceParam(params.Resource); err != nil {
 		return err
 	}
-	if err := checkResourceRequired(params.Resource, s.config.JWT.Aud, &s.config.OAuthServer); err != nil {
-		return err
-	}
-	if err := checkResourceAllowed(params.Resource, s.config.OAuthServer.AllowedResources); err != nil {
+	if err := checkResource(params.Resource, s.config.JWT.Aud, &s.config.OAuthServer); err != nil {
 		return err
 	}
 	if err := checkAppResourceHost(params.Resource, s.config.OAuthServer.AllowedResources, s.config.API.ExternalURL); err != nil {

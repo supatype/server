@@ -665,6 +665,9 @@ func (s *Service) RefreshTokenGrant(ctx context.Context, db *storage.Connection,
 // authorised for a resource (an MCP sign-in) gets the shorter OAuthExp; every other session keeps
 // Exp. An unset OAuthExp falls back to the default, so a config built without LoadGlobal still
 // gets the short lifetime.
+//
+// Unlike NamesResource this treats only nil or empty as "no resource": a resource equal to the user
+// audience keeps the ordinary lifetime on purpose, as it is issued the ordinary user token.
 func AccessTokenLifetime(jwtCfg *conf.JWTConfiguration, resource *string) int {
 	if resource == nil || *resource == "" {
 		return jwtCfg.Exp

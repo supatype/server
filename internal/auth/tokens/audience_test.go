@@ -75,3 +75,10 @@ func TestRequireResourceAudience(t *testing.T) {
 		require.Equal(t, c.wantErr, err != nil, c.name)
 	}
 }
+
+func TestNamesResource(t *testing.T) {
+	require.False(t, NamesResource("authenticated", nil))
+	require.False(t, NamesResource("authenticated", strPtr("")))
+	require.False(t, NamesResource("authenticated", strPtr("authenticated")))
+	require.True(t, NamesResource("authenticated", strPtr("https://mcp.example.com/mcp")))
+}

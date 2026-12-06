@@ -3,6 +3,7 @@ package platform
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sirupsen/logrus"
+	logtest "github.com/sirupsen/logrus/hooks/test"
 	"github.com/supatype/server/internal/config"
 	"github.com/supatype/server/internal/data/keyspace"
 	"github.com/supatype/server/internal/platform/controlplane"
@@ -484,14 +487,53 @@ func TestRefusalLogIsThrottled(t *testing.T) {
 	}
 }
 
+// captureLogs records every log entry, debug included, for the test.
+func captureLogs(t *testing.T) *logtest.Hook {
+	t.Helper()
+	level := logrus.GetLevel()
+	logrus.SetLevel(logrus.DebugLevel)
+	hook := logtest.NewGlobal()
+	t.Cleanup(func() {
+		hook.Reset()
+		logrus.SetLevel(level)
+	})
+	return hook
+}
+
+// A refusal is logged at warn, once per interval; any other failure stays at
+// debug, since it heals by itself.
+func TestRefusalLogLevels(t *testing.T) {
+	hook := captureLogs(t)
+	var l refusalLog
+
+	l.report("activity touch", errors.New("controlplane: activity touch returned 500"))
+	if e := hook.LastEntry(); e == nil || e.Level != logrus.DebugLevel {
+		t.Fatalf("a transient failure should log at debug, got %v", e)
+	}
+
+	refused := fmt.Errorf("%w: activity touch returned 403", controlplane.ErrRefused)
+	l.report("activity touch", refused)
+	if e := hook.LastEntry(); e == nil || e.Level != logrus.WarnLevel {
+		t.Fatalf("a refusal should log at warn, got %v", e)
+	}
+	before := len(hook.AllEntries())
+	l.report("activity touch", refused)
+	if len(hook.AllEntries()) != before {
+		t.Error("a second refusal inside the interval was logged again")
+	}
+}
+
 // New wires the org cache's failures to the refusal log, so a refused org
 // lookup (the MAU tally's first step) is not silent either.
-func TestNewReportsOrgLookupFailures(t *testing.T) {
+func TestNewReportsOrgLookupRefusalAtWarn(t *testing.T) {
+	hook := captureLogs(t)
 	cfg := &config.Config{ManagedProjectRef: "proj-1"}
 	_ = cfg.CloudActivityEnabled.Decode("true")
 	g := New(cfg, &recordingStore{})
 	defer g.Close()
-	if g.orgs.OnFailure == nil {
-		t.Error("the org cache's failures go nowhere")
+
+	g.orgs.OnFailure("proj-1", fmt.Errorf("%w: org lookup returned 403", controlplane.ErrRefused))
+	if e := hook.LastEntry(); e == nil || e.Level != logrus.WarnLevel {
+		t.Fatalf("a refused org lookup should log at warn, got %v", e)
 	}
 }

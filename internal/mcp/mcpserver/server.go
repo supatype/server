@@ -3,7 +3,6 @@ package mcpserver
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net/http"
 	"time"
 
@@ -76,9 +75,10 @@ func mcpEndpoint(d Deps) http.Handler {
 			http.NotFound(w, r)
 			return
 		}
-		auth.RequireBearerToken(claimsVerifier(p, d.Clock), &auth.RequireBearerTokenOptions{
+		bearer := auth.RequireBearerToken(claimsVerifier(p, d.Clock), &auth.RequireBearerTokenOptions{
 			ResourceMetadataURL: p.MetadataURL(), ClockSkew: clockSkew,
-		})(verified).ServeHTTP(w, r)
+		})(verified)
+		NameScopesInChallenge(StudioScopes(), bearer).ServeHTTP(w, r)
 	})
 }
 
@@ -120,7 +120,7 @@ func requireCaller(v CallerVerifier, next http.Handler) http.Handler {
 func writeRefusal(w http.ResponseWriter, p Project, err error) {
 	switch {
 	case errors.Is(err, ErrTokenRefused):
-		w.Header().Set("WWW-Authenticate", fmt.Sprintf("Bearer resource_metadata=%q", p.MetadataURL()))
+		w.Header().Set("WWW-Authenticate", Challenge(p.MetadataURL(), StudioScopes()))
 		writeJSONError(w, http.StatusUnauthorized, "invalid_token", err.Error())
 	case errors.Is(err, ErrNotMember):
 		writeJSONError(w, http.StatusForbidden, "not_a_member", err.Error())

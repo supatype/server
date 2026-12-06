@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -23,6 +24,16 @@ import (
 	"github.com/supatype/server/internal/auth/shared"
 	"github.com/supatype/server/internal/conf"
 )
+
+// distinctOrgScopes is n different org: scopes. Repeats of one id collapse to a single scope, so only
+// distinct ids can push a grant past the length the consent column holds.
+func distinctOrgScopes(n int) string {
+	scopes := make([]string, n)
+	for i := range scopes {
+		scopes[i] = fmt.Sprintf("org:00000000-0000-4000-8000-%012d", i)
+	}
+	return strings.Join(scopes, " ")
+}
 
 const flowVerifier = "a-code-verifier-that-is-long-enough-to-be-used-for-pkce-0123456789"
 
@@ -136,7 +147,7 @@ func (ts *OAuthClientTestSuite) TestConsentRefusals() {
 		"no organisation":        strPtr("mcp:read"),
 		"malformed organisation": strPtr("mcp:read org:nope"),
 		"no base scope":          strPtr("org:" + orgA),
-		"too long":               strPtr("mcp:read " + strings.Repeat("org:"+orgA+" ", 60)),
+		"too long":               strPtr("mcp:read " + distinctOrgScopes(60)),
 	}
 	for name, scope := range cases {
 		authz := ts.pendingFlowAuthorization(user, client, platformResource, "mcp:read mcp:write")

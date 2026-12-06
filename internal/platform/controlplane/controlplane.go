@@ -13,6 +13,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -33,6 +34,20 @@ func Sign(secret, method, path string, now time.Time) (timestamp, signature stri
 	mac := hmac.New(sha256.New, []byte(secret))
 	_, _ = mac.Write([]byte(payload))
 	return timestamp, "v1=" + hex.EncodeToString(mac.Sum(nil))
+}
+
+// ErrRefused marks a call the control plane refused (401 or 403): the signature
+// was missing or not one it accepts. Unlike a slow or unreachable control plane,
+// that does not heal by itself, and every call after it is lost the same way.
+var ErrRefused = errors.New("controlplane: refused")
+
+// statusError describes a call that did not succeed, wrapping ErrRefused when
+// the control plane refused it.
+func statusError(what string, code int) error {
+	if code == http.StatusUnauthorized || code == http.StatusForbidden {
+		return fmt.Errorf("%w: %s returned %d", ErrRefused, what, code)
+	}
+	return fmt.Errorf("controlplane: %s returned %d", what, code)
 }
 
 // Client calls the control plane's internal API.
@@ -83,7 +98,7 @@ func (c *Client) TouchActivity(ctx context.Context, tenantID string) error {
 	}
 	defer drain(res)
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
-		return fmt.Errorf("controlplane: activity touch returned %d", res.StatusCode)
+		return statusError("activity touch", res.StatusCode)
 	}
 	return nil
 }
@@ -100,7 +115,7 @@ func (c *Client) OrgFor(ctx context.Context, projectRef string) (string, error) 
 	}
 	defer drain(res)
 	if res.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("controlplane: org lookup returned %d", res.StatusCode)
+		return "", statusError("org lookup", res.StatusCode)
 	}
 	var body struct {
 		OrgID string `json:"org_id"`
@@ -143,6 +158,9 @@ type OrgCache struct {
 	NegativeTTL time.Duration
 	// Now is overridable for tests.
 	Now func() time.Time
+	// OnFailure, when set, is told of each lookup that failed. A failure is
+	// cached, so it is told at most once per NegativeTTL for a project.
+	OnFailure func(projectRef string, err error)
 
 	mu      sync.RWMutex
 	entries map[string]orgEntry
@@ -190,6 +208,9 @@ func (c *OrgCache) Resolve(ctx context.Context, projectRef string) (string, bool
 	orgID, err := c.Lookup.OrgFor(ctx, projectRef)
 	c.remember(projectRef, orgID, err == nil)
 	if err != nil {
+		if c.OnFailure != nil {
+			c.OnFailure(projectRef, err)
+		}
 		return "", false
 	}
 	return orgID, true

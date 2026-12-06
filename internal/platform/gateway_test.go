@@ -467,3 +467,31 @@ func (failingStore) Layout() keyspace.KeyLayout { return keyspace.LayoutLegacy }
 func (failingStore) AddToExpiringSet(context.Context, string, string, time.Time) error {
 	return fmt.Errorf("keyspace unavailable")
 }
+
+// A refusal is logged at most once per refusalWarnEvery, so a gateway refused
+// on every request says so without flooding its log.
+func TestRefusalLogIsThrottled(t *testing.T) {
+	var l refusalLog
+	start := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
+	if !l.due(start) {
+		t.Fatal("the first refusal must be logged")
+	}
+	if l.due(start.Add(refusalWarnEvery - time.Second)) {
+		t.Error("a refusal inside the interval must not be logged again")
+	}
+	if !l.due(start.Add(refusalWarnEvery)) {
+		t.Error("a refusal after the interval must be logged")
+	}
+}
+
+// New wires the org cache's failures to the refusal log, so a refused org
+// lookup (the MAU tally's first step) is not silent either.
+func TestNewReportsOrgLookupFailures(t *testing.T) {
+	cfg := &config.Config{ManagedProjectRef: "proj-1"}
+	_ = cfg.CloudActivityEnabled.Decode("true")
+	g := New(cfg, &recordingStore{})
+	defer g.Close()
+	if g.orgs.OnFailure == nil {
+		t.Error("the org cache's failures go nowhere")
+	}
+}

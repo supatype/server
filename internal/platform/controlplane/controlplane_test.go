@@ -310,3 +310,34 @@ func TestOrgForOnAnUnreachableControlPlane(t *testing.T) {
 		t.Error("want an error")
 	}
 }
+
+// A refusal (401 or 403) is told apart from a transient failure, so the gateway
+// can say so loudly: a refused gateway loses every activity touch and MAU tally.
+func TestRefusalIsMarked(t *testing.T) {
+	for _, code := range []int{http.StatusUnauthorized, http.StatusForbidden} {
+		c := newClient(t, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(code) })
+		if err := c.TouchActivity(context.Background(), "proj"); !errors.Is(err, ErrRefused) {
+			t.Errorf("activity %d: err = %v, want ErrRefused", code, err)
+		}
+		if _, err := c.OrgFor(context.Background(), "proj"); !errors.Is(err, ErrRefused) {
+			t.Errorf("org %d: err = %v, want ErrRefused", code, err)
+		}
+	}
+	c := newClient(t, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusInternalServerError) })
+	if err := c.TouchActivity(context.Background(), "proj"); err == nil || errors.Is(err, ErrRefused) {
+		t.Errorf("a 500 is a failure but not a refusal: %v", err)
+	}
+}
+
+// OnFailure hears each failed lookup once, not each cached repeat of it.
+func TestOrgCacheReportsFailuresOnce(t *testing.T) {
+	lookup := &countingLookup{err: ErrRefused}
+	var told []error
+	cache := &OrgCache{Lookup: lookup, Now: fixedNow, OnFailure: func(_ string, err error) { told = append(told, err) }}
+	for i := 0; i < 5; i++ {
+		cache.Resolve(context.Background(), "proj")
+	}
+	if len(told) != 1 || !errors.Is(told[0], ErrRefused) {
+		t.Errorf("told %v, want the one refusal", told)
+	}
+}

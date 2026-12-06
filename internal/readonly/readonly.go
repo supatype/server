@@ -21,12 +21,13 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
 const (
 	// SQLState is read_only_sql_transaction.
-	SQLState = "25006"
+	SQLState = pgerrcode.ReadOnlySQLTransaction
 	// Code is the error code of the refusal, the control plane's own.
 	Code = "database_limit_reached"
 	// Status is the HTTP status of the refusal, the control plane's own.

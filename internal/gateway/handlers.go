@@ -57,7 +57,8 @@ func devServerProxy(u *url.URL) http.Handler {
 	return proxy.DevServerProxy(u, upstreamOpts())
 }
 
-// withReadOnlyRefusal makes an upstream PostgREST's read-only refusal (25006) the plan limit answer.
+// withReadOnlyRefusal makes an upstream PostgREST's read-only refusal (25006) the plan limit answer, for
+// every mount that writes through PostgREST (REST and GraphQL).
 // Only a Cloud server applies it: a self-hosted one has no allowance to name.
 func withReadOnlyRefusal(cfg *config.Config) func(*proxy.ProxyOpts) {
 	return func(o *proxy.ProxyOpts) {
@@ -261,7 +262,7 @@ func buildGraphQL(d *Deps) http.Handler {
 			badGateway(w, "bad gateway")
 			return
 		}
-		upstreamProxy(u).ServeHTTP(w, rewriteToGraphQLRPC(req))
+		upstreamProxy(u, withReadOnlyRefusal(d.Config)).ServeHTTP(w, rewriteToGraphQLRPC(req))
 	})
 }
 

@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/supatype/server/internal/config"
+	"github.com/supatype/server/internal/proxy"
 )
 
 const postgrestReadOnlyBody = `{"code":"25006","details":null,"hint":null,"message":"cannot execute INSERT in a read-only transaction"}`
@@ -49,5 +50,23 @@ func TestASelfHostedServerPassesAReadOnlyDatabaseErrorThrough(t *testing.T) {
 		if status != http.StatusMethodNotAllowed || body != postgrestReadOnlyBody {
 			t.Errorf("mode %q: got %d %s, want PostgREST's own answer", mode, status, body)
 		}
+	}
+}
+
+// A GraphQL mutation reaches the same PostgREST as a REST write, so it gets the same answer.
+func TestAGraphQLMutationRefusedAsReadOnlyGetsThePlanLimitRefusal(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		_, _ = io.WriteString(w, postgrestReadOnlyBody)
+	}))
+	t.Cleanup(upstream.Close)
+	cfg := &config.Config{Mode: "managed", GraphQLURL: upstream.URL}
+	d := depsFor(t, cfg, &proxy.RouteManifest{Schema: "public"})
+
+	rec := httptest.NewRecorder()
+	buildGraphQL(d).ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/graphql/v1", strings.NewReader(`{"query":"mutation { x }"}`)))
+	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), `"error":"database_limit_reached"`) {
+		t.Fatalf("got %d %s, want the 403 plan limit refusal", rec.Code, rec.Body.String())
 	}
 }

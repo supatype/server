@@ -21,6 +21,7 @@ import (
 	"github.com/supatype/server/internal/platformproxy"
 	"github.com/supatype/server/internal/proxy"
 	"github.com/supatype/server/internal/publicenv"
+	"github.com/supatype/server/internal/readonly"
 	"github.com/supatype/server/internal/restcache"
 	"github.com/supatype/server/internal/serviceswitch"
 	"github.com/supatype/server/internal/sqlrunner"
@@ -54,6 +55,17 @@ func upstreamProxy(u *url.URL, opts ...func(*proxy.ProxyOpts)) http.Handler {
 // carries its WebSocket upgrades and names the server localhost.
 func devServerProxy(u *url.URL) http.Handler {
 	return proxy.DevServerProxy(u, upstreamOpts())
+}
+
+// withReadOnlyRefusal makes an upstream PostgREST's read-only refusal (25006) the plan limit answer, for
+// every mount that writes through PostgREST (REST and GraphQL).
+// Only a Cloud server applies it: a self-hosted one has no allowance to name.
+func withReadOnlyRefusal(cfg *config.Config) func(*proxy.ProxyOpts) {
+	return func(o *proxy.ProxyOpts) {
+		if cfg.IsManaged() {
+			o.ModifyResponse = readonly.RewriteResponse
+		}
+	}
 }
 
 // withHeaders adds request headers to an upstream proxy.
@@ -210,6 +222,7 @@ func buildREST(d *Deps) http.Handler {
 // restProxyHandler forwards to PostgREST, telling it which schema to use and
 // what row cap to apply.
 func restProxyHandler(d *Deps) http.Handler {
+	readOnlyRefusal := withReadOnlyRefusal(d.Config)
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		u, err := url.Parse(PostgRESTUpstream(d.ManifestFor(req), d.Config))
 		if err != nil {
@@ -222,7 +235,7 @@ func restProxyHandler(d *Deps) http.Handler {
 				headers["Prefer"] = fmt.Sprintf("max-rows=%s", maxRows)
 			}
 			return headers
-		})).ServeHTTP(w, req)
+		}), readOnlyRefusal).ServeHTTP(w, req)
 	})
 }
 
@@ -235,6 +248,7 @@ func restProxyHandler(d *Deps) http.Handler {
 // grants apply. The gateway never substitutes its service role key here; doing
 // so ran every GraphQL query with row security bypassed, whoever sent it.
 func buildGraphQL(d *Deps) http.Handler {
+	readOnlyRefusal := withReadOnlyRefusal(d.Config)
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		// Asked per request: the route manifest's services.graphql, when it says, else
 		// SUPATYPE_GRAPHQL_DISABLED (serviceswitch).
@@ -250,7 +264,7 @@ func buildGraphQL(d *Deps) http.Handler {
 			badGateway(w, "bad gateway")
 			return
 		}
-		upstreamProxy(u).ServeHTTP(w, rewriteToGraphQLRPC(req))
+		upstreamProxy(u, readOnlyRefusal).ServeHTTP(w, rewriteToGraphQLRPC(req))
 	})
 }
 

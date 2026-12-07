@@ -43,6 +43,10 @@ type ProxyOpts struct {
 	// OnError, when set, answers every upstream failure (a timeout, a reset, a refused dial) in
 	// place of the bare 502 ReverseProxy writes, and takes precedence over Unreachable.
 	OnError func(w http.ResponseWriter, req *http.Request, err error)
+
+	// ModifyResponse, when set, sees every upstream response after the CORS headers are stripped, and
+	// may change it. An error it returns is handled as any upstream failure.
+	ModifyResponse func(resp *http.Response) error
 }
 
 // DevServerProxy proxies HTTP and WebSocket requests to a developer's app
@@ -210,6 +214,9 @@ func New(target *url.URL, opts ProxyOpts) http.Handler {
 		resp.Header.Del("Access-Control-Expose-Headers")
 		resp.Header.Del("Access-Control-Allow-Credentials")
 		resp.Header.Del("Access-Control-Max-Age")
+		if opts.ModifyResponse != nil {
+			return opts.ModifyResponse(resp)
+		}
 		return nil
 	}
 

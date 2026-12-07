@@ -699,12 +699,17 @@ func (c *Config) validateStudioRole() error {
 	return nil
 }
 
+// IsManaged reports whether this server runs as part of Supatype Cloud (Mode=managed).
+func (c *Config) IsManaged() bool {
+	return c != nil && strings.TrimSpace(c.Mode) == "managed"
+}
+
 // VerifiesTenantHeader reports whether this server checks the signature Kong puts beside
 // X-Supatype-Tenant before it serves a request: managed mode with any tenant signing material set,
 // which is a per-project gateway and the platform server. In every other mode the header is whatever
 // the caller sent, and nothing may be namespaced by it.
 func (c *Config) VerifiesTenantHeader() bool {
-	if c == nil || strings.TrimSpace(c.Mode) != "managed" {
+	if !c.IsManaged() {
 		return false
 	}
 	for _, k := range []string{c.TenantMasterSecret, c.TenantSigningKey, c.TenantHMACSecret} {

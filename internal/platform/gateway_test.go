@@ -523,6 +523,22 @@ func TestRefusalLogLevels(t *testing.T) {
 	}
 }
 
+// New wires the hold cache's failures to the refusal log too: the gateway lets
+// everyone in when the check fails, so a refused check would otherwise mean an
+// organisation over its allowance is never held, and nothing shows it.
+func TestNewReportsSignInHoldRefusalAtWarn(t *testing.T) {
+	hook := captureLogs(t)
+	cfg := &config.Config{ManagedProjectRef: "proj-1"}
+	_ = cfg.CloudActivityEnabled.Decode("true")
+	g := New(cfg, &recordingStore{})
+	defer g.Close()
+
+	g.holds.OnFailure("proj-1", fmt.Errorf("%w: sign-in hold returned 403", controlplane.ErrRefused))
+	if e := hook.LastEntry(); e == nil || e.Level != logrus.WarnLevel {
+		t.Fatalf("a refused hold check should log at warn, got %v", e)
+	}
+}
+
 // New wires the org cache's failures to the refusal log, so a refused org
 // lookup (the MAU tally's first step) is not silent either.
 func TestNewReportsOrgLookupRefusalAtWarn(t *testing.T) {

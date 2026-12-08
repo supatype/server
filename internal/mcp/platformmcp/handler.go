@@ -111,7 +111,7 @@ func endpoint(d Deps) http.Handler {
 	challenge := mcpserver.Challenge(MetadataURL(d.Resource), Scopes())
 	held := holdUntilChecked(stream, challenge)
 	bearer := auth.RequireBearerToken(claimsVerifier(d.Resource, d.Issuer, d.Clock), &auth.RequireBearerTokenOptions{
-		ResourceMetadataURL: MetadataURL(d.Resource), ClockSkew: clockSkew,
+		ResourceMetadataURL: MetadataURL(d.Resource), ClockSkew: clockSkew, AllowMissingExpiration: true,
 	})(held)
 	return mcpserver.NameScopesInChallenge(Scopes(), bearer)
 }

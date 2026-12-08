@@ -2,9 +2,12 @@ package platformmcp
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/http"
+	"regexp"
 	"strings"
 	"time"
 
@@ -33,22 +36,39 @@ type accessClaims struct {
 }
 
 // identity is who the pre-check says is calling. Until the control plane answers, it is only what
-// the token claims: nothing about it is verified here.
+// the token claims: nothing about it is verified here. Sub is empty for an opaque token, which
+// carries no claims the MCP can read. Key is a hash of the raw token, never of a claim, so a forged
+// token can only use up its own in-flight slots.
 type identity struct {
 	Sub      string
 	ClientID string
 	Token    string
+	Key      string
+}
+
+// opaqueToken is the shape of an access token Cloud issues as an opaque string: spt_ and 40 hex
+// characters. It mirrors isAccessTokenFormat in the control plane.
+var opaqueToken = regexp.MustCompile("^spt_[0-9a-f]{40}$")
+
+// tokenKey is the in-flight limiter key of a bearer: the hex sha256 of the raw token.
+func tokenKey(raw string) string {
+	sum := sha256.Sum256([]byte(raw))
+	return hex.EncodeToString(sum[:])
 }
 
 const identityExtra = "identity"
 
 // claimsVerifier is the bearer check. It reads the token's claims without checking the signature,
 // which is the control plane's job on every call, and refuses a token that was not issued for this
-// resource by this issuer, has expired, names nobody, or carries neither MCP scope. It makes no call,
-// so a refusal costs nothing upstream. A refusal wraps auth.ErrInvalidToken, which the SDK answers
+// resource by this issuer, has expired, names nobody, or carries neither MCP scope. An opaque spt_
+// token has no claims to read, so it skips that check and is forwarded for the control plane to
+// decide. It makes no call, so a refusal costs nothing upstream. A refusal wraps auth.ErrInvalidToken, which the SDK answers
 // with 401 and the metadata challenge.
 func claimsVerifier(resource, issuer string, now func() time.Time) auth.TokenVerifier {
 	return func(_ context.Context, raw string, _ *http.Request) (*auth.TokenInfo, error) {
+		if opaqueToken.MatchString(raw) {
+			return &auth.TokenInfo{Extra: map[string]any{identityExtra: identity{Token: raw, Key: tokenKey(raw)}}}, nil
+		}
 		claims, err := checkClaims(raw, resource, issuer, now())
 		if err != nil {
 			return nil, fmt.Errorf("%w: %v", auth.ErrInvalidToken, err)
@@ -57,7 +77,7 @@ func claimsVerifier(resource, issuer string, now func() time.Time) auth.TokenVer
 			Expiration: claims.ExpiresAt.Time,
 			UserID:     claims.Subject,
 			Scopes:     strings.Fields(claims.Scope),
-			Extra:      map[string]any{identityExtra: identity{Sub: claims.Subject, ClientID: claims.ClientID, Token: raw}},
+			Extra:      map[string]any{identityExtra: identity{Sub: claims.Subject, ClientID: claims.ClientID, Token: raw, Key: tokenKey(raw)}},
 		}, nil
 	}
 }

@@ -150,7 +150,7 @@ func account[In, Out, T any](e toolEnv, tool string, route func(In) (string, err
 			entry.Duration = e.clock().Sub(start)
 			e.audit.Record(entry)
 		}()
-		release, admitted := e.limit.Acquire(e.id.Sub)
+		release, admitted := e.limit.Acquire(e.id.Key)
 		if !admitted {
 			entry.Result = mcpserver.ResultThrottled
 			return toolError(errors.New(mcpserver.BusyMessage)), out, nil
@@ -176,7 +176,7 @@ func lookup[In, T any](ctx context.Context, e toolEnv, in In, route func(In) (st
 	if subject != "" {
 		entry.Sub = subject
 	}
-	if err == nil && subject != e.id.Sub {
+	if err == nil && (subject == "" || (e.id.Sub != "" && subject != e.id.Sub)) {
 		err = refusal{denied: true, message: "The account service did not confirm who you are as the signed-in user. Ask the user to reconnect."}
 	}
 	if err != nil {

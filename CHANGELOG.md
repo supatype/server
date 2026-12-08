@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.15.0](https://github.com/supatype/server/compare/v2.14.0...v2.15.0) (2026-12-08)
+
+
+### Features
+
+* **mcp:** platform MCP with account tools for mcp.supatype.com ([#175](https://github.com/supatype/server/issues/175)) ([2e0ded3](https://github.com/supatype/server/commit/2e0ded307f4dfc2f81315871d80c9e0af1edeb69))
+
 ## [2.14.0](https://github.com/supatype/server/compare/v2.13.0...v2.14.0) (2026-12-08)
 
 

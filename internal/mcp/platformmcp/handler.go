@@ -35,6 +35,11 @@ type Deps struct {
 	Audit    mcpserver.Auditor
 	// MaxCallsPerAccount caps one account's tool calls in flight. Below 1 means no cap.
 	MaxCallsPerAccount int
+	// MaxCallsPerProject caps one project's data tool calls in flight, across every account. Below 1
+	// means no cap.
+	MaxCallsPerProject int
+	// Usage counts data calls per verified project, on the platform surface. Nil counts nothing.
+	Usage mcpserver.SurfaceCounter
 	// HTTP is the client for control plane calls. Nil uses one with a timeout and no redirects.
 	HTTP  *http.Client
 	Clock func() time.Time
@@ -73,17 +78,25 @@ func metadataOf(d Deps) *oauthex.ProtectedResourceMetadata {
 
 // endpoint is the protected endpoint. Stateless: every request is pre-checked and gets its own
 // session, so none outlives the token that opened it. The server and its tools are built once and
-// hold nothing of a request: each call reads its caller from the request it arrived on.
+// hold nothing of a request: each call reads its caller from the request it arrived on. Two servers
+// are built, one that lists the tools that change data and one that does not, and a request is given
+// the one its token's scope allows.
 func endpoint(d Deps) http.Handler {
 	cp := controlPlane{base: strings.TrimRight(d.ControlPlaneURL, "/"), key: d.ProofKey, http: d.HTTP, clock: d.Clock}
-	server := newServer(tools{cp: cp, frame: mcpserver.Frame[string]{
+	e := tools{cp: cp, frame: mcpserver.Frame[string]{
 		Audit: d.Audit, Clock: d.Clock, Limit: mcpserver.NewLimiter[string](d.MaxCallsPerAccount), Busy: busyMessage,
-	}})
+	}}
+	data := newDataTools(d, cp)
+	full, readOnly := newServer(e, data, false), newServer(e, data, true)
 	stream := sdk.NewStreamableHTTPHandler(func(r *http.Request) *sdk.Server {
-		if _, ok := identityFrom(r.Context()); !ok {
+		id, ok := identityFrom(r.Context())
+		switch {
+		case !ok:
 			return nil
+		case id.MayWrite:
+			return full
 		}
-		return server
+		return readOnly
 	}, &sdk.StreamableHTTPOptions{Stateless: true})
 
 	metadataURL := mcpserver.MetadataURLFor(d.Resource)

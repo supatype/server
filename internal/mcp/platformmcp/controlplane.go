@@ -1,10 +1,13 @@
 package platformmcp
 
 import (
+	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -55,34 +58,61 @@ type controlPlane struct {
 	clock func() time.Time
 }
 
+// TenantHeader carries the verified tenant on a data answer: the project the call was for, which the
+// platform MCP counts and audits against.
+const TenantHeader = "X-Supatype-MCP-Tenant"
+
 // answer is a control plane response that was not a transport failure.
 type answer struct {
 	status  int
 	body    []byte
 	subject string
+	tenant  string
+	header  http.Header
 }
 
-// get calls the route with the caller's token as the bearer and a proof bound to it. Cookies are
-// never sent: the request is built here and carries only these headers.
+// outbound is one call to the control plane as the caller. target is the path and query, as the proof
+// binds it. maxBytes of 0 reads the default.
+type outbound struct {
+	method, target, token string
+	body                  []byte
+	header                http.Header
+	maxBytes              int64
+}
+
+// get calls the route with the caller's token as the bearer and a proof bound to it.
 func (c controlPlane) get(ctx context.Context, token, target string) (answer, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base+target, nil)
+	return c.do(ctx, outbound{method: http.MethodGet, target: target, token: token, header: http.Header{"Accept": {"application/json"}}})
+}
+
+// do makes one call with the caller's token as the bearer and a proof bound to the method, the target
+// and the token, as every control plane call is made. Cookies are never sent: the request is built
+// here and carries only the headers given.
+func (c controlPlane) do(ctx context.Context, o outbound) (answer, error) {
+	var body io.Reader
+	if len(o.body) > 0 {
+		body = bytes.NewReader(o.body)
+	}
+	req, err := http.NewRequestWithContext(ctx, o.method, c.base+o.target, body)
 	if err != nil {
 		return answer{}, err
 	}
-	req.Header.Set("Authorization", "Bearer "+token)
-	req.Header.Set("Accept", "application/json")
-	call := mcpproof.Call{Method: req.Method, Target: req.URL.RequestURI(), Tenant: proofTenant, Token: token}
+	for name, values := range o.header {
+		req.Header[name] = values
+	}
+	req.Header.Set("Authorization", "Bearer "+o.token)
+	call := mcpproof.Call{Method: req.Method, Target: req.URL.RequestURI(), Tenant: proofTenant, Token: o.token}
 	req.Header.Set(mcpproof.Header, mcpproof.Sign(c.key, call, c.clock()))
 	resp, err := c.http.Do(req)
 	if err != nil {
 		return answer{}, err
 	}
 	defer resp.Body.Close()
-	body, err := mcpserver.ReadCapped(resp.Body, maxAnswerBytes)
+	data, err := mcpserver.ReadCapped(resp.Body, cmp.Or(o.maxBytes, maxAnswerBytes))
 	if err != nil {
 		return answer{}, err
 	}
-	return answer{status: resp.StatusCode, body: body, subject: resp.Header.Get(SubjectHeader)}, nil
+	return answer{status: resp.StatusCode, body: data, subject: resp.Header.Get(SubjectHeader), tenant: resp.Header.Get(TenantHeader), header: resp.Header}, nil
 }
 
 // refusalBody is the body of a 403, 404 or 409 answer.
@@ -105,6 +135,9 @@ func (r refusal) Error() string { return r.message }
 func refusalFor(a answer) error {
 	var b refusalBody
 	_ = json.Unmarshal(a.body, &b)
+	if msg, ok := dataRefusals[b.Error]; ok {
+		return refusal{denied: true, message: msg}
+	}
 	switch {
 	case a.status == http.StatusUnauthorized:
 		return ErrTokenRefused
@@ -146,4 +179,11 @@ func targetFor(path string, query url.Values) string {
 		return path
 	}
 	return path + "?" + query.Encode()
+}
+
+// code is the error code a refusal body carries, empty for any other body.
+func (a answer) code() string {
+	var b refusalBody
+	_ = json.Unmarshal(a.body, &b)
+	return b.Error
 }

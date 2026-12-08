@@ -50,6 +50,11 @@ type PlatformMCP struct {
 	// MaxCallsPerAccount caps one token's tool calls in flight. A call over the cap is refused at once
 	// rather than queued.
 	MaxCallsPerAccount int `envconfig:"SUPATYPE_MCP_MAX_CONCURRENT_CALLS" default:"8"`
+	// UsageURL is where data tool call counts are posted, as the project MCP posts its own
+	// (SUPATYPE_MCP_USAGE_URL). Empty means counts are only logged.
+	UsageURL string `envconfig:"SUPATYPE_MCP_USAGE_URL"`
+	// UsageToken is the bearer token for UsageURL.
+	UsageToken Secret `envconfig:"SUPATYPE_MCP_USAGE_TOKEN"`
 	// Listen is the address the service listens on.
 	Listen string `envconfig:"SUPATYPE_MCP_LISTEN" default:":8090"`
 }
@@ -63,6 +68,7 @@ func LoadPlatformMCP() (*PlatformMCP, error) {
 	cfg.Resource = trimURL(cfg.Resource)
 	cfg.Issuer = trimURL(cfg.Issuer)
 	cfg.ControlPlaneURL = trimURL(cfg.ControlPlaneURL)
+	cfg.UsageURL = trimURL(cfg.UsageURL)
 	if cfg.Listen = strings.TrimSpace(cfg.Listen); cfg.Listen == "" {
 		cfg.Listen = mcpDefaultListen
 	}
@@ -88,8 +94,26 @@ func (c *PlatformMCP) validate() error {
 	if _, err := mcpproof.DecodeMaster(c.ProofKey.Reveal()); err != nil {
 		return errors.New("SUPATYPE_MCP_PLATFORM_PROOF_KEY is required when SUPATYPE_MCP_TENANCY is platform, and must be 32 bytes, base64url encoded")
 	}
+	if err := c.validateUsage(); err != nil {
+		return err
+	}
 	if c.MaxCallsPerAccount < 1 {
 		return errors.New("SUPATYPE_MCP_MAX_CONCURRENT_CALLS must be at least 1")
+	}
+	return nil
+}
+
+// validateUsage checks the usage settings together: counts are posted only with a URL, and a URL
+// needs the token that authorises the post.
+func (c *PlatformMCP) validateUsage() error {
+	if c.UsageURL == "" {
+		return nil
+	}
+	if err := validateHTTPURL("SUPATYPE_MCP_USAGE_URL", c.UsageURL); err != nil {
+		return err
+	}
+	if strings.TrimSpace(c.UsageToken.Reveal()) == "" {
+		return errors.New("SUPATYPE_MCP_USAGE_TOKEN is required when SUPATYPE_MCP_USAGE_URL is set")
 	}
 	return nil
 }

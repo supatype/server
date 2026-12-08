@@ -3,12 +3,14 @@ package mcpserver
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"testing"
 	"time"
 
 	"github.com/google/jsonschema-go/jsonschema"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/supatype/server/internal/studioauth"
 )
 
 type platformRig struct {
@@ -160,5 +162,93 @@ func TestPlatformRoleWithoutCapabilityIsRefusedAtCallTime(t *testing.T) {
 	}
 	if len(r.up.requests) != 0 {
 		t.Fatalf("upstream saw %d requests, want none", len(r.up.requests))
+	}
+}
+
+func platformServer(t *testing.T, d DataDeps, resolve CallerResolver) *sdk.ClientSession {
+	t.Helper()
+	s := sdk.NewServer(&sdk.Implementation{Name: "platform-test", Version: "1"}, &sdk.ServerOptions{SchemaCache: schemaCache})
+	RegisterPlatformDataTools(s, d, resolve)
+	ctx := context.Background()
+	st, ct := sdk.NewInMemoryTransports()
+	if _, err := s.Connect(ctx, st, nil); err != nil {
+		t.Fatal(err)
+	}
+	cs, err := sdk.NewClient(&sdk.Implementation{Name: "t", Version: "1"}, nil).Connect(ctx, ct, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cs.Close() })
+	return cs
+}
+
+// A refusal that names a verified project is counted for it and audited with it, where a refusal that
+// names none is neither.
+func TestPlatformRefusalOfAVerifiedProjectIsCountedAndAudited(t *testing.T) {
+	aud, usage := &recordingAuditor{}, &recordingUsage{}
+	refuse := func(err error) CallerResolver {
+		return func(context.Context, *sdk.CallToolRequest) (Caller, error) { return Caller{}, err }
+	}
+	paused := &RefusedCall{Tenant: "shop", Sub: "u1", ClientID: "c1", Err: ErrProjectPaused}
+	d := DataDeps{Schema: dataModels(), Audit: aud, Clock: time.Now, Usage: usage}
+	for _, err := range []error{paused, errors.New("no such project")} {
+		res, callErr := platformServer(t, d, refuse(err)).CallTool(context.Background(), &sdk.CallToolParams{Name: "list_models", Arguments: map[string]any{"project": "shop"}})
+		if callErr != nil || !res.IsError || res.Content[0].(*sdk.TextContent).Text != err.Error() {
+			t.Fatalf("result %+v, err %v: want the refusal's own text as a tool error", res, callErr)
+		}
+	}
+	if got := usage.snapshot(); len(got) != 1 || got["shop"] != 1 {
+		t.Errorf("counted %v, want one call for shop", got)
+	}
+	a := aud.entries
+	if len(a) != 2 || a[0].Tenant != "shop" || a[0].Sub != "u1" || a[0].ClientID != "c1" || a[0].Surface != SurfacePlatform || a[0].Result != ResultDenied {
+		t.Fatalf("audit %+v: want the first denied line to carry the tenant, subject and platform surface", a)
+	}
+	if a[1].Tenant != "" || a[1].Surface != SurfacePlatform {
+		t.Errorf("second line %+v: want no tenant and the platform surface", a[1])
+	}
+	if !errors.Is(paused, ErrProjectPaused) {
+		t.Error("a RefusedCall must unwrap to its cause")
+	}
+}
+
+// The platform MCP never elevates unless the call says so (F3), where the project MCP lets the role decide.
+func TestPlatformDefaultActingModeIsStudioForAnAdmin(t *testing.T) {
+	r := newPlatformRig(t, map[string]string{"p1": "admin"})
+	if res := r.call(t, "list_models", map[string]any{"project": "p1"}); res.IsError {
+		t.Fatalf("list_models: %+v", res.Content)
+	}
+	if got := r.audit.entries[0].ActingMode; got != studioauth.ModeStudio {
+		t.Fatalf("an admin's default read acted %q, want studio", got)
+	}
+	if res := r.call(t, "list_models", map[string]any{"project": "p1", "elevated": true}); res.IsError {
+		t.Fatalf("elevated list_models: %+v", res.Content)
+	}
+	if got := r.audit.entries[1].ActingMode; got != studioauth.ModeElevated {
+		t.Fatalf("an asked-for elevation acted %q, want elevated", got)
+	}
+}
+
+func TestPlatformReadOnlyRegistrationLeavesOutEveryWriteTool(t *testing.T) {
+	d := DataDeps{Schema: dataModels(), Audit: &recordingAuditor{}, Clock: time.Now, ReadOnly: true}
+	listed, err := platformServer(t, d, platformResolver(nil)).ListTools(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reads int
+	for _, spec := range toolSpecs {
+		if !spec.writes {
+			reads++
+		}
+	}
+	if len(listed.Tools) != reads || reads != 5 {
+		t.Fatalf("%d tools listed, want the %d read tools", len(listed.Tools), reads)
+	}
+	for _, tool := range listed.Tools {
+		for _, spec := range toolSpecs {
+			if spec.name == tool.Name && spec.writes {
+				t.Errorf("write tool %s listed", tool.Name)
+			}
+		}
 	}
 }

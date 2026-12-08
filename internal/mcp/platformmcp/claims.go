@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -34,6 +35,10 @@ type identity struct {
 	ClientID string
 	Token    string
 	Key      string
+	// MayWrite is whether the tools that change data are listed to this caller: the token's scope names
+	// mcp:write, or it is an opaque token whose scope the MCP cannot read. It only decides what is listed.
+	// The control plane judges every call from the verified grant.
+	MayWrite bool
 	state    *callState
 }
 
@@ -59,6 +64,7 @@ func claimsVerifier(resource, issuer string, now func() time.Time) auth.TokenVer
 	return func(_ context.Context, raw string, _ *http.Request) (*auth.TokenInfo, error) {
 		id := identity{Token: raw, Key: tokenKey(raw), state: &callState{}}
 		if opaqueToken.MatchString(raw) {
+			id.MayWrite = true
 			return &auth.TokenInfo{Extra: map[string]any{identityExtra: id}}, nil
 		}
 		claims, err := mcpserver.CheckAccessClaims(raw, resource, issuer, now())
@@ -69,6 +75,7 @@ func claimsVerifier(resource, issuer string, now func() time.Time) auth.TokenVer
 			return nil, fmt.Errorf("%w: %v", auth.ErrInvalidToken, err)
 		}
 		id.Sub, id.ClientID = claims.Subject, claims.ClientID
+		id.MayWrite = slices.Contains(strings.Fields(claims.Scope), ScopeWrite)
 		return &auth.TokenInfo{
 			Expiration: claims.ExpiresAt.Time,
 			UserID:     claims.Subject,

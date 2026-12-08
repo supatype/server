@@ -432,24 +432,36 @@ func TestAnUnreachableControlPlaneIsTheGatewayUnreachableError(t *testing.T) {
 	}
 }
 
+// verifyNamingTheToken is a verify answer whose own subject is the token's, so the gateway's answer
+// alone would pass the verifier's subject check: only the control plane's subject header can refuse it.
+const verifyNamingTheToken = `{"allowed":true,"role":"admin","sub":"` + testSub + `","permissions":{"read":true,"write":true,"elevatedSql":true}}`
+
+type verifyAnswer struct {
+	headers map[string]string
+	body    string
+}
+
 func TestAVerifyAnswerThatDoesNotNameTheProjectOrThePersonIsRefusedUncounted(t *testing.T) {
-	answer := func(headers map[string]string) *dataRig {
+	answer := func(a verifyAnswer) *dataRig {
 		r := newDataRig(t, 0)
 		r.relay.srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			for k, v := range headers {
+			for k, v := range a.headers {
 				w.Header().Set(k, v)
 			}
-			_, _ = w.Write([]byte(verifyOK))
+			_, _ = w.Write([]byte(a.body))
 		})
 		return r
 	}
-	for label, headers := range map[string]map[string]string{
-		"no tenant":       {SubjectHeader: testSub},
-		"no subject":      {TenantHeader: "shop"},
-		"another subject": {TenantHeader: "shop", SubjectHeader: "someone-else"},
+	for label, a := range map[string]verifyAnswer{
+		"no tenant":       {map[string]string{SubjectHeader: testSub}, verifyOK},
+		"no subject":      {map[string]string{TenantHeader: "shop"}, verifyOK},
+		"another subject": {map[string]string{TenantHeader: "shop", SubjectHeader: "someone-else"}, verifyOK},
+		"another subject, the gateway naming the token's": {
+			map[string]string{TenantHeader: "shop", SubjectHeader: "someone-else"}, verifyNamingTheToken,
+		},
 	} {
 		t.Run(label, func(t *testing.T) {
-			r := answer(headers)
+			r := answer(a)
 			res := callTool(t, r.connect(t, mint(t, claims())), "list_models", map[string]any{"project": "shop"})
 			if !res.IsError {
 				t.Fatalf("want a tool error, got %q", textOf(res))

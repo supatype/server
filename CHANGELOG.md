@@ -1,5 +1,13 @@
 # Changelog
 
+## [2.14.0](https://github.com/supatype/server/compare/v2.13.0...v2.14.0) (2026-12-08)
+
+
+### Features
+
+* **gateway:** answer a read-only database with the plan limit refusal on Cloud ([44f7082](https://github.com/supatype/server/commit/44f70824a99f1dfc896405669b30f5be59c0533c))
+* **platform:** refuse new sign-ins while the org is held at its MAU allowance ([#169](https://github.com/supatype/server/issues/169)) ([9808f9f](https://github.com/supatype/server/commit/9808f9f752bb30eb2d48fed19b929444fc63d955))
+
 ## [2.13.0](https://github.com/supatype/server/compare/v2.12.0...v2.13.0) (2026-12-06)
 
 

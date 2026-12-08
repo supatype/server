@@ -9,13 +9,14 @@ import (
 	"time"
 
 	jwt "github.com/golang-jwt/jwt/v5"
+	"github.com/supatype/server/internal/mcp/mcpserver"
 )
 
 func authHeader(token string) http.Header { return http.Header{"Authorization": {"Bearer " + token}} }
 
 func TestMetadataNamesThePlatformScopesAndIssuer(t *testing.T) {
 	r := newRig(t, 0)
-	for _, path := range []string{MetadataPath, MetadataPath + "/mcp"} {
+	for _, path := range []string{mcpserver.MetadataPath, mcpserver.MetadataPath + "/mcp"} {
 		resp, err := http.Get(r.srv.URL + path)
 		if err != nil {
 			t.Fatal(err)
@@ -115,7 +116,7 @@ func TestCookieAlongsideBearerIsNotForwarded(t *testing.T) {
 
 func TestOnlyThePlatformMCPIsMounted(t *testing.T) {
 	r := newRig(t, 0)
-	for _, path := range []string{"/mcp/v1", "/", "/mcp/v1/anything", MetadataPath + "/mcp/v1"} {
+	for _, path := range []string{"/mcp/v1", "/", "/mcp/v1/anything", mcpserver.MetadataPath + "/mcp/v1"} {
 		resp, err := http.Get(r.srv.URL + path)
 		if err != nil {
 			t.Fatal(err)

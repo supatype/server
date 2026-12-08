@@ -8,5 +8,5 @@ package mcpserver
 // MCPPath is where the Streamable HTTP endpoint is served.
 const MCPPath = "/mcp"
 
-// metadataPath is the well-known prefix of RFC 9728 Protected Resource Metadata.
-const metadataPath = "/.well-known/oauth-protected-resource"
+// MetadataPath is the well-known prefix of RFC 9728 Protected Resource Metadata.
+const MetadataPath = "/.well-known/oauth-protected-resource"

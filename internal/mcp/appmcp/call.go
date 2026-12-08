@@ -81,7 +81,7 @@ func (ts toolSet) invoke(ctx context.Context, c mcpserver.Caller, spec toolSpec,
 	}
 	defer func() {
 		if recover() != nil {
-			res, entry.Result = toolError(fmt.Errorf("internal error in %s", spec.name)), mcpserver.ResultError
+			res, entry.Result = mcpserver.ToolError(fmt.Errorf("internal error in %s", spec.name)), mcpserver.ResultError
 		}
 		entry.Duration = ts.clock().Sub(start)
 		ts.audit.Record(entry)
@@ -90,7 +90,7 @@ func (ts toolSet) invoke(ctx context.Context, c mcpserver.Caller, spec toolSpec,
 	release, refused := ts.limits.admit(c, start, ts.caps)
 	if refused != "" {
 		entry.Result = mcpserver.ResultThrottled
-		return toolError(errors.New(refused))
+		return mcpserver.ToolError(errors.New(refused))
 	}
 	defer release()
 
@@ -107,7 +107,7 @@ func (ts toolSet) invoke(ctx context.Context, c mcpserver.Caller, spec toolSpec,
 	}
 	if err != nil {
 		entry.Result = resultOf(err)
-		return toolError(err)
+		return mcpserver.ToolError(err)
 	}
 	return toolResult(out)
 }
@@ -139,12 +139,6 @@ func resultOf(err error) string {
 	return mcpserver.ResultError
 }
 
-// toolError reports a failure inside the result, where the agent can read it and correct itself,
-// rather than as a protocol error.
-func toolError(err error) *sdk.CallToolResult {
-	return &sdk.CallToolResult{IsError: true, Content: []sdk.Content{&sdk.TextContent{Text: err.Error()}}}
-}
-
 // toolResult answers with the output as structured content and, for a client that reads only
 // text, the same JSON as text. Record data is only ever in these fields, never in a description.
 func toolResult(out any) *sdk.CallToolResult {
@@ -156,10 +150,10 @@ func toolResult(out any) *sdk.CallToolResult {
 	}
 	text, err := json.Marshal(out)
 	if err != nil {
-		return toolError(fmt.Errorf("encode the result: %w", err))
+		return mcpserver.ToolError(fmt.Errorf("encode the result: %w", err))
 	}
 	if len(text) > maxOutputBytes {
-		return toolError(errors.New(overCapMessage(len(text))))
+		return mcpserver.ToolError(errors.New(overCapMessage(len(text))))
 	}
 	return &sdk.CallToolResult{StructuredContent: out, Content: []sdk.Content{&sdk.TextContent{Text: string(text)}}}
 }

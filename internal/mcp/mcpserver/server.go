@@ -60,7 +60,7 @@ func Handler(d Deps) (http.Handler, error) {
 func mcpEndpoint(d Deps) http.Handler {
 	ts := toolSet{
 		schema: d.Schema, audit: d.Audit, clock: d.Clock, upstream: d.Upstream,
-		limit: newLimiter(d.MaxConcurrentCalls), usage: d.Usage,
+		limit: NewLimiter[Tenant](d.MaxConcurrentCalls), usage: d.Usage,
 	}
 	streamable := sdk.NewStreamableHTTPHandler(serverFor(ts), &sdk.StreamableHTTPOptions{Stateless: true})
 	verified := requireCaller(d.Verifier, streamable)

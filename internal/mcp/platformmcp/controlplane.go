@@ -5,12 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"strings"
 	"time"
 
+	"github.com/supatype/server/internal/mcp/mcpserver"
 	"github.com/supatype/server/internal/mcpproof"
 )
 
@@ -25,6 +25,23 @@ const maxAnswerBytes = 1 << 20
 
 // defaultTimeout is how long a control plane call may take.
 const defaultTimeout = 15 * time.Second
+
+// idleConnsPerHost is how many idle connections to the control plane are kept. Every call goes to one
+// host, so the default of 2 would reconnect under any concurrency.
+const idleConnsPerHost = 32
+
+// defaultClient is the client for control plane calls: a timeout, no redirects, and a pool sized for
+// one busy host.
+func defaultClient() *http.Client {
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.MaxIdleConnsPerHost = idleConnsPerHost
+	tr.MaxIdleConns = idleConnsPerHost
+	return &http.Client{
+		Transport:     tr,
+		Timeout:       defaultTimeout,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+}
 
 // ErrTokenRefused is a control plane answer of 401: the token is bad, or its session is dead. The
 // client is answered with the MCP's 401 challenge so it signs in again.
@@ -61,7 +78,7 @@ func (c controlPlane) get(ctx context.Context, token, target string) (answer, er
 		return answer{}, err
 	}
 	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxAnswerBytes))
+	body, err := mcpserver.ReadCapped(resp.Body, maxAnswerBytes)
 	if err != nil {
 		return answer{}, err
 	}

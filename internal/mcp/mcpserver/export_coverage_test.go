@@ -12,7 +12,7 @@ import (
 // this package, whatever the app MCP's own tests happen to reach.
 
 func TestExportedLimiterCapsPerKey(t *testing.T) {
-	l := NewLimiter(1)
+	l := NewLimiter[string](1)
 	release, ok := l.Acquire("a")
 	if !ok {
 		t.Fatal("the first call was refused")
@@ -29,7 +29,7 @@ func TestExportedLimiterCapsPerKey(t *testing.T) {
 	if _, ok := l.Acquire("a"); !ok {
 		t.Fatal("the slot was not given back")
 	}
-	if none := NewLimiter(0); none != nil {
+	if none := NewLimiter[string](0); none != nil {
 		t.Fatal("a cap below 1 means no limiter")
 	}
 }

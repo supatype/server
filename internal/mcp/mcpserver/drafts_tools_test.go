@@ -198,7 +198,7 @@ func TestCallsOverTheCapAreRefusedAtOnce(t *testing.T) {
 		entered <- struct{}{}
 		<-release
 	}}
-	rig := newRig(t, "editor", up, newLimiter(1))
+	rig := newRig(t, "editor", up, NewLimiter[Tenant](1))
 
 	done := make(chan struct{})
 	go func() {
@@ -239,28 +239,28 @@ func TestCallsOverTheCapAreRefusedAtOnce(t *testing.T) {
 }
 
 func TestLimiterIsPerProject(t *testing.T) {
-	l := newLimiter(1)
-	relA, ok := l.acquire("a")
+	l := NewLimiter[Tenant](1)
+	relA, ok := l.Acquire("a")
 	if !ok {
 		t.Fatal("first call refused")
 	}
-	if _, ok := l.acquire("a"); ok {
+	if _, ok := l.Acquire("a"); ok {
 		t.Fatal("second call on the same project admitted")
 	}
-	relB, ok := l.acquire("b")
+	relB, ok := l.Acquire("b")
 	if !ok {
 		t.Fatal("another project must not share the cap")
 	}
 	relA()
 	relB()
-	if _, ok := l.acquire("a"); !ok {
+	if _, ok := l.Acquire("a"); !ok {
 		t.Fatal("a released slot must be reusable")
 	}
-	if newLimiter(0) != nil {
+	if NewLimiter[Tenant](0) != nil {
 		t.Fatal("a cap below 1 means no limit")
 	}
-	var none *limiter
-	if _, ok := none.acquire("a"); !ok {
+	var none *Limiter[Tenant]
+	if _, ok := none.Acquire("a"); !ok {
 		t.Fatal("no limiter admits everything")
 	}
 }

@@ -6,21 +6,11 @@ import (
 	"time"
 )
 
-// This file is what the app MCP (internal/mcp/appmcp) reuses from the Studio MCP: the limiter, the
+// This file is what the app MCP (internal/mcp/appmcp) reuses from the Studio MCP: the
 // TTL cache, the query builder and a few helpers. Nothing here changes how the Studio MCP behaves.
 
 // ClockSkew is how far a token's times may be off from this service's clock.
 const ClockSkew = clockSkew
-
-// Limiter caps calls in flight per key. A nil Limiter admits everything.
-type Limiter = limiter
-
-// NewLimiter returns a limiter of max per key. max below 1 means no limit, and is nil.
-func NewLimiter(max int) *Limiter { return newLimiter(max) }
-
-// Acquire takes a slot for the key. It returns the function that gives the slot back, and false
-// when the key is at its cap.
-func (l *limiter) Acquire(key string) (release func(), ok bool) { return l.acquire(Tenant(key)) }
 
 // TTLCache keeps values for a while each, up to a limit. Its values are shared and never changed.
 type TTLCache[K comparable, V any] = ttlCache[K, V]

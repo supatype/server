@@ -335,7 +335,7 @@ type brokenReader struct{}
 func (brokenReader) Read([]byte) (int, error) { return 0, errors.New("connection reset") }
 
 func TestReadCappedReportsAReadFailure(t *testing.T) {
-	if _, err := readCapped(brokenReader{}, 10); err == nil || !strings.Contains(err.Error(), "connection reset") {
+	if _, err := ReadCapped(brokenReader{}, 10); err == nil || !strings.Contains(err.Error(), "connection reset") {
 		t.Fatalf("err = %v", err)
 	}
 }

@@ -122,12 +122,16 @@ func JoinHosts(hosts ...string) string { return strings.Join(hosts, ",") }
 // MetadataURL is the Protected Resource Metadata URL for Resource, built the way
 // RFC 9728 section 3.1 says: the well-known segment goes between the host and
 // the resource's own path.
-func (p Project) MetadataURL() string {
-	u, err := url.Parse(p.Resource())
+func (p Project) MetadataURL() string { return MetadataURLFor(p.Resource()) }
+
+// MetadataURLFor is the Protected Resource Metadata URL of any resource, built the way RFC 9728
+// section 3.1 says. It is empty when the resource is not a URL.
+func MetadataURLFor(resource string) string {
+	u, err := url.Parse(resource)
 	if err != nil {
 		return ""
 	}
-	u.Path = metadataPath + strings.TrimRight(u.Path, "/")
+	u.Path = MetadataPath + strings.TrimRight(u.Path, "/")
 	return u.String()
 }
 

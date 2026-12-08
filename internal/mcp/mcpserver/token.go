@@ -36,10 +36,11 @@ type Identity struct {
 	ClientIP string
 }
 
-// accessClaims are the parts of a supatype-auth access token this service reads.
-type accessClaims struct {
+// AccessClaims are the parts of a supatype-auth access token this service reads.
+type AccessClaims struct {
 	jwt.RegisteredClaims
 	ClientID string `json:"client_id,omitempty"`
+	Scope    string `json:"scope,omitempty"`
 }
 
 // identityExtra is the key under which an Identity travels in TokenInfo.
@@ -74,14 +75,21 @@ func claimsVerifier(p Project, now func() time.Time) auth.TokenVerifier {
 	}
 }
 
-func checkClaims(raw string, p Project, now time.Time) (*accessClaims, error) {
-	claims := &accessClaims{}
+func checkClaims(raw string, p Project, now time.Time) (*AccessClaims, error) {
+	return CheckAccessClaims(raw, p.Resource(), p.Issuer, now)
+}
+
+// CheckAccessClaims reads a token's claims without checking its signature and refuses a token that
+// was not issued for exactly this resource by exactly this issuer, has no expiry or has expired
+// (within the clock skew), or names nobody. The signature is the verifying service's job.
+func CheckAccessClaims(raw, resource, issuer string, now time.Time) (*AccessClaims, error) {
+	claims := &AccessClaims{}
 	if _, _, err := jwt.NewParser().ParseUnverified(raw, claims); err != nil {
 		return nil, err
 	}
 	v := jwt.NewValidator(
-		jwt.WithAudience(p.Resource()),
-		jwt.WithIssuer(p.Issuer),
+		jwt.WithAudience(resource),
+		jwt.WithIssuer(issuer),
 		jwt.WithExpirationRequired(),
 		jwt.WithLeeway(clockSkew),
 		jwt.WithTimeFunc(func() time.Time { return now }),

@@ -177,7 +177,7 @@ func (b bearerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 // connect opens an MCP client session as the holder of token.
 func (r *rig) connect(t *testing.T, token string) *sdk.ClientSession {
 	t.Helper()
-	tr := &sdk.StreamableClientTransport{Endpoint: r.srv.URL + Path, HTTPClient: &http.Client{Transport: bearerTransport{token}}, DisableStandaloneSSE: true}
+	tr := &sdk.StreamableClientTransport{Endpoint: r.srv.URL + mcpserver.MCPPath, HTTPClient: &http.Client{Transport: bearerTransport{token}}, DisableStandaloneSSE: true}
 	cs, err := sdk.NewClient(&sdk.Implementation{Name: "t", Version: "1"}, nil).Connect(context.Background(), tr, nil)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
@@ -221,7 +221,7 @@ func structured(t *testing.T, res *sdk.CallToolResult) map[string]json.RawMessag
 // post sends one raw JSON-RPC request to /mcp.
 func (r *rig) post(t *testing.T, header http.Header, body string) *http.Response {
 	t.Helper()
-	req, _ := http.NewRequest(http.MethodPost, r.srv.URL+Path, strings.NewReader(body))
+	req, _ := http.NewRequest(http.MethodPost, r.srv.URL+mcpserver.MCPPath, strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json, text/event-stream")
 	for k, v := range header {

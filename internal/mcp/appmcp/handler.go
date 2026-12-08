@@ -10,7 +10,6 @@ import (
 	"strings"
 	"time"
 
-	jwt "github.com/golang-jwt/jwt/v5"
 	"github.com/modelcontextprotocol/go-sdk/auth"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/modelcontextprotocol/go-sdk/oauthex"
@@ -202,12 +201,6 @@ func (e *endpoint) exchangeKey(w http.ResponseWriter, r *http.Request, p mcpserv
 	return r, true
 }
 
-// accessClaims are the parts of an app access token this service reads.
-type accessClaims struct {
-	jwt.RegisteredClaims
-	ClientID string `json:"client_id,omitempty"`
-}
-
 const identityExtra = "identity"
 
 // claimsVerifier is the bearer check for one project. It reads the token's claims without checking
@@ -231,28 +224,11 @@ func (e *endpoint) claimsVerifier(p mcpserver.Project) auth.TokenVerifier {
 	}
 }
 
-func (e *endpoint) checkClaims(raw string, p mcpserver.Project) (*accessClaims, error) {
+func (e *endpoint) checkClaims(raw string, p mcpserver.Project) (*mcpserver.AccessClaims, error) {
 	if !p.OwnsOrigin() {
 		return nil, errors.New("the request host is not one of the project's hosts")
 	}
-	claims := &accessClaims{}
-	if _, _, err := jwt.NewParser().ParseUnverified(raw, claims); err != nil {
-		return nil, err
-	}
-	v := jwt.NewValidator(
-		jwt.WithAudience(appResource(p)),
-		jwt.WithIssuer(issuerOf(p)),
-		jwt.WithExpirationRequired(),
-		jwt.WithLeeway(mcpserver.ClockSkew),
-		jwt.WithTimeFunc(e.d.Clock),
-	)
-	if err := v.Validate(claims); err != nil {
-		return nil, err
-	}
-	if strings.TrimSpace(claims.Subject) == "" {
-		return nil, errors.New("token has no subject")
-	}
-	return claims, nil
+	return mcpserver.CheckAccessClaims(raw, appResource(p), issuerOf(p), e.d.Clock())
 }
 
 // admitted runs for a request whose token passed the claims check: the gateway verifies the

@@ -157,6 +157,7 @@ func (g tokenGuard) middleware(next http.Handler) http.Handler {
 		// admitted (appMCP.forward). Whatever a caller sent is dropped before a hook or an upstream sees it.
 		stripMCPMarkers(r.Header)
 		if !g.carriesForeignToken(r, "") {
+			r = g.markRelayed(r)
 			dropProofUnlessConsumed(r)
 			next.ServeHTTP(w, r)
 			return

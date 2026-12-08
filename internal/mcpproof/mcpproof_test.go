@@ -84,3 +84,12 @@ func TestVerifiedIsBoundToTheToken(t *testing.T) {
 	require.False(t, Verified(context.Background(), "tok"))
 	require.False(t, Verified(WithVerified(context.Background(), ""), ""))
 }
+
+func TestRelayedIsBoundToTheToken(t *testing.T) {
+	ctx := WithRelayed(context.Background(), "tok")
+	require.True(t, Relayed(ctx, "tok"))
+	require.False(t, Relayed(ctx, "other"))
+	require.False(t, Relayed(ctx, ""))
+	require.False(t, Relayed(context.Background(), "tok"))
+	require.False(t, Relayed(WithVerified(context.Background(), "tok"), "tok"))
+}

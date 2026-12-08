@@ -135,3 +135,24 @@ func Verified(ctx context.Context, token string) bool {
 // has no bearer to identify it (the app MCP key exchange), so the gateway can limit by client. It is
 // read only on a call whose proof is valid, which only the MCP can make.
 const ClientIPHeader = "X-Supatype-Client-Ip"
+
+// RelayClaim is the claim that marks a project user token the control plane minted to relay a call
+// for a person (Phase-15.7 F1 (b)). Such a token has no project session of its own: the control plane
+// checked the person's platform session. The gateway honours the marker only on an MCP route and
+// only on a call whose proof checks under the tenant's key (WithRelayed), so a leaked marked token
+// gets nothing on its own.
+const RelayClaim = "mcp_relay"
+
+type relayedKey struct{}
+
+// WithRelayed records on ctx that the gateway admitted token as a call relayed by the control plane:
+// the route is an MCP route and the proof verified under the tenant's key for exactly this call.
+func WithRelayed(ctx context.Context, token string) context.Context {
+	return context.WithValue(ctx, relayedKey{}, token)
+}
+
+// Relayed reports whether ctx records an admitted relayed call for exactly token.
+func Relayed(ctx context.Context, token string) bool {
+	got, ok := ctx.Value(relayedKey{}).(string)
+	return ok && token != "" && got == token
+}

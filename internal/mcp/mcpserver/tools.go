@@ -17,7 +17,7 @@ type toolSet struct {
 	clock    func() time.Time
 	upstream Upstream
 	// limit caps the calls in flight per project. Nil means no cap.
-	limit *limiter
+	limit *Limiter[Tenant]
 	// usage counts calls per project for metering. Nil counts nothing.
 	usage UsageCounter
 }
@@ -121,26 +121,47 @@ func guarded[In, Out any](
 	elevated func(In) *bool,
 	body func(context.Context, In, string) (Out, error),
 ) sdk.ToolHandlerFor[In, Out] {
-	return func(ctx context.Context, _ *sdk.CallToolRequest, in In) (res *sdk.CallToolResult, out Out, _ error) {
+	frame := Frame[Tenant]{Audit: ts.audit, Clock: ts.clock, Limit: ts.limit, Busy: busyMessage}
+	return func(ctx context.Context, _ *sdk.CallToolRequest, in In) (*sdk.CallToolResult, Out, error) {
 		ts.count(c.Tenant)
-		start, entry := ts.clock(), newEntry(c, tool)
-		defer func() {
-			if recover() != nil {
-				var zero Out
-				res, out, entry.Result = toolError(fmt.Errorf("internal error in %s", tool)), zero, ResultError
-			}
-			entry.Duration = ts.clock().Sub(start)
-			ts.audit.Record(entry)
-		}()
-
-		giveBack, admitted := ts.limit.acquire(c.Tenant)
-		if !admitted {
-			entry.Result = ResultThrottled
-			return toolError(errors.New(busyMessage)), out, nil
-		}
-		defer giveBack()
-		return runBody(c, op, elevated(in), &entry, func(mode string) (Out, error) { return body(ctx, in, mode) })
+		res, out := Guard(frame, c.Tenant, newEntry(c, tool), func(entry *AuditEntry) (*sdk.CallToolResult, Out) {
+			return runBody(c, op, elevated(in), entry, func(mode string) (Out, error) { return body(ctx, in, mode) })
+		})
+		return res, out, nil
 	}
+}
+
+// Frame is what every tool call of a service runs inside: one audit line whatever happened, a panic
+// turned into a tool error, and a key already at its cap of calls in flight turned away at once.
+// Busy is what a refused call is told. A nil Limit admits every call.
+type Frame[K comparable] struct {
+	Audit Auditor
+	Clock func() time.Time
+	Limit *Limiter[K]
+	Busy  string
+}
+
+// Guard runs body inside the frame for the key. The body fills in the entry (result, acting mode,
+// the verified subject) and returns the tool result, which is nil when it answered with output.
+func Guard[K comparable, Out any](
+	f Frame[K], key K, entry AuditEntry, body func(*AuditEntry) (*sdk.CallToolResult, Out),
+) (res *sdk.CallToolResult, out Out) {
+	start := f.Clock()
+	defer func() {
+		if recover() != nil {
+			var zero Out
+			res, out, entry.Result = ToolError(fmt.Errorf("internal error in %s", entry.Tool)), zero, ResultError
+		}
+		entry.Duration = f.Clock().Sub(start)
+		f.Audit.Record(entry)
+	}()
+	giveBack, admitted := f.Limit.Acquire(key)
+	if !admitted {
+		entry.Result = ResultThrottled
+		return ToolError(errors.New(f.Busy)), out
+	}
+	defer giveBack()
+	return body(&entry)
 }
 
 // runBody decides the acting mode and runs the body in it, recording the mode
@@ -148,20 +169,20 @@ func guarded[In, Out any](
 func runBody[Out any](
 	c Caller, op Operation, elevated *bool, entry *AuditEntry,
 	body func(mode string) (Out, error),
-) (*sdk.CallToolResult, Out, error) {
+) (*sdk.CallToolResult, Out) {
 	var zero Out
 	mode, err := ResolveActingMode(c.Perms, op, elevated)
 	entry.ActingMode = mode
 	if err != nil {
 		entry.Result = ResultDenied
-		return toolError(err), zero, nil
+		return ToolError(err), zero
 	}
 	out, err := body(mode)
 	if err != nil {
 		entry.Result = ResultError
-		return toolError(err), zero, nil
+		return ToolError(err), zero
 	}
-	return nil, out, nil
+	return nil, out
 }
 
 // count meters one call for the project, when metering is on.
@@ -175,9 +196,9 @@ func newEntry(c Caller, tool string) AuditEntry {
 	return AuditEntry{Sub: c.Sub, ClientID: c.ClientID, Tenant: c.Tenant, Tool: tool, Result: ResultOK}
 }
 
-// toolError reports a failure inside the result, where the agent can read it and
+// ToolError reports a failure inside the result, where the agent can read it and
 // correct itself, rather than as a protocol error.
-func toolError(err error) *sdk.CallToolResult {
+func ToolError(err error) *sdk.CallToolResult {
 	return &sdk.CallToolResult{
 		IsError: true,
 		Content: []sdk.Content{&sdk.TextContent{Text: err.Error()}},

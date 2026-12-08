@@ -18,6 +18,7 @@ import (
 	"github.com/supatype/server/internal/config"
 	"github.com/supatype/server/internal/mcp/appmcp"
 	"github.com/supatype/server/internal/mcp/mcpserver"
+	"github.com/supatype/server/internal/mcp/platformmcp"
 )
 
 func main() {
@@ -28,16 +29,26 @@ func main() {
 	}
 }
 
+// service is what build assembles: the handler, where it listens, and the usage reporter of a
+// deployment that meters calls (nil for one that does not).
+type service struct {
+	handler http.Handler
+	addr    string
+	usage   *mcpserver.UsageReporter
+}
+
 func run(ctx context.Context) error {
-	handler, usage, addr, err := build()
+	svc, err := build()
 	if err != nil {
 		return err
 	}
-	srv := &http.Server{Addr: addr, Handler: handler, ReadHeaderTimeout: 5 * time.Second}
+	srv := &http.Server{Addr: svc.addr, Handler: svc.handler, ReadHeaderTimeout: 5 * time.Second}
 	errc := make(chan error, 1)
 	go func() { errc <- srv.ListenAndServe() }()
-	go usage.Run(ctx, mcpserver.UsageFlushInterval)
-	logrus.WithField("addr", addr).Info("mcp: listening")
+	if svc.usage != nil {
+		go svc.usage.Run(ctx, mcpserver.UsageFlushInterval)
+	}
+	logrus.WithField("addr", svc.addr).Info("mcp: listening")
 
 	select {
 	case err = <-errc:
@@ -46,7 +57,9 @@ func run(ctx context.Context) error {
 		defer cancel()
 		err = srv.Shutdown(shutdownCtx)
 	}
-	flushUsage(usage)
+	if svc.usage != nil {
+		flushUsage(svc.usage)
+	}
 	return err
 }
 
@@ -60,11 +73,40 @@ func flushUsage(usage *mcpserver.UsageReporter) {
 	}
 }
 
-// build reads the environment and assembles the handler and the usage reporter.
-func build() (http.Handler, *mcpserver.UsageReporter, string, error) {
+// build reads the environment and assembles the service of the tenancy it asks for. The platform
+// MCP has its own settings and builds nothing of the project MCP, so a platform deployment never
+// reads or checks a project setting.
+func build() (service, error) {
+	if config.MCPTenancy() == config.MCPTenancyPlatform {
+		return buildPlatform()
+	}
+	return buildProject()
+}
+
+// buildPlatform is the platform MCP alone: /mcp, its metadata and /health. The project MCP and the
+// app MCP are not mounted, so a platform deployment answers 404 for everything else. It holds no JWT
+// secret and no database, and counts nothing: account tools touch no project.
+func buildPlatform() (service, error) {
+	cfg, err := config.LoadPlatformMCP()
+	if err != nil {
+		return service{}, fmt.Errorf("load mcp settings: %w", err)
+	}
+	h, err := platformmcp.Handler(platformmcp.Deps{
+		Resource: cfg.Resource, Issuer: cfg.Issuer, ControlPlaneURL: cfg.ControlPlaneURL,
+		ProofKey: cfg.ProofKey.Reveal(), Audit: mcpserver.LogAuditor{Log: logrus.StandardLogger()},
+		MaxCallsPerAccount: cfg.MaxCallsPerAccount,
+	})
+	if err != nil {
+		return service{}, err
+	}
+	return service{handler: mcpserver.CORS(h), addr: cfg.Listen}, nil
+}
+
+// buildProject is the project MCP (Studio) and the app MCP, on one listener.
+func buildProject() (service, error) {
 	cfg, err := config.LoadMCP()
 	if err != nil {
-		return nil, nil, "", fmt.Errorf("load mcp settings: %w", err)
+		return service{}, fmt.Errorf("load mcp settings: %w", err)
 	}
 	log := logrus.StandardLogger()
 	usage := mcpserver.NewUsageReporter(cfg.UsageURL, cfg.UsageToken, log)
@@ -84,10 +126,10 @@ func build() (http.Handler, *mcpserver.UsageReporter, string, error) {
 		MaxConcurrentCalls: cfg.MaxConcurrentCalls,
 	})
 	if err != nil {
-		return nil, nil, "", err
+		return service{}, err
 	}
 	app, err := appHandler(cfg, verify, data, log, usage)
-	return combine(studio, app), usage, cfg.Listen, err
+	return service{handler: combine(studio, app), addr: cfg.Listen, usage: usage}, err
 }
 
 // appHandler is the app MCP: the same tenancy, gateway upstreams, audit and usage as the Studio

@@ -109,7 +109,7 @@ func (u HTTPUpstream) Do(ctx context.Context, req UpstreamRequest) (UpstreamResp
 	}
 	defer resp.Body.Close()
 
-	body, err := readCapped(resp.Body, u.maxBody())
+	body, err := ReadCapped(resp.Body, u.maxBody())
 	if err != nil {
 		return UpstreamResponse{}, err
 	}
@@ -164,11 +164,12 @@ func (u HTTPUpstream) maxBody() int64 {
 	return u.MaxBody
 }
 
-// readCapped reads at most limit bytes and fails when there is more.
-func readCapped(r io.Reader, limit int64) ([]byte, error) {
+// ReadCapped reads at most limit bytes and fails with ErrResponseTooLarge when there is more, so an
+// oversized answer is an error and never a silently cut one.
+func ReadCapped(r io.Reader, limit int64) ([]byte, error) {
 	b, err := io.ReadAll(io.LimitReader(r, limit+1))
 	if err != nil {
-		return nil, fmt.Errorf("read the gateway response: %w", err)
+		return nil, fmt.Errorf("read the response: %w", err)
 	}
 	if int64(len(b)) > limit {
 		return nil, ErrResponseTooLarge

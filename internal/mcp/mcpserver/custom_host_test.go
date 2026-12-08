@@ -78,7 +78,7 @@ func TestStudioPathsAnswerOnlyOnThePlatformHost(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	paths := []string{MCPPath, metadataPath, metadataPath + MCPPath}
+	paths := []string{MCPPath, MetadataPath, MetadataPath + MCPPath}
 	for _, path := range paths {
 		for _, tc := range []struct {
 			host string

@@ -38,6 +38,6 @@ func registerMetadata(mux *http.ServeMux, tenancy Tenancy) {
 		}
 		auth.ProtectedResourceMetadataHandler(p.ProtectedResourceMetadata()).ServeHTTP(w, r)
 	})
-	mux.Handle(metadataPath, h)
-	mux.Handle(metadataPath+MCPPath, h)
+	mux.Handle(MetadataPath, h)
+	mux.Handle(MetadataPath+MCPPath, h)
 }

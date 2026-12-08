@@ -91,7 +91,7 @@ type dataRig struct {
 
 // newRig connects an in-memory MCP client to a server built for a caller with
 // the given Studio role, with the fake upstream behind it.
-func newRig(t *testing.T, role string, up *fakeUpstream, lim *limiter) *dataRig {
+func newRig(t *testing.T, role string, up *fakeUpstream, lim *Limiter[Tenant]) *dataRig {
 	t.Helper()
 	perms, ok := permsFor(role)
 	if !ok {

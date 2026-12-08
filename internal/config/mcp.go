@@ -15,12 +15,15 @@ import (
 // below must spell the same value, since a tag cannot name a constant.
 const mcpDefaultListen = ":8090"
 
-// The two ways the MCP service decides which project a request is for.
+// The ways the MCP service decides what a request is for.
 const (
 	// MCPTenancyFixed serves one project, named by SUPATYPE_MCP_PROJECT_REF.
 	MCPTenancyFixed = "fixed"
 	// MCPTenancyHeader serves many, each named by the X-Supatype-Tenant header Kong sets.
 	MCPTenancyHeader = "header"
+	// MCPTenancyPlatform serves the platform MCP (account tools) and no project, and is loaded by
+	// LoadPlatformMCP, not LoadMCP.
+	MCPTenancyPlatform = "platform"
 )
 
 // mcpTenantPlaceholder is what an MCP URL template names the project with.
@@ -39,7 +42,7 @@ const (
 // MCP is the project MCP service's settings (cmd/mcp). It holds no project
 // secret: every token is verified by the project's own gateway.
 type MCP struct {
-	// Tenancy is MCPTenancyFixed or MCPTenancyHeader.
+	// Tenancy is MCPTenancyFixed or MCPTenancyHeader. Platform tenancy has its own settings, PlatformMCP.
 	Tenancy string `envconfig:"SUPATYPE_MCP_TENANCY" default:"fixed"`
 
 	// ProjectRef names the one project a fixed deployment serves.

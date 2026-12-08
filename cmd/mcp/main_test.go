@@ -44,3 +44,45 @@ func TestBothSurfacesAnswerCORSTheSameWay(t *testing.T) {
 		}
 	}
 }
+
+// platformConfig is the platform deployment's whole configuration, set in the environment.
+func platformConfig(t *testing.T) {
+	t.Helper()
+	for k, v := range map[string]string{
+		"SUPATYPE_MCP_TENANCY": "platform", "SUPATYPE_MCP_PLATFORM_RESOURCE": "https://mcp.example.test/mcp",
+		"SUPATYPE_MCP_PLATFORM_ISSUER": "https://api.example.test/auth/v1", "SUPATYPE_MCP_CONTROL_PLANE_URL": "http://control-plane:4001",
+		"SUPATYPE_MCP_PLATFORM_PROOF_KEY": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+	} {
+		t.Setenv(k, v)
+	}
+}
+
+func TestPlatformTenancyMountsOnlyThePlatformMCP(t *testing.T) {
+	platformConfig(t)
+	svc, err := build()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if svc.usage != nil {
+		t.Error("the platform MCP counts nothing, so it has no usage reporter")
+	}
+	h := svc.handler
+	want := map[string]int{
+		"/health": http.StatusOK, "/.well-known/oauth-protected-resource": http.StatusOK,
+		"/.well-known/oauth-protected-resource/mcp": http.StatusOK,
+		"/mcp":    http.StatusUnauthorized,
+		"/mcp/v1": http.StatusNotFound,
+		"/.well-known/oauth-protected-resource/mcp/v1": http.StatusNotFound,
+	}
+	for path, status := range want {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, path, nil))
+		if path != "/mcp" && rec.Code == http.StatusMethodNotAllowed {
+			rec = httptest.NewRecorder()
+			h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		}
+		if rec.Code != status {
+			t.Errorf("%s status %d, want %d", path, rec.Code, status)
+		}
+	}
+}

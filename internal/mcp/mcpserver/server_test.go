@@ -445,9 +445,9 @@ func TestPanicInToolBodyIsAToolError(t *testing.T) {
 	ts := toolSet{audit: aud, clock: time.Now}
 	c := Caller{Identity: Identity{Sub: "u"}, Role: "admin"}
 	c.Perms, _ = permsFor("admin")
-	h := guarded(ts, c, "boom", OpRead,
+	h := guarded(ts, fixedCaller(c), "boom", OpRead,
 		func(struct{}) *bool { return nil },
-		func(context.Context, struct{}, string) (struct{}, error) { panic("x") })
+		func(context.Context, Caller, struct{}, string) (struct{}, error) { panic("x") })
 	res, _, err := h(context.Background(), nil, struct{}{})
 	if err != nil || res == nil || !res.IsError {
 		t.Fatalf("res=%+v err=%v, want a tool error result", res, err)

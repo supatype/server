@@ -6,8 +6,6 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
-
-	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 // versionColumns are the columns of a version's history row an agent needs. The
@@ -51,8 +49,8 @@ type saveDraftInput struct {
 	elevation
 }
 
-func addSaveDraft(s *sdk.Server, ts toolSet, c Caller) {
-	register(s, ts, c, toolDef[saveDraftInput, createOutput]{
+func addSaveDraft(r registrar) {
+	register(r, toolDef[saveDraftInput, createOutput]{
 		name:        "save_draft",
 		title:       "Save a draft",
 		description: "Save a new draft of a record on a model that keeps drafts. The live record does not change until publish is called.",
@@ -61,8 +59,8 @@ func addSaveDraft(s *sdk.Server, ts toolSet, c Caller) {
 		elevated:    func(in saveDraftInput) *bool { return in.Elevated },
 		in:          shapes{"values": objectShape(descValues)},
 		out:         shapes{"record_id": anyShape("the id of the record the draft was saved for")},
-		run: func(ctx context.Context, in saveDraftInput, mode string) (createOutput, error) {
-			m, g, err := ts.open(ctx, c, mode, in.Model)
+		run: func(ctx context.Context, c Caller, in saveDraftInput, mode string) (createOutput, error) {
+			m, g, err := r.ts.open(ctx, c, mode, in.Model)
 			if err != nil {
 				return createOutput{}, err
 			}
@@ -90,8 +88,8 @@ type publishOutput struct {
 	Note   string          `json:"note"`
 }
 
-func addPublish(s *sdk.Server, ts toolSet, c Caller) {
-	register(s, ts, c, toolDef[publishInput, publishOutput]{
+func addPublish(r registrar) {
+	register(r, toolDef[publishInput, publishOutput]{
 		name:        "publish",
 		title:       "Publish a record",
 		description: "Publish a record of a model that keeps drafts, making a version live. Pass version to publish a specific one, and locales to publish only some locales.",
@@ -99,8 +97,8 @@ func addPublish(s *sdk.Server, ts toolSet, c Caller) {
 		op:          OpWrite,
 		elevated:    func(in publishInput) *bool { return in.Elevated },
 		out:         shapes{"result": anyShape("what the gateway answered, when it answered anything")},
-		run: func(ctx context.Context, in publishInput, mode string) (publishOutput, error) {
-			return publishing(ctx, ts, c, mode, "publish", in.Model, recordParams{RecordID: in.ID, Version: in.Version, Locales: in.Locales})
+		run: func(ctx context.Context, c Caller, in publishInput, mode string) (publishOutput, error) {
+			return publishing(ctx, r.ts, c, mode, "publish", in.Model, recordParams{RecordID: in.ID, Version: in.Version, Locales: in.Locales})
 		},
 	})
 }
@@ -112,8 +110,8 @@ type unpublishInput struct {
 	elevation
 }
 
-func addUnpublish(s *sdk.Server, ts toolSet, c Caller) {
-	register(s, ts, c, toolDef[unpublishInput, publishOutput]{
+func addUnpublish(r registrar) {
+	register(r, toolDef[unpublishInput, publishOutput]{
 		name:        "unpublish",
 		title:       "Unpublish a record",
 		description: "Take a record of a model that keeps drafts out of publication, so it stops being served live. Pass locales to unpublish only some locales.",
@@ -121,8 +119,8 @@ func addUnpublish(s *sdk.Server, ts toolSet, c Caller) {
 		op:          OpWrite,
 		elevated:    func(in unpublishInput) *bool { return in.Elevated },
 		out:         shapes{"result": anyShape("what the gateway answered, when it answered anything")},
-		run: func(ctx context.Context, in unpublishInput, mode string) (publishOutput, error) {
-			return publishing(ctx, ts, c, mode, "unpublish", in.Model, recordParams{RecordID: in.ID, Locales: in.Locales})
+		run: func(ctx context.Context, c Caller, in unpublishInput, mode string) (publishOutput, error) {
+			return publishing(ctx, r.ts, c, mode, "unpublish", in.Model, recordParams{RecordID: in.ID, Locales: in.Locales})
 		},
 	})
 }
@@ -170,8 +168,8 @@ type previewRequest struct {
 	TTL      int    `json:"ttl,omitempty"`
 }
 
-func addPreviewLink(s *sdk.Server, ts toolSet, c Caller) {
-	register(s, ts, c, toolDef[previewLinkInput, previewOutput]{
+func addPreviewLink(r registrar) {
+	register(r, toolDef[previewLinkInput, previewOutput]{
 		name:        "preview_link",
 		title:       "Create a preview link",
 		description: "Create a link that lets someone without an account read the draft of one record. The answer holds the link's code, which is shown only once.",
@@ -179,8 +177,8 @@ func addPreviewLink(s *sdk.Server, ts toolSet, c Caller) {
 		op:          OpWrite,
 		elevated:    func(in previewLinkInput) *bool { return in.Elevated },
 		out:         shapes{"link": objectShape("the link: its code, id, expiresAt and scope")},
-		run: func(ctx context.Context, in previewLinkInput, mode string) (previewOutput, error) {
-			m, g, err := ts.open(ctx, c, mode, in.Model)
+		run: func(ctx context.Context, c Caller, in previewLinkInput, mode string) (previewOutput, error) {
+			m, g, err := r.ts.open(ctx, c, mode, in.Model)
 			if err != nil {
 				return previewOutput{}, err
 			}
@@ -207,8 +205,8 @@ type versionsOutput struct {
 	Versions json.RawMessage `json:"versions,omitempty"`
 }
 
-func addListVersions(s *sdk.Server, ts toolSet, c Caller) {
-	register(s, ts, c, toolDef[listVersionsInput, versionsOutput]{
+func addListVersions(r registrar) {
+	register(r, toolDef[listVersionsInput, versionsOutput]{
 		name:        "list_versions",
 		title:       "List versions",
 		description: "List the version history of a record on a model that keeps drafts, newest first, with each version's status (draft or published) and locales.",
@@ -216,8 +214,8 @@ func addListVersions(s *sdk.Server, ts toolSet, c Caller) {
 		op:          OpRead,
 		elevated:    func(in listVersionsInput) *bool { return in.Elevated },
 		out:         shapes{"versions": arrayShape("the versions, newest first")},
-		run: func(ctx context.Context, in listVersionsInput, mode string) (versionsOutput, error) {
-			m, g, err := ts.open(ctx, c, mode, in.Model)
+		run: func(ctx context.Context, c Caller, in listVersionsInput, mode string) (versionsOutput, error) {
+			m, g, err := r.ts.open(ctx, c, mode, in.Model)
 			if err != nil {
 				return versionsOutput{}, err
 			}

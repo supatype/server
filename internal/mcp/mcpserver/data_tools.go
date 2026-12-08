@@ -26,15 +26,15 @@ type toolDef[In, Out any] struct {
 	elevated    func(In) *bool
 	// in and out replace the schema inferred for json.RawMessage properties.
 	in, out shapes
-	run     func(ctx context.Context, in In, mode string) (Out, error)
+	run     func(ctx context.Context, c Caller, in In, mode string) (Out, error)
 }
 
 // register adds the tool to the server, behind the guard every tool runs under.
-func register[In, Out any](s *sdk.Server, ts toolSet, c Caller, d toolDef[In, Out]) {
+func register[In, Out any](r registrar, d toolDef[In, Out]) {
 	tool := NewTool(d.name, d.title, d.description, d.hints)
-	tool.InputSchema = cachedSchemaOf[In](d.name, d.in)
+	tool.InputSchema = r.inputSchema(cachedSchemaOf[In](d.name, d.in))
 	tool.OutputSchema = cachedSchemaOf[Out](d.name, d.out)
-	sdk.AddTool(s, tool, guarded(ts, c, d.name, d.op, d.elevated, d.run))
+	sdk.AddTool(r.s, tool, guarded(r.ts, r.resolve, d.name, d.op, d.elevated, d.run))
 }
 
 // open resolves the model a call names and the channel to the gateway.
@@ -81,8 +81,8 @@ type listRecordsOutput struct {
 	Count   *int64          `json:"count,omitempty"`
 }
 
-func addListRecords(s *sdk.Server, ts toolSet, c Caller) {
-	register(s, ts, c, toolDef[listRecordsInput, listRecordsOutput]{
+func addListRecords(r registrar) {
+	register(r, toolDef[listRecordsInput, listRecordsOutput]{
 		name:        "list_records",
 		title:       "List records",
 		description: "List records of a model, with optional filters, ordering, columns and paging. Returns the records and, when the gateway reports it, the total count.",
@@ -90,8 +90,8 @@ func addListRecords(s *sdk.Server, ts toolSet, c Caller) {
 		op:          OpRead,
 		elevated:    func(in listRecordsInput) *bool { return in.Elevated },
 		out:         shapes{"records": arrayShape("the records, each a JSON object")},
-		run: func(ctx context.Context, in listRecordsInput, mode string) (listRecordsOutput, error) {
-			return listRecords(ctx, ts, c, mode, in)
+		run: func(ctx context.Context, c Caller, in listRecordsInput, mode string) (listRecordsOutput, error) {
+			return listRecords(ctx, r.ts, c, mode, in)
 		},
 	})
 }
@@ -133,8 +133,8 @@ type recordOutput struct {
 	Record json.RawMessage `json:"record,omitempty"`
 }
 
-func addGetRecord(s *sdk.Server, ts toolSet, c Caller) {
-	register(s, ts, c, toolDef[getRecordInput, recordOutput]{
+func addGetRecord(r registrar) {
+	register(r, toolDef[getRecordInput, recordOutput]{
 		name:        "get_record",
 		title:       "Get a record",
 		description: "Get one record of a model by its key.",
@@ -142,8 +142,8 @@ func addGetRecord(s *sdk.Server, ts toolSet, c Caller) {
 		op:          OpRead,
 		elevated:    func(in getRecordInput) *bool { return in.Elevated },
 		out:         shapes{"record": objectShape("the record")},
-		run: func(ctx context.Context, in getRecordInput, mode string) (recordOutput, error) {
-			m, g, err := ts.open(ctx, c, mode, in.Model)
+		run: func(ctx context.Context, c Caller, in getRecordInput, mode string) (recordOutput, error) {
+			m, g, err := r.ts.open(ctx, c, mode, in.Model)
 			if err != nil {
 				return recordOutput{}, err
 			}
@@ -187,8 +187,8 @@ type createOutput struct {
 	Note     string          `json:"note,omitempty"`
 }
 
-func addCreateRecord(s *sdk.Server, ts toolSet, c Caller) {
-	register(s, ts, c, toolDef[createRecordInput, createOutput]{
+func addCreateRecord(r registrar) {
+	register(r, toolDef[createRecordInput, createOutput]{
 		name:        "create_record",
 		title:       "Create a record",
 		description: "Create a record. On a model that keeps drafts the record is created as an unpublished draft and stays unpublished until publish is called.",
@@ -200,8 +200,8 @@ func addCreateRecord(s *sdk.Server, ts toolSet, c Caller) {
 			"record":    objectShape("the created record, for a model without drafts"),
 			"record_id": anyShape("the new draft's id, for a model that keeps drafts"),
 		},
-		run: func(ctx context.Context, in createRecordInput, mode string) (createOutput, error) {
-			return createRecord(ctx, ts, c, mode, in)
+		run: func(ctx context.Context, c Caller, in createRecordInput, mode string) (createOutput, error) {
+			return createRecord(ctx, r.ts, c, mode, in)
 		},
 	})
 }
@@ -254,8 +254,8 @@ type updateRecordInput struct {
 	elevation
 }
 
-func addUpdateRecord(s *sdk.Server, ts toolSet, c Caller) {
-	register(s, ts, c, toolDef[updateRecordInput, createOutput]{
+func addUpdateRecord(r registrar) {
+	register(r, toolDef[updateRecordInput, createOutput]{
 		name:        "update_record",
 		title:       "Update a record",
 		description: "Update fields of a record. On a model that keeps drafts this saves a new draft and the live record does not change until publish is called.",
@@ -267,8 +267,8 @@ func addUpdateRecord(s *sdk.Server, ts toolSet, c Caller) {
 			"record":    objectShape("the updated record, for a model without drafts"),
 			"record_id": anyShape("the id of the record a draft was saved for"),
 		},
-		run: func(ctx context.Context, in updateRecordInput, mode string) (createOutput, error) {
-			m, g, err := ts.open(ctx, c, mode, in.Model)
+		run: func(ctx context.Context, c Caller, in updateRecordInput, mode string) (createOutput, error) {
+			m, g, err := r.ts.open(ctx, c, mode, in.Model)
 			if err != nil {
 				return createOutput{}, err
 			}
@@ -290,8 +290,8 @@ type deleteRecordInput struct {
 	elevation
 }
 
-func addDeleteRecord(s *sdk.Server, ts toolSet, c Caller) {
-	register(s, ts, c, toolDef[deleteRecordInput, recordOutput]{
+func addDeleteRecord(r registrar) {
+	register(r, toolDef[deleteRecordInput, recordOutput]{
 		name:        "delete_record",
 		title:       "Delete a record",
 		description: "Delete a record by its key. This cannot be undone. Returns the record that was deleted.",
@@ -299,8 +299,8 @@ func addDeleteRecord(s *sdk.Server, ts toolSet, c Caller) {
 		op:          OpWrite,
 		elevated:    func(in deleteRecordInput) *bool { return in.Elevated },
 		out:         shapes{"record": objectShape("the deleted record")},
-		run: func(ctx context.Context, in deleteRecordInput, mode string) (recordOutput, error) {
-			m, g, err := ts.open(ctx, c, mode, in.Model)
+		run: func(ctx context.Context, c Caller, in deleteRecordInput, mode string) (recordOutput, error) {
+			m, g, err := r.ts.open(ctx, c, mode, in.Model)
 			if err != nil {
 				return recordOutput{}, err
 			}

@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
+	"github.com/google/jsonschema-go/jsonschema"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/supatype/server/internal/studioauth"
 )
@@ -27,7 +29,7 @@ type toolSet struct {
 type toolSpec struct {
 	name    string
 	allowed func(studioauth.StudioPermissions) bool
-	add     func(s *sdk.Server, ts toolSet, c Caller)
+	add     func(r registrar)
 }
 
 func canRead(p studioauth.StudioPermissions) bool  { return p.Read }
@@ -57,12 +59,55 @@ var schemaCache = sdk.NewSchemaCache()
 // capability set allows.
 func newServer(ts toolSet, c Caller) *sdk.Server {
 	s := sdk.NewServer(&sdk.Implementation{Name: "supatype-project-mcp", Version: "0.1.0"}, &sdk.ServerOptions{SchemaCache: schemaCache})
+	r := registrar{s: s, ts: ts, resolve: fixedCaller(c)}
 	for _, spec := range toolSpecs {
 		if spec.allowed(c.Perms) {
-			spec.add(s, ts, c)
+			spec.add(r)
 		}
 	}
 	return s
+}
+
+// CallerResolver names the caller of one tool call. The project MCP knows its caller before the
+// call, so a request fixes it; the platform MCP learns the project from the call's own input, so it
+// resolves the caller there. A refusal is answered as a tool error and the tool body never runs.
+type CallerResolver func(ctx context.Context, req *sdk.CallToolRequest) (Caller, error)
+
+func fixedCaller(c Caller) CallerResolver {
+	return func(context.Context, *sdk.CallToolRequest) (Caller, error) { return c, nil }
+}
+
+// registrar is what a tool registers itself with: the server, what the tools need, how the caller
+// of a call is found, and whether the tool also takes the project it acts on.
+type registrar struct {
+	s        *sdk.Server
+	ts       toolSet
+	resolve  CallerResolver
+	platform bool
+}
+
+// DataDeps is what the data tools need, for a service that registers them itself.
+type DataDeps struct {
+	Schema   SchemaSource
+	Audit    Auditor
+	Clock    func() time.Time
+	Upstream Upstream
+	// Limit caps the calls in flight per project. Nil means no cap.
+	Limit *Limiter[Tenant]
+	// Usage counts calls per project for metering. Nil counts nothing.
+	Usage UsageCounter
+}
+
+// RegisterPlatformDataTools adds every data tool to the server for the platform MCP. The caller is
+// resolved per call, every tool takes a required project and an optional environment, and no tool is
+// held back by role: the project is unknown until a call names it, so a role that lacks the
+// capability is refused at call time instead.
+func RegisterPlatformDataTools(s *sdk.Server, d DataDeps, resolve CallerResolver) {
+	ts := toolSet{schema: d.Schema, audit: d.Audit, clock: d.Clock, upstream: d.Upstream, limit: d.Limit, usage: d.Usage}
+	r := registrar{s: s, ts: ts, resolve: resolve, platform: true}
+	for _, spec := range toolSpecs {
+		spec.add(r)
+	}
 }
 
 // elevation is the acting-mode choice every tool input carries. It is embedded, so its field
@@ -89,43 +134,57 @@ type describeModelInput struct {
 	elevation
 }
 
-func addListModels(s *sdk.Server, ts toolSet, c Caller) {
-	tool := NewTool("list_models", "List models", "List the models in this project.", annotations(true, false))
-	sdk.AddTool(s, tool, guarded(ts, c, "list_models", OpRead,
-		func(in listModelsInput) *bool { return in.Elevated },
-		func(ctx context.Context, in listModelsInput, _ string) (listModelsOutput, error) {
-			models, err := ts.schema.Models(ctx, c)
+func addListModels(r registrar) {
+	register(r, toolDef[listModelsInput, listModelsOutput]{
+		name:        "list_models",
+		title:       "List models",
+		description: "List the models in this project.",
+		hints:       annotations(true, false),
+		op:          OpRead,
+		elevated:    func(in listModelsInput) *bool { return in.Elevated },
+		run: func(ctx context.Context, c Caller, _ listModelsInput, _ string) (listModelsOutput, error) {
+			models, err := r.ts.schema.Models(ctx, c)
 			return listModelsOutput{Models: models}, err
-		}))
+		},
+	})
 }
 
-func addDescribeModel(s *sdk.Server, ts toolSet, c Caller) {
-	tool := NewTool("describe_model", "Describe a model",
-		"Describe one model: its table, key column, fields, and whether it keeps versions and drafts.",
-		annotations(true, false))
-	sdk.AddTool(s, tool, guarded(ts, c, "describe_model", OpRead,
-		func(in describeModelInput) *bool { return in.Elevated },
-		func(ctx context.Context, in describeModelInput, _ string) (ModelDetail, error) {
-			return ts.schema.Model(ctx, c, in.Name)
-		}))
+func addDescribeModel(r registrar) {
+	register(r, toolDef[describeModelInput, ModelDetail]{
+		name:        "describe_model",
+		title:       "Describe a model",
+		description: "Describe one model: its table, key column, fields, and whether it keeps versions and drafts.",
+		hints:       annotations(true, false),
+		op:          OpRead,
+		elevated:    func(in describeModelInput) *bool { return in.Elevated },
+		run: func(ctx context.Context, c Caller, in describeModelInput, _ string) (ModelDetail, error) {
+			return r.ts.schema.Model(ctx, c, in.Name)
+		},
+	})
 }
 
-// guarded wraps a tool body with the rules every call follows: the call is
-// counted for the project (see UsageCounter), a project already at its cap of
-// calls in flight is turned away at once, the acting mode is decided from the
-// caller's role (a refusal is a tool error, not a panic or a silent downgrade),
-// a panic in the body becomes a tool error, and one audit line is written
-// whatever happened. The body is told the acting mode to forward.
+// guarded wraps a tool body with the rules every call follows: the caller of the call is resolved
+// (a refusal is a tool error and is audited, with no project to count or cap), the call is counted
+// for the project (see UsageCounter), a project already at its cap of calls in flight is turned away
+// at once, the acting mode is decided from the caller's role (a refusal is a tool error, not a panic
+// or a silent downgrade), a panic in the body becomes a tool error, and one audit line is written
+// whatever happened. The body is told the caller and the acting mode to forward.
 func guarded[In, Out any](
-	ts toolSet, c Caller, tool string, op Operation,
+	ts toolSet, resolve CallerResolver, tool string, op Operation,
 	elevated func(In) *bool,
-	body func(context.Context, In, string) (Out, error),
+	body func(context.Context, Caller, In, string) (Out, error),
 ) sdk.ToolHandlerFor[In, Out] {
 	frame := Frame[Tenant]{Audit: ts.audit, Clock: ts.clock, Limit: ts.limit, Busy: busyMessage}
-	return func(ctx context.Context, _ *sdk.CallToolRequest, in In) (*sdk.CallToolResult, Out, error) {
+	return func(ctx context.Context, req *sdk.CallToolRequest, in In) (*sdk.CallToolResult, Out, error) {
+		var zero Out
+		c, err := resolve(ctx, req)
+		if err != nil {
+			ts.audit.Record(AuditEntry{Tool: tool, Result: ResultDenied})
+			return ToolError(err), zero, nil
+		}
 		ts.count(c.Tenant)
 		res, out := Guard(frame, c.Tenant, newEntry(c, tool), func(entry *AuditEntry) (*sdk.CallToolResult, Out) {
-			return runBody(c, op, elevated(in), entry, func(mode string) (Out, error) { return body(ctx, in, mode) })
+			return runBody(c, op, elevated(in), entry, func(mode string) (Out, error) { return body(ctx, c, in, mode) })
 		})
 		return res, out, nil
 	}
@@ -203,4 +262,35 @@ func ToolError(err error) *sdk.CallToolResult {
 		IsError: true,
 		Content: []sdk.Content{&sdk.TextContent{Text: err.Error()}},
 	}
+}
+
+// platformSchemas holds each tool's input schema with project and environment merged in, built once
+// per tool and type. The schemas are never changed after they are built.
+var platformSchemas sync.Map
+
+// inputSchema is the schema a tool takes. The platform MCP's tools take the project they act on and
+// the environment of it, in front of the tool's own properties.
+func (r registrar) inputSchema(base *jsonschema.Schema) *jsonschema.Schema {
+	if !r.platform {
+		return base
+	}
+	if s, ok := platformSchemas.Load(base); ok {
+		return s.(*jsonschema.Schema)
+	}
+	s, _ := platformSchemas.LoadOrStore(base, withProject(base))
+	return s.(*jsonschema.Schema)
+}
+
+// withProject copies an input schema and adds the properties every platform tool takes.
+func withProject(base *jsonschema.Schema) *jsonschema.Schema {
+	merged := *base
+	merged.Properties = map[string]*jsonschema.Schema{
+		"project":     {Type: "string", Description: "the project, as list_projects returns it: its ref or slug"},
+		"environment": {Type: "string", Description: "the environment of the project. Default production"},
+	}
+	for name, prop := range base.Properties {
+		merged.Properties[name] = prop
+	}
+	merged.Required = append([]string{"project"}, base.Required...)
+	return &merged
 }

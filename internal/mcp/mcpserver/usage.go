@@ -35,10 +35,12 @@ type UsageCounter interface {
 // and audit carry it, so a developer sees what their users' agents cost apart from their own.
 type Surface string
 
-// The two surfaces.
+// The surfaces. SurfacePlatform is the platform MCP's account tools, which touch no project and are
+// audited but never counted.
 const (
-	SurfaceStudio Surface = "studio"
-	SurfaceApp    Surface = "app"
+	SurfaceStudio   Surface = "studio"
+	SurfaceApp      Surface = "app"
+	SurfacePlatform Surface = "platform"
 )
 
 // SurfaceCounter counts a call on a named surface. UsageCounter.Count is the Studio surface.

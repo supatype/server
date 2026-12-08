@@ -47,3 +47,22 @@ func (l *limiter) give(t Tenant) {
 		delete(l.inFlight, t)
 	}
 }
+
+// InFlightLimiter is the limiter for a service whose cap is not per project, such as the platform MCP's
+// per account cap. The key is whatever the cap is per. A nil limiter always admits.
+type InFlightLimiter struct{ l *limiter }
+
+// NewInFlightLimiter returns a limiter of max calls per key. max below 1 means no limit.
+func NewInFlightLimiter(max int) *InFlightLimiter { return &InFlightLimiter{l: newLimiter(max)} }
+
+// Acquire takes a slot for key. It returns the function that gives the slot back, and false when the
+// key is at its cap.
+func (f *InFlightLimiter) Acquire(key string) (release func(), ok bool) {
+	if f == nil {
+		return func() {}, true
+	}
+	return f.l.acquire(Tenant(key))
+}
+
+// BusyMessage is what a call is refused with when its key is at the cap.
+const BusyMessage = "too many tool calls in flight for this account, retry shortly"

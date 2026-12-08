@@ -30,15 +30,15 @@ func platformSettings() map[string]string {
 
 func TestLoadMCPPlatform(t *testing.T) {
 	platformEnv(t, platformSettings())
-	cfg, err := LoadMCP()
+	cfg, err := LoadPlatformMCP()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Tenancy != MCPTenancyPlatform || cfg.PlatformResource != "https://mcp.supatype.com/mcp" ||
-		cfg.PlatformIssuer != "https://api.supatype.com/auth/v1" || cfg.ControlPlaneURL != "http://control-plane:4001" {
+	if cfg.Resource != "https://mcp.supatype.com/mcp" ||
+		cfg.Issuer != "https://api.supatype.com/auth/v1" || cfg.ControlPlaneURL != "http://control-plane:4001" {
 		t.Fatalf("cfg = %+v: want the URLs trimmed with no trailing slash", cfg)
 	}
-	if cfg.PlatformProofKey.Reveal() == "" {
+	if cfg.ProofKey.Reveal() == "" {
 		t.Fatal("proof key not read")
 	}
 }
@@ -46,7 +46,7 @@ func TestLoadMCPPlatform(t *testing.T) {
 // Platform tenancy holds no project, no JWT secret and no gateway key, so none of those is required.
 func TestLoadMCPPlatformNeedsNoProjectSettings(t *testing.T) {
 	platformEnv(t, platformSettings())
-	if _, err := LoadMCP(); err != nil {
+	if _, err := LoadPlatformMCP(); err != nil {
 		t.Fatalf("err = %v, want none with no project ref, gateway or key", err)
 	}
 }
@@ -55,7 +55,7 @@ func TestLoadMCPPlatformRequiresItsSettings(t *testing.T) {
 	for _, name := range platformEnvNames {
 		t.Run(name, func(t *testing.T) {
 			platformEnv(t, with(platformSettings(), name, "  "))
-			if _, err := LoadMCP(); err == nil || !strings.Contains(err.Error(), name) {
+			if _, err := LoadPlatformMCP(); err == nil || !strings.Contains(err.Error(), name) {
 				t.Fatalf("err = %v, want one naming %s", err, name)
 			}
 		})
@@ -73,7 +73,7 @@ func TestLoadMCPPlatformRejectsBadValues(t *testing.T) {
 		for label, v := range values {
 			t.Run(name+" "+label, func(t *testing.T) {
 				platformEnv(t, with(platformSettings(), name, v))
-				if _, err := LoadMCP(); err == nil {
+				if _, err := LoadPlatformMCP(); err == nil {
 					t.Fatalf("%s %q must be refused", name, v)
 				}
 			})
@@ -81,9 +81,27 @@ func TestLoadMCPPlatformRejectsBadValues(t *testing.T) {
 	}
 }
 
-func TestLoadMCPPlatformKeepsTheSharedChecks(t *testing.T) {
+func TestLoadMCPPlatformChecksItsCap(t *testing.T) {
 	platformEnv(t, with(platformSettings(), "SUPATYPE_MCP_MAX_CONCURRENT_CALLS", "0"))
+	if _, err := LoadPlatformMCP(); err == nil {
+		t.Fatal("a cap of zero must be refused")
+	}
+}
+
+func TestMCPTenancyReadsTheDeploymentKind(t *testing.T) {
+	for set, want := range map[string]string{"": MCPTenancyFixed, "  ": MCPTenancyFixed, "header": MCPTenancyHeader, " platform ": MCPTenancyPlatform} {
+		t.Setenv("SUPATYPE_MCP_TENANCY", set)
+		if got, err := MCPTenancy(); err != nil || got != want {
+			t.Errorf("tenancy %q = %q, %v; want %q", set, got, err, want)
+		}
+	}
+}
+
+// The project loader does not take platform tenancy: the platform has its own settings and none of
+// the project ones, so it must not pass through the project's checks.
+func TestLoadMCPRefusesPlatformTenancy(t *testing.T) {
+	platformEnv(t, platformSettings())
 	if _, err := LoadMCP(); err == nil {
-		t.Fatal("a cap of zero must be refused in platform tenancy too")
+		t.Fatal("LoadMCP must not accept platform tenancy")
 	}
 }

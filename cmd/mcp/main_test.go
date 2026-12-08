@@ -59,10 +59,14 @@ func platformConfig(t *testing.T) {
 
 func TestPlatformTenancyMountsOnlyThePlatformMCP(t *testing.T) {
 	platformConfig(t)
-	h, _, _, err := build()
+	svc, err := build()
 	if err != nil {
 		t.Fatal(err)
 	}
+	if svc.usage != nil {
+		t.Error("the platform MCP counts nothing, so it has no usage reporter")
+	}
+	h := svc.handler
 	want := map[string]int{
 		"/health": http.StatusOK, "/.well-known/oauth-protected-resource": http.StatusOK,
 		"/.well-known/oauth-protected-resource/mcp": http.StatusOK,

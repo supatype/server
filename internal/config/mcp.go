@@ -21,13 +21,10 @@ const (
 	MCPTenancyFixed = "fixed"
 	// MCPTenancyHeader serves many, each named by the X-Supatype-Tenant header Kong sets.
 	MCPTenancyHeader = "header"
-	// MCPTenancyPlatform serves the platform MCP (account tools) and no project: it holds no JWT
-	// secret and no database, and sends each token to the control plane to be checked.
+	// MCPTenancyPlatform serves the platform MCP (account tools) and no project, and is loaded by
+	// LoadPlatformMCP, not LoadMCP.
 	MCPTenancyPlatform = "platform"
 )
-
-// mcpPlatformResourcePath is where the platform MCP is mounted, so the resource URL must end in it.
-const mcpPlatformResourcePath = "/mcp"
 
 // mcpTenantPlaceholder is what an MCP URL template names the project with.
 const mcpTenantPlaceholder = "{tenant}"
@@ -45,7 +42,7 @@ const (
 // MCP is the project MCP service's settings (cmd/mcp). It holds no project
 // secret: every token is verified by the project's own gateway.
 type MCP struct {
-	// Tenancy is MCPTenancyFixed, MCPTenancyHeader or MCPTenancyPlatform.
+	// Tenancy is MCPTenancyFixed or MCPTenancyHeader. Platform tenancy has its own settings, PlatformMCP.
 	Tenancy string `envconfig:"SUPATYPE_MCP_TENANCY" default:"fixed"`
 
 	// ProjectRef names the one project a fixed deployment serves.
@@ -91,19 +88,6 @@ type MCP struct {
 	// GatewayMasterBytes is GatewayMaster decoded, set by LoadMCP.
 	GatewayMasterBytes []byte `ignored:"true"`
 
-	// PlatformResource is the platform MCP's resource URL, the audience its tokens carry
-	// (https://mcp.supatype.com/mcp). Platform tenancy only.
-	PlatformResource string `envconfig:"SUPATYPE_MCP_PLATFORM_RESOURCE"`
-	// PlatformIssuer is the issuer of the platform's tokens (https://api.supatype.com/auth/v1), and the
-	// authorization server the protected resource metadata names. Platform tenancy only.
-	PlatformIssuer string `envconfig:"SUPATYPE_MCP_PLATFORM_ISSUER"`
-	// ControlPlaneURL is the control plane's internal base URL, where /internal/mcp/account routes are.
-	// Platform tenancy only.
-	ControlPlaneURL string `envconfig:"SUPATYPE_MCP_CONTROL_PLANE_URL"`
-	// PlatformProofKey is the key every control plane call is proved with (internal/mcpproof, tenant
-	// "platform"): 32 bytes, base64url. Platform tenancy only.
-	PlatformProofKey Secret `envconfig:"SUPATYPE_MCP_PLATFORM_PROOF_KEY"`
-
 	// MaxConcurrentCalls caps tool calls in flight per project. A call over the
 	// cap is refused at once rather than queued.
 	MaxConcurrentCalls int `envconfig:"SUPATYPE_MCP_MAX_CONCURRENT_CALLS" default:"8"`
@@ -146,9 +130,6 @@ func (c *MCP) trim() {
 	c.UsageURL = strings.TrimSpace(c.UsageURL)
 	c.UsageToken = strings.TrimSpace(c.UsageToken)
 	c.StatusURLTemplate = trimURL(c.StatusURLTemplate)
-	c.PlatformResource = trimURL(c.PlatformResource)
-	c.PlatformIssuer = trimURL(c.PlatformIssuer)
-	c.ControlPlaneURL = trimURL(c.ControlPlaneURL)
 	c.Listen = strings.TrimSpace(c.Listen)
 	if c.Tenancy == "" {
 		c.Tenancy = MCPTenancyFixed
@@ -167,10 +148,8 @@ func (c *MCP) validate() error {
 		err = c.validateFixed()
 	case MCPTenancyHeader:
 		err = c.validateHeader()
-	case MCPTenancyPlatform:
-		err = c.validatePlatform()
 	default:
-		err = fmt.Errorf("SUPATYPE_MCP_TENANCY %q must be %q, %q or %q", c.Tenancy, MCPTenancyFixed, MCPTenancyHeader, MCPTenancyPlatform)
+		err = fmt.Errorf("SUPATYPE_MCP_TENANCY %q must be %q or %q", c.Tenancy, MCPTenancyFixed, MCPTenancyHeader)
 	}
 	if err != nil {
 		return err
@@ -217,25 +196,6 @@ func (c *MCP) validateHeader() error {
 		return fmt.Errorf("SUPATYPE_MCP_GATEWAY_MASTER is required when SUPATYPE_MCP_TENANCY is header: %w", err)
 	}
 	c.GatewayMasterBytes = master
-	return nil
-}
-
-func (c *MCP) validatePlatform() error {
-	if err := validateHTTPURL("SUPATYPE_MCP_PLATFORM_RESOURCE", c.PlatformResource); err != nil {
-		return err
-	}
-	if u, err := url.Parse(c.PlatformResource); err != nil || u.Path != mcpPlatformResourcePath {
-		return fmt.Errorf("SUPATYPE_MCP_PLATFORM_RESOURCE %q must end in %s, where the platform MCP is served", c.PlatformResource, mcpPlatformResourcePath)
-	}
-	if err := validateHTTPURL("SUPATYPE_MCP_PLATFORM_ISSUER", c.PlatformIssuer); err != nil {
-		return err
-	}
-	if err := validateHTTPURL("SUPATYPE_MCP_CONTROL_PLANE_URL", c.ControlPlaneURL); err != nil {
-		return err
-	}
-	if _, err := mcpproof.DecodeMaster(c.PlatformProofKey.Reveal()); err != nil {
-		return errors.New("SUPATYPE_MCP_PLATFORM_PROOF_KEY is required when SUPATYPE_MCP_TENANCY is platform, and must be 32 bytes, base64url encoded")
-	}
 	return nil
 }
 

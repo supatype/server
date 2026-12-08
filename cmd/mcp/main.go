@@ -18,6 +18,7 @@ import (
 	"github.com/supatype/server/internal/config"
 	"github.com/supatype/server/internal/mcp/appmcp"
 	"github.com/supatype/server/internal/mcp/mcpserver"
+	"github.com/supatype/server/internal/mcp/platformmcp"
 )
 
 func main() {
@@ -68,6 +69,10 @@ func build() (http.Handler, *mcpserver.UsageReporter, string, error) {
 	}
 	log := logrus.StandardLogger()
 	usage := mcpserver.NewUsageReporter(cfg.UsageURL, cfg.UsageToken, log)
+	if cfg.Tenancy == config.MCPTenancyPlatform {
+		handler, err := platformHandler(cfg, log)
+		return handler, usage, cfg.Listen, err
+	}
 	// Data calls go to the project's gateway as the caller, through its Studio
 	// proxy, so hooks, field masks and audits apply.
 	paused := pausedChecker(cfg)
@@ -88,6 +93,21 @@ func build() (http.Handler, *mcpserver.UsageReporter, string, error) {
 	}
 	app, err := appHandler(cfg, verify, data, log, usage)
 	return combine(studio, app), usage, cfg.Listen, err
+}
+
+// platformHandler is the platform MCP alone: /mcp, its metadata and /health. The project MCP and the
+// app MCP are not mounted, so a platform deployment answers 404 for everything else. It holds no JWT
+// secret and no database, and counts nothing: account tools touch no project.
+func platformHandler(cfg *config.MCP, log logrus.FieldLogger) (http.Handler, error) {
+	h, err := platformmcp.Handler(platformmcp.Deps{
+		Resource: cfg.PlatformResource, Issuer: cfg.PlatformIssuer, ControlPlaneURL: cfg.ControlPlaneURL,
+		ProofKey: cfg.PlatformProofKey.Reveal(), Audit: mcpserver.LogAuditor{Log: log},
+		MaxCallsPerAccount: cfg.MaxConcurrentCalls,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return mcpserver.CORS(h), nil
 }
 
 // appHandler is the app MCP: the same tenancy, gateway upstreams, audit and usage as the Studio

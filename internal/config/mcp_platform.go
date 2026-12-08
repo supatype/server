@@ -22,15 +22,14 @@ type mcpTenancySetting struct {
 // MCPTenancy is the kind of MCP deployment the environment asks for: MCPTenancyFixed,
 // MCPTenancyHeader or MCPTenancyPlatform. An unknown value is returned as it is, for the loader of
 // the project MCP to refuse.
-func MCPTenancy() (string, error) {
+func MCPTenancy() string {
 	var s mcpTenancySetting
-	if err := envparse.Process("", &s); err != nil {
-		return "", err
-	}
+	// A string setting cannot fail to parse, so the error envparse could return has nothing to report.
+	_ = envparse.Process("", &s)
 	if t := strings.TrimSpace(s.Tenancy); t != "" {
-		return t, nil
+		return t
 	}
-	return MCPTenancyFixed, nil
+	return MCPTenancyFixed
 }
 
 // PlatformMCP is the platform MCP's settings (cmd/mcp with SUPATYPE_MCP_TENANCY=platform). It holds

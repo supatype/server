@@ -91,8 +91,8 @@ func TestLoadMCPPlatformChecksItsCap(t *testing.T) {
 func TestMCPTenancyReadsTheDeploymentKind(t *testing.T) {
 	for set, want := range map[string]string{"": MCPTenancyFixed, "  ": MCPTenancyFixed, "header": MCPTenancyHeader, " platform ": MCPTenancyPlatform} {
 		t.Setenv("SUPATYPE_MCP_TENANCY", set)
-		if got, err := MCPTenancy(); err != nil || got != want {
-			t.Errorf("tenancy %q = %q, %v; want %q", set, got, err, want)
+		if got := MCPTenancy(); got != want {
+			t.Errorf("tenancy %q = %q; want %q", set, got, want)
 		}
 	}
 }
@@ -103,5 +103,22 @@ func TestLoadMCPRefusesPlatformTenancy(t *testing.T) {
 	platformEnv(t, platformSettings())
 	if _, err := LoadMCP(); err == nil {
 		t.Fatal("LoadMCP must not accept platform tenancy")
+	}
+}
+
+func TestLoadMCPPlatformRefusesAnUnreadableNumber(t *testing.T) {
+	platformEnv(t, with(platformSettings(), "SUPATYPE_MCP_MAX_CONCURRENT_CALLS", "eight"))
+	if _, err := LoadPlatformMCP(); err == nil || !strings.Contains(err.Error(), "SUPATYPE_MCP_MAX_CONCURRENT_CALLS") {
+		t.Fatalf("err = %v, want one naming SUPATYPE_MCP_MAX_CONCURRENT_CALLS", err)
+	}
+}
+
+func TestLoadMCPPlatformListen(t *testing.T) {
+	for set, want := range map[string]string{"": ":8090", "  ": ":8090", " :9000 ": ":9000"} {
+		platformEnv(t, with(platformSettings(), "SUPATYPE_MCP_LISTEN", set))
+		cfg, err := LoadPlatformMCP()
+		if err != nil || cfg.Listen != want {
+			t.Errorf("listen %q = %v, %v; want %q", set, cfg, err, want)
+		}
 	}
 }

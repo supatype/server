@@ -77,11 +77,7 @@ func flushUsage(usage *mcpserver.UsageReporter) {
 // MCP has its own settings and builds nothing of the project MCP, so a platform deployment never
 // reads or checks a project setting.
 func build() (service, error) {
-	tenancy, err := config.MCPTenancy()
-	if err != nil {
-		return service{}, fmt.Errorf("load mcp settings: %w", err)
-	}
-	if tenancy == config.MCPTenancyPlatform {
+	if config.MCPTenancy() == config.MCPTenancyPlatform {
 		return buildPlatform()
 	}
 	return buildProject()

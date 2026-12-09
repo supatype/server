@@ -170,7 +170,7 @@ func TestPublishFilterNamesEveryKeyColumnOrNothing(t *testing.T) {
 	columns := []string{"org", "seat"}
 	key := func(kv ...string) map[string]string {
 		m := map[string]string{}
-		for i := 0; i < len(kv); i += 2 {
+		for i := 0; i+1 < len(kv); i += 2 {
 			m[kv[i]] = kv[i+1]
 		}
 		return m

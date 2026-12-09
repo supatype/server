@@ -82,7 +82,7 @@ func verifyCaller(ctx context.Context, up relayUpstream, id identity, args proje
 		return mcpserver.Caller{}, refusedOf(trace, id, err)
 	}
 	if trace.tenant == "" || trace.subject == "" || (id.Sub != "" && trace.subject != id.Sub) {
-		return mcpserver.Caller{}, errors.New("The account service did not confirm which project this is, or who you are. Ask the user to reconnect.")
+		return mcpserver.Caller{}, refusal{denied: true, message: "The account service did not confirm which project this is, or who you are. Ask the user to reconnect."}
 	}
 	c.Tenant, c.Sub = trace.tenant, trace.subject
 	return c, nil

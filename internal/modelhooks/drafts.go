@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/supatype/server/internal/recordkey"
 )
 
 // versionsSuffix is what the schema engine appends to a model's table for its snapshot table.
@@ -32,10 +34,7 @@ type DraftLoader interface {
 
 // RecordRef names the record a draft belongs to: ID for a model with a one-field key, Key (by key
 // column) for a model with several.
-type RecordRef struct {
-	ID  string
-	Key map[string]string
-}
+type RecordRef = recordkey.Ref
 
 // PostgRESTDrafts is a DraftLoader that reads the model's snapshot table through PostgREST.
 type PostgRESTDrafts struct {
@@ -52,23 +51,6 @@ func NewPostgRESTDrafts(restBase, schemaFor func(*http.Request) string, client D
 	return &PostgRESTDrafts{restBase: restBase, schemaFor: schemaFor, client: client}
 }
 
-// snapshotFilter is the filter that selects the record's snapshots: record_id for a one-field key, and
-// record_<column> for every key column of a several-field one, so no filter ever names fewer columns
-// than the key has.
-func (r RecordRef) snapshotFilter() (url.Values, error) {
-	if r.Key == nil {
-		return url.Values{"record_id": {"eq." + r.ID}}, nil
-	}
-	if len(r.Key) == 0 {
-		return nil, errors.New("no key to read the draft by")
-	}
-	q := url.Values{}
-	for column, value := range r.Key {
-		q.Set("record_"+column, "eq."+value)
-	}
-	return q, nil
-}
-
 // snapshotRows is what the snapshot read answers with.
 type snapshotRows []struct {
 	Data json.RawMessage `json:"data"`
@@ -81,9 +63,10 @@ func (d *PostgRESTDrafts) Load(req *http.Request, table string, ref RecordRef, v
 	if base == "" {
 		return nil, errors.New("no PostgREST URL")
 	}
-	q, err := ref.snapshotFilter()
-	if err != nil {
-		return nil, err
+	q := ref.SnapshotQuery()
+	if len(q) == 0 {
+		// A key with no column would select every record's draft.
+		return nil, errors.New("no key to read the draft by")
 	}
 	q.Set("select", "data")
 	if version != nil {

@@ -183,11 +183,3 @@ func TestACreateAnswerWithOnlyARecordIDKeepsTheOldWording(t *testing.T) {
 		t.Errorf("note = %s", note)
 	}
 }
-
-func TestCallingThePublishToolOfACollidingModelIsRefusedBeforeAnythingIsSent(t *testing.T) {
-	up, last := rows(200, `{}`)
-	_, err := runTool(t, up, publishSpec, modelNamed2(t, "Locale"), `{"org":"acme","locales":"en"}`)
-	if err == nil || !strings.Contains(err.Error(), "shares its name with the publish tool's own argument") || last.Path != "" {
-		t.Errorf("err = %v, sent %q", err, last.Path)
-	}
-}

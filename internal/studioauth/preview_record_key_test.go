@@ -59,6 +59,7 @@ func TestAPreviewLinkRefusesARecordItCannotName(t *testing.T) {
 		"an empty key":     {`{"model":"m","recordKey":{}}`, "recordKey must be an object of strings or numbers"},
 		"a boolean part":   {`{"model":"m","recordKey":{"org":true}}`, "recordKey must be an object of strings or numbers"},
 		"a null part":      {`{"model":"m","recordKey":{"org":null}}`, "recordKey must be an object of strings or numbers"},
+		"a blank part":     {`{"model":"m","recordKey":{"org":" "}}`, "recordKey must be an object of strings or numbers"},
 		"a nested part":    {`{"model":"m","recordKey":{"org":{"a":1}}}`, "recordKey must be an object of strings or numbers"},
 		"a list part":      {`{"model":"m","recordKey":{"org":["a"]}}`, "recordKey must be an object of strings or numbers"},
 	} {

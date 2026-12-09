@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+
+	"github.com/supatype/server/internal/recordkey"
 )
 
 // versionColumns are the columns of a version's history row an agent needs. The
@@ -15,14 +17,14 @@ const versionColumns = "id,version,status,created_at,created_by,published_locale
 // recordParams is the body of the publishing functions that act on one record.
 type recordParams struct {
 	ModelTable string `json:"model_table"`
-	recordRef
+	recordkey.Ref
 	Version *int     `json:"version,omitempty"`
 	Locales []string `json:"locales,omitempty"`
 }
 
 type draftParams struct {
 	ModelTable string `json:"model_table"`
-	recordRef
+	recordkey.Ref
 	Data json.RawMessage `json:"data"`
 }
 
@@ -32,7 +34,7 @@ func saveDraft(ctx context.Context, g gateway, m ModelDetail, k recordKey, value
 	if err != nil {
 		return createOutput{}, err
 	}
-	if _, err := g.rpc(ctx, "create_draft", draftParams{ModelTable: m.Table, recordRef: ref, Data: values}); err != nil {
+	if _, err := g.rpc(ctx, "create_draft", draftParams{ModelTable: m.Table, Ref: ref, Data: values}); err != nil {
 		return createOutput{}, err
 	}
 	out := createOutput{Status: "draft", Note: "Saved as a draft. The live record is unchanged until you call publish."}
@@ -40,8 +42,9 @@ func saveDraft(ctx context.Context, g gateway, m ModelDetail, k recordKey, value
 		out.RecordKey = k.Key
 		return out, nil
 	}
-	out.RecordID, err = json.Marshal(ref.ID)
-	return out, err
+	// A string always marshals.
+	out.RecordID, _ = json.Marshal(ref.ID)
+	return out, nil
 }
 
 type saveDraftInput struct {
@@ -141,7 +144,7 @@ func publishing(ctx context.Context, ts toolSet, c Caller, mode, fn, model strin
 	if err := requireDrafts(m, fn); err != nil {
 		return publishOutput{}, err
 	}
-	if p.recordRef, err = refOf(m, k); err != nil {
+	if p.Ref, err = refOf(m, k); err != nil {
 		return publishOutput{}, err
 	}
 	p.ModelTable = m.Table
@@ -149,7 +152,7 @@ func publishing(ctx context.Context, ts toolSet, c Caller, mode, fn, model strin
 	if err != nil {
 		return publishOutput{}, err
 	}
-	out := publishOutput{Note: "Done: " + fn + " " + p.words(m) + "."}
+	out := publishOutput{Note: "Done: " + fn + " " + p.Ref.Words(m.PrimaryKeys) + "."}
 	if json.Valid(resp.Body) {
 		out.Result = resp.Body
 	}
@@ -241,7 +244,7 @@ func addListVersions(r registrar) {
 			if err != nil {
 				return versionsOutput{}, err
 			}
-			q := ref.snapshotQuery()
+			q := ref.SnapshotQuery()
 			q.Set("order", "version.desc")
 			q.Set("select", versionColumns)
 			resp, err := g.table(ctx, http.MethodGet, versionsTable(m.Table), q, nil, nil)

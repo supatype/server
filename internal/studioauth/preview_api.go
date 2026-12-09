@@ -3,7 +3,6 @@ package studioauth
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"strings"
 	"time"
@@ -107,21 +106,6 @@ type previewResponse struct {
 	RecordKey map[string]string `json:"recordKey,omitempty"`
 }
 
-// recordOfMint is the record a record link covers, or false when the request did not name one it can
-// use, in which case the answer has been written.
-func recordOfMint(w http.ResponseWriter, body previewRequest) (recordRef, bool) {
-	ref, err := parseRecordRef(body.RecordID, body.RecordKey)
-	switch {
-	case errors.Is(err, errNoRecordForm), err == nil && strings.TrimSpace(body.Model) == "":
-		WriteErrorBody(w, http.StatusBadRequest, "a record link needs a model and a recordId or recordKey")
-	case err != nil:
-		WriteErrorBody(w, http.StatusBadRequest, err.Error())
-	default:
-		return ref, true
-	}
-	return recordRef{}, false
-}
-
 func mintPreviewLink(w http.ResponseWriter, req *http.Request, c Config) {
 	var body previewRequest
 	if err := json.NewDecoder(http.MaxBytesReader(w, req.Body, 8<<10)).Decode(&body); err != nil {
@@ -153,7 +137,7 @@ func mintPreviewLink(w http.ResponseWriter, req *http.Request, c Config) {
 
 	var ref recordRef
 	if scope == PreviewScopeRecord {
-		if ref, ok = recordOfMint(w, body); !ok {
+		if ref, ok = recordOrRefuse(w, body.Model, body.RecordID, body.RecordKey, "a record link needs a model and a recordId or recordKey"); !ok {
 			return
 		}
 	}

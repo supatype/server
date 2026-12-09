@@ -109,13 +109,9 @@ func listPreviewLinksForRecord(w http.ResponseWriter, req *http.Request, c Confi
 	}
 
 	model := strings.TrimSpace(req.URL.Query().Get("model"))
-	ref, err := parseRecordRef(req.URL.Query().Get("recordId"), json.RawMessage(strings.TrimSpace(req.URL.Query().Get("recordKey"))))
-	switch {
-	case errors.Is(err, errNoRecordForm), err == nil && model == "":
-		WriteErrorBody(w, http.StatusBadRequest, "a model and a recordId or recordKey are required")
-		return
-	case err != nil:
-		WriteErrorBody(w, http.StatusBadRequest, err.Error())
+	ref, ok := recordOrRefuse(w, model, req.URL.Query().Get("recordId"),
+		json.RawMessage(strings.TrimSpace(req.URL.Query().Get("recordKey"))), "a model and a recordId or recordKey are required")
+	if !ok {
 		return
 	}
 

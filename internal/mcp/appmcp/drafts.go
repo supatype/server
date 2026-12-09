@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/supatype/server/internal/mcp/mcpserver"
+	"github.com/supatype/server/internal/recordkey"
 )
 
 // The functions a model that keeps drafts is written through. Its live row changes only by
@@ -27,11 +28,9 @@ type createRecordParams struct {
 // createDraftParams is the body of create_draft.
 type createDraftParams struct {
 	ModelTable string `json:"model_table"`
-	// RecordID names the record of a model keyed on one field; RecordKey, one keyed on several. Exactly
-	// one is sent.
-	RecordID  string          `json:"record_id,omitempty"`
-	RecordKey map[string]any  `json:"record_key,omitempty"`
-	Data      json.RawMessage `json:"data"`
+	// Ref adds exactly one of record_id (a model keyed on one field) and record_key (several).
+	recordkey.Ref
+	Data json.RawMessage `json:"data"`
 }
 
 // draftAnswer is what a drafts write tells the agent. There is no record to show: the live row is
@@ -66,8 +65,8 @@ func saveDraftRecord(ctx context.Context, ts toolSet, c mcpserver.Caller, m Mode
 	if err != nil {
 		return nil, err
 	}
-	id, recordKey := recordRefOf(m, key)
-	resp, err := callDraftFn(ctx, ts, c, m, createDraftFn, createDraftParams{ModelTable: m.Table, RecordID: id, RecordKey: recordKey, Data: data})
+	ref := recordRefOf(m, key)
+	resp, err := callDraftFn(ctx, ts, c, m, createDraftFn, createDraftParams{ModelTable: m.Table, Ref: ref, Data: data})
 	if err != nil {
 		return nil, err
 	}
@@ -75,46 +74,29 @@ func saveDraftRecord(ctx context.Context, ts toolSet, c mcpserver.Caller, m Mode
 	if err != nil {
 		return nil, err
 	}
-	out.Note = "Saved as a draft. The live record is unchanged until you call " + m.tool("publish") + withKey(m, key) + "."
+	out.Note = "Saved as a draft. The live record is unchanged until you call " + m.tool("publish") + withKey(m, ref) + "."
 	return out, nil
 }
 
 // recordRefOf is how a call names the record the key addresses: the one record_id of a model keyed on
-// one field, or for a model keyed on several the record_key naming every key field. Exactly one is set.
-func recordRefOf(m Model, key map[string]string) (id string, recordKey map[string]any) {
+// one field, or for a model keyed on several the record_key naming every key field.
+func recordRefOf(m Model, key map[string]string) recordkey.Ref {
 	if len(m.Key) <= 1 {
-		return key[m.Key[0]], nil
+		return recordkey.Ref{ID: key[m.Key[0]]}
 	}
-	recordKey = make(map[string]any, len(m.Key))
-	for _, col := range m.Key {
-		recordKey[col] = key[col]
-	}
-	return "", recordKey
+	return recordkey.Ref{Key: key}
 }
 
 // withKey is what a note adds to point at the record: nothing for a one-field key, which the agent
 // just named, and every key value for a composite one.
-func withKey(m Model, key map[string]string) string {
+func withKey(m Model, ref recordkey.Ref) string {
 	if len(m.Key) <= 1 {
 		return ""
 	}
-	return " with " + keyWords(m, key)
+	return " with " + ref.Words(m.Key)
 }
 
-// keyWords names the record a key addresses for a note: the id alone for a one-field key, and
-// every key value, column by column, for a composite one.
-func keyWords(m Model, key map[string]string) string {
-	if len(m.Key) <= 1 {
-		return key[m.Key[0]]
-	}
-	parts := make([]string, len(m.Key))
-	for i, col := range m.Key {
-		parts[i] = col + "=" + key[col]
-	}
-	return strings.Join(parts, ", ")
-}
-
-// recordWords is keyWords for the key an answer names, since a create learns its key from the answer.
+// recordWords names the record a create's answer says it made, since a create learns its key there.
 func (a draftAnswer) recordWords(m Model) string {
 	if len(a.RecordKey) == 0 {
 		return "this record_id"
@@ -127,7 +109,7 @@ func (a draftAnswer) recordWords(m Model) string {
 	for col, v := range key {
 		text[col] = strings.Trim(string(v), `"`)
 	}
-	return keyWords(m, text)
+	return recordkey.Ref{Key: text}.Words(m.Key)
 }
 
 // draftFnParams is the body of each function a drafts write or a publish calls.

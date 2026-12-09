@@ -3,7 +3,10 @@ package studioauth
 import (
 	"encoding/json"
 	"errors"
+	"net/http"
 	"strings"
+
+	"github.com/supatype/server/internal/recordkey"
 )
 
 // A preview link to a record names it by id, or, for a model keyed on several fields, by a key object
@@ -31,52 +34,19 @@ type recordRef struct {
 // counts as absent. Exactly one must be given.
 func parseRecordRef(id string, key json.RawMessage) (recordRef, error) {
 	id = strings.TrimSpace(id)
-	switch {
-	case id != "" && len(key) > 0:
+	switch err := recordkey.Choose(id != "", len(key) > 0); {
+	case errors.Is(err, recordkey.ErrBoth):
 		return recordRef{}, errBothRecordForms
-	case len(key) > 0:
-		parts, err := parseKeyObject(key)
-		return recordRef{Key: parts}, err
+	case errors.Is(err, recordkey.ErrNeither):
+		return recordRef{}, errNoRecordForm
 	case id != "":
 		return recordRef{ID: id}, nil
 	}
-	return recordRef{}, errNoRecordForm
-}
-
-// parseKeyObject reads a non-empty JSON object whose values are strings or numbers, each as text.
-func parseKeyObject(raw json.RawMessage) (map[string]string, error) {
-	var parts map[string]json.RawMessage
-	if json.Unmarshal(raw, &parts) != nil || len(parts) == 0 {
-		return nil, errRecordKeyShape
+	parts, err := recordkey.Parse(key)
+	if err != nil {
+		return recordRef{}, errRecordKeyShape
 	}
-	key := make(map[string]string, len(parts))
-	for column, value := range parts {
-		text, ok := keyPartText(value)
-		if !ok {
-			return nil, errRecordKeyShape
-		}
-		key[column] = text
-	}
-	return key, nil
-}
-
-// keyPartText is a JSON string, or a JSON number as written, as text. Booleans, null, lists and objects
-// are not key values.
-func keyPartText(raw json.RawMessage) (string, bool) {
-	// Decided by the first byte: json.Unmarshal reads null into a string as "", and a quoted number
-	// into a json.Number, and neither is what was sent.
-	// raw is one JSON value out of an object, so it is never empty.
-	switch {
-	case raw[0] == '"':
-		var s string
-		ok := json.Unmarshal(raw, &s) == nil
-		return s, ok
-	case raw[0] == '-' || (raw[0] >= '0' && raw[0] <= '9'):
-		var n json.Number
-		ok := json.Unmarshal(raw, &n) == nil
-		return n.String(), ok
-	}
-	return "", false
+	return recordRef{Key: parts}, nil
 }
 
 // canonicalKey is the text a key object is stored and compared as.
@@ -110,4 +80,20 @@ func splitStoredRecord(text string) (map[string]string, string) {
 // setRecord fills the link's record from the stored text.
 func (l *PreviewLink) setRecord(text string) {
 	l.RecordKey, l.RecordID = splitStoredRecord(text)
+}
+
+// recordOrRefuse is the record a request names, or false when it did not name one this server can use,
+// in which case the 400 has been written. A request needs a model too; none says what a missing
+// record or model is called.
+func recordOrRefuse(w http.ResponseWriter, model, id string, key json.RawMessage, none string) (recordRef, bool) {
+	ref, err := parseRecordRef(id, key)
+	switch {
+	case errors.Is(err, errNoRecordForm), err == nil && strings.TrimSpace(model) == "":
+		WriteErrorBody(w, http.StatusBadRequest, none)
+	case err != nil:
+		WriteErrorBody(w, http.StatusBadRequest, err.Error())
+	default:
+		return ref, true
+	}
+	return recordRef{}, false
 }

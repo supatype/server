@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"maps"
 	"slices"
+
+	"github.com/supatype/server/internal/recordkey"
 )
 
 // AppMCP is the manifest's `mcp_app` key: what the app MCP exposes of this project, written by
@@ -294,19 +296,8 @@ func (m AppMCPModel) NamesRecordBy(args map[string]json.RawMessage) bool {
 	return keyObjectNames(rawKey, m.Key)
 }
 
-// keyObjectNames reports whether raw is a JSON object with exactly the given columns, each a string
-// or a number.
+// keyObjectNames reports whether raw is a key object (recordkey.Parse) holding exactly the columns.
 func keyObjectNames(raw json.RawMessage, columns []string) bool {
-	var parts map[string]any
-	if json.Unmarshal(raw, &parts) != nil || len(parts) != len(columns) {
-		return false
-	}
-	for _, column := range columns {
-		switch parts[column].(type) {
-		case string, float64:
-		default:
-			return false
-		}
-	}
-	return true
+	key, err := recordkey.Parse(raw)
+	return err == nil && recordkey.Names(columns, key)
 }

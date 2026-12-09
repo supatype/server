@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/sirupsen/logrus"
+	"github.com/supatype/server/internal/recordkey"
 	"github.com/supatype/server/internal/utilities"
 )
 
@@ -95,7 +96,6 @@ func (a publishArgs) ref() RecordRef { return RecordRef{ID: a.recordID, Key: a.r
 // and values the way PostgREST coerces them, so a version sent as "3" is read as 3: a reading
 // stricter than the database's would let a call the function accepts slip past the hooks.
 func parsePublishArgs(body []byte, kind lifecycleKind) (publishArgs, error) {
-	var err error
 	var raw map[string]json.RawMessage
 	if err := json.Unmarshal(body, &raw); err != nil || raw == nil {
 		return publishArgs{}, errors.New("publish arguments must be a JSON object")
@@ -105,9 +105,11 @@ func parsePublishArgs(body []byte, kind lifecycleKind) (publishArgs, error) {
 		return publishArgs{}, errors.New("model_table is missing")
 	}
 	args := publishArgs{table: table, locales: raw["locales"]}
-	if args.recordID, args.recordKey, err = parseRecordRef(raw); err != nil {
+	id, key, err := parseRecordRef(raw)
+	if err != nil {
 		return publishArgs{}, err
 	}
+	args.recordID, args.recordKey = id, key
 	if v, present := raw["version"]; present && kind != kindUnpublish && !bytes.Equal(bytes.TrimSpace(v), []byte("null")) {
 		text, ok := keyText(v)
 		n, err := strconv.Atoi(text)
@@ -125,12 +127,12 @@ func parsePublishArgs(body []byte, kind lifecycleKind) (publishArgs, error) {
 func parseRecordRef(raw map[string]json.RawMessage) (id string, key map[string]string, err error) {
 	rawID, hasID := raw["record_id"]
 	rawKey, hasKey := raw["record_key"]
-	switch {
-	case hasID && hasKey:
+	switch err := recordkey.Choose(hasID, hasKey); {
+	case errors.Is(err, recordkey.ErrBoth):
 		return "", nil, errors.New("send record_id or record_key, not both")
 	case hasKey:
-		key, err = parseRecordKey(rawKey)
-		return "", key, err
+		key, err = recordkey.Parse(rawKey)
+		return "", key, recordKeyProblem(err)
 	}
 	id, ok := keyText(rawID)
 	if !ok {
@@ -139,22 +141,16 @@ func parseRecordRef(raw map[string]json.RawMessage) (id string, key map[string]s
 	return id, nil, nil
 }
 
-// parseRecordKey reads a record_key object, each value as the text PostgREST would cast: a string or a
-// number, never an object, array, boolean or null.
-func parseRecordKey(raw json.RawMessage) (map[string]string, error) {
-	var parts map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &parts); err != nil || parts == nil {
-		return nil, errors.New("record_key must be a JSON object")
+// recordKeyProblem words what recordkey.Parse refused, or is nil when it refused nothing.
+func recordKeyProblem(err error) error {
+	var part *recordkey.PartError
+	switch {
+	case err == nil:
+		return nil
+	case errors.As(err, &part):
+		return errors.New("record_key." + part.Column + " must be a string or a number")
 	}
-	key := make(map[string]string, len(parts))
-	for column, v := range parts {
-		text, ok := keyText(v)
-		if !ok || bytes.Equal(bytes.TrimSpace(v), []byte("true")) || bytes.Equal(bytes.TrimSpace(v), []byte("false")) {
-			return nil, errors.New("record_key." + column + " must be a string or a number")
-		}
-		key[column] = text
-	}
-	return key, nil
+	return errors.New("record_key must be a JSON object")
 }
 
 // serveLifecycle runs the hooks a publish or unpublish owes before letting it through.
@@ -193,11 +189,12 @@ func (h *hookHandler) serveLifecycle(w http.ResponseWriter, req *http.Request, k
 		h.next.ServeHTTP(w, req)
 		return
 	}
-	if !h.checkRecordKey(w, req, args, log) {
+	columns := h.keyColumns(req, args.table)
+	if !checkRecordKey(w, args, columns, log) {
 		return
 	}
 	target.publish = true
-	target.filter = h.publishFilter(req, args)
+	target.filter = publishFilter(columns, args)
 	if kind == kindUnpublish {
 		// No new data goes live, so there is nothing for a field rule to judge.
 		target.unpublish, target.Validators, target.ValidatorFields = true, nil, nil
@@ -320,40 +317,25 @@ func (h *hookHandler) beforePublish(w http.ResponseWriter, req *http.Request, ta
 
 // publishFilter names the record being published the way an update's filter would, so the hook's
 // previous() and an after hook's rows are about that record and not the whole table. Empty when the
-// table's key is not a single known column.
-func (h *hookHandler) publishFilter(req *http.Request, args publishArgs) string {
-	if args.recordKey != nil {
-		return recordKeyFilter(h.keyColumns(req, args.table), args.recordKey)
-	}
-	column := h.keyColumn(req, args.table)
-	if column == "" {
-		return ""
-	}
-	return url.Values{column: {"eq." + args.recordID}}.Encode()
-}
-
-// recordKeyFilter filters on every column of the key, and on nothing when key does not name exactly those
-// columns: a filter with fewer than the key has would match other records.
-func recordKeyFilter(columns []string, key map[string]string) string {
-	if len(columns) == 0 || len(columns) != len(key) {
-		return ""
-	}
-	q := url.Values{}
-	for _, c := range columns {
-		v, ok := key[c]
-		if !ok {
-			return ""
+// table's key is not known, or is several columns and the call named it by id.
+func publishFilter(columns []string, args publishArgs) string {
+	switch {
+	case args.recordKey != nil && recordkey.Names(columns, args.recordKey):
+		q := url.Values{}
+		for _, c := range columns {
+			q.Set(c, "eq."+args.recordKey[c])
 		}
-		q.Set(c, "eq."+v)
+		return q.Encode()
+	case args.recordKey == nil && len(columns) == 1:
+		return url.Values{columns[0]: {"eq." + args.recordID}}.Encode()
 	}
-	return q.Encode()
+	return ""
 }
 
-// checkRecordKey refuses a call whose way of naming the record does not fit the table, or whose key
-// cannot be checked, reporting whether it may go on. Without it a partial key would show the hook the
-// draft of a different record.
-func (h *hookHandler) checkRecordKey(w http.ResponseWriter, req *http.Request, args publishArgs, log *logrus.Entry) bool {
-	columns := h.keyColumns(req, args.table)
+// checkRecordKey refuses a call whose way of naming the record does not fit the table's key, or whose
+// key cannot be checked, reporting whether it may go on. Without it a partial key would show the hook
+// the draft of a different record.
+func checkRecordKey(w http.ResponseWriter, args publishArgs, columns []string, log *logrus.Entry) bool {
 	switch {
 	case len(columns) == 0 && args.recordKey == nil:
 		return true
@@ -379,7 +361,7 @@ func keyShapeProblem(args publishArgs, columns []string) string {
 		return args.table + " is keyed on " + joinFields(columns) + ": send record_key, not record_id"
 	case len(columns) == 1 && args.recordKey != nil:
 		return args.table + " is keyed on one field (" + columns[0] + "): send record_id, not record_key"
-	case args.recordKey != nil && recordKeyFilter(columns, args.recordKey) == "":
+	case args.recordKey != nil && !recordkey.Names(columns, args.recordKey):
 		return "record_key must name every key field of " + args.table + " (" + strings.Join(columns, ", ") + ") and nothing else"
 	}
 	return ""
@@ -402,14 +384,6 @@ func (h *hookHandler) keyColumns(req *http.Request, table string) []string {
 		return c.keyFor(req, table)
 	}
 	return nil
-}
-
-// keyColumn is the table's single primary key column, from its shape or else the callback's map.
-func (h *hookHandler) keyColumn(req *http.Request, table string) string {
-	if key := h.keyColumns(req, table); len(key) == 1 {
-		return key[0]
-	}
-	return ""
 }
 
 // changedDataMessage says why a hook's changed data cannot be used.

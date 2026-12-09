@@ -246,12 +246,14 @@ func createDraftRecord(ctx context.Context, g gateway, m ModelDetail, values jso
 	if err := json.Unmarshal(resp.Body, &answer); err != nil || len(answer.RecordID)+len(answer.RecordKey) == 0 {
 		return createOutput{}, errors.New("the gateway created the draft but did not say its record_id or record_key")
 	}
-	out := createOutput{RecordID: answer.RecordID, RecordKey: answer.RecordKey, Status: "draft"}
-	out.Note = "Created as a draft. It is unpublished until you call publish with this record_id."
+	with := "this record_id"
 	if len(answer.RecordKey) > 0 {
-		out.Note = "Created as a draft. It is unpublished until you call publish with this record_key."
+		with = "this record_key"
 	}
-	return out, nil
+	return createOutput{
+		RecordID: answer.RecordID, RecordKey: answer.RecordKey, Status: "draft",
+		Note: "Created as a draft. It is unpublished until you call publish with " + with + ".",
+	}, nil
 }
 
 type updateRecordInput struct {

@@ -3,7 +3,6 @@ package modelhooks
 import (
 	"encoding/json"
 	"net/http"
-	"net/http/httptest"
 	"reflect"
 	"strings"
 	"testing"
@@ -109,6 +108,9 @@ func TestPublishRefusesARecordKeyItCannotCheck(t *testing.T) {
 		{"an array key", publishOpts{}, "memberships", `{"model_table":"memberships","record_key":["acme",3]}`, 400, "record_key must be a JSON object"},
 		{"a boolean part", publishOpts{}, "memberships", `{"model_table":"memberships","record_key":{"org":"a","seat":true}}`, 400, unreadablePre + "record_key.seat must be a string or a number"},
 		{"an object part", publishOpts{}, "memberships", `{"model_table":"memberships","record_key":{"org":"a","seat":{"n":1}}}`, 400, "record_key.seat must be a string or a number"},
+		{"an empty key", publishOpts{}, "memberships", `{"model_table":"memberships","record_key":{}}`, 400, "record_key must be a JSON object"},
+		{"a blank part", publishOpts{}, "memberships", `{"model_table":"memberships","record_key":{"org":"a","seat":" "}}`, 400, "record_key.seat must be a string or a number"},
+		{"an empty part", publishOpts{}, "memberships", `{"model_table":"memberships","record_key":{"org":"a","seat":""}}`, 400, "record_key.seat must be a string or a number"},
 		{"a null part", publishOpts{}, "memberships", `{"model_table":"memberships","record_key":{"org":"a","seat":null}}`, 400, "record_key.seat must be a string or a number"},
 		{"a partial key", publishOpts{shapes: known}, "memberships", `{"model_table":"memberships","record_key":{"org":"a"}}`, 400,
 			unreadablePre + "record_key must name every key field of memberships (org, seat) and nothing else"},
@@ -165,9 +167,7 @@ func TestACompositeSaveDraftsThatPublishesIsStillRefused(t *testing.T) {
 }
 
 func TestPublishFilterNamesEveryKeyColumnOrNothing(t *testing.T) {
-	shapes := shapesOf(map[string][]string{"memberships": {"org", "seat"}})
-	h := &hookHandler{opts: Options{AfterRows: &AfterRows{Shapes: func(*http.Request) ShapeFunc { return shapes }}}}
-	r := httptest.NewRequest(http.MethodPost, "/rpc/publish", nil)
+	columns := []string{"org", "seat"}
 	key := func(kv ...string) map[string]string {
 		m := map[string]string{}
 		for i := 0; i < len(kv); i += 2 {
@@ -185,11 +185,11 @@ func TestPublishFilterNamesEveryKeyColumnOrNothing(t *testing.T) {
 		"an extra column":    {key("org", "a", "seat", "3", "team", "1"), ""},
 		"a different column": {key("org", "a", "team", "3"), ""},
 	} {
-		if got := h.publishFilter(r, publishArgs{table: "memberships", recordKey: tc.key}); got != tc.want {
+		if got := publishFilter(columns, publishArgs{table: "memberships", recordKey: tc.key}); got != tc.want {
 			t.Errorf("%s: publishFilter = %q, want %q", name, got, tc.want)
 		}
 	}
-	if got := h.publishFilter(r, publishArgs{table: "other", recordKey: key("org", "a")}); got != "" {
+	if got := publishFilter(nil, publishArgs{table: "other", recordKey: key("org", "a")}); got != "" {
 		t.Errorf("an unknown table: publishFilter = %q, want none", got)
 	}
 }

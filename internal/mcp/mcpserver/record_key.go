@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/supatype/server/internal/proxy"
+	"github.com/supatype/server/internal/recordkey"
 )
 
 // recordKey is how a data tool names the one record it works on, embedded in the tools' inputs the
@@ -74,89 +75,34 @@ func compositeKeyQuery(m ModelDetail, key json.RawMessage) (url.Values, error) {
 }
 
 // compositeKeyValues reads the key object of a model keyed on several fields: exactly its key
-// fields, each a non-empty string or a number, as text.
+// fields, each a non-blank string or a number, as text.
 func compositeKeyValues(m ModelDetail, key json.RawMessage) (map[string]string, error) {
-	cols := m.PrimaryKeys
-	var given map[string]json.RawMessage
-	if json.Unmarshal(key, &given) != nil || len(given) != len(cols) {
-		return nil, keyMustName(m, cols)
-	}
-	values := make(map[string]string, len(cols))
-	for _, col := range cols {
-		raw, ok := given[col]
-		if !ok {
-			return nil, keyMustName(m, cols)
-		}
-		v, ok := keyValue(raw)
-		if !ok {
-			return nil, fmt.Errorf("key field %q must be a non-empty string or a number", col)
-		}
-		values[col] = v
+	values, err := recordkey.Parse(key)
+	var part *recordkey.PartError
+	switch {
+	case errors.As(err, &part):
+		return nil, fmt.Errorf("key field %q must be a non-empty string or a number", part.Column)
+	case err != nil || !recordkey.Names(m.PrimaryKeys, values):
+		return nil, keyMustName(m, m.PrimaryKeys)
 	}
 	return values, nil
 }
 
-// recordRef is the record a drafts call names, as the functions take it: the one record_id of a model
-// keyed on one field, or the record_key naming every key field of a model keyed on several. Embedded in
-// a call's params, it adds exactly one of the two.
-type recordRef struct {
-	ID  string            `json:"record_id,omitempty"`
-	Key map[string]string `json:"record_key,omitempty"`
-}
-
 // refOf is the record k names, refused when k gives the key in the wrong form for the model.
-func refOf(m ModelDetail, k recordKey) (recordRef, error) {
+func refOf(m ModelDetail, k recordKey) (recordkey.Ref, error) {
 	id, err := recordID(m, k)
 	if err != nil {
-		return recordRef{}, err
+		return recordkey.Ref{}, err
 	}
 	if !m.composite() {
-		return recordRef{ID: id}, nil
+		return recordkey.Ref{ID: id}, nil
 	}
 	values, err := compositeKeyValues(m, k.Key)
-	return recordRef{Key: values}, err
-}
-
-// words names the record for a note: its id, or every key field with its value.
-func (r recordRef) words(m ModelDetail) string {
-	if r.Key == nil {
-		return r.ID
-	}
-	parts := make([]string, len(m.PrimaryKeys))
-	for i, col := range m.PrimaryKeys {
-		parts[i] = col + "=" + r.Key[col]
-	}
-	return strings.Join(parts, ", ")
-}
-
-// snapshotQuery filters a model's snapshot table to the record: record_id, or record_<col> for every
-// key column, so no read names fewer columns than the key has.
-func (r recordRef) snapshotQuery() url.Values {
-	if r.Key == nil {
-		return url.Values{"record_id": {"eq." + r.ID}}
-	}
-	q := url.Values{}
-	for col, v := range r.Key {
-		q.Set("record_"+col, "eq."+v)
-	}
-	return q
+	return recordkey.Ref{Key: values}, err
 }
 
 func keyMustName(m ModelDetail, cols []string) error {
 	return fmt.Errorf("key must name %s (the key of %s)", joinAnd(cols), m.Name)
-}
-
-// keyValue reads a key field's value, a non-empty string or a number, as the text of a filter.
-func keyValue(raw json.RawMessage) (string, bool) {
-	var s string
-	if json.Unmarshal(raw, &s) == nil {
-		return s, strings.TrimSpace(s) != ""
-	}
-	var n json.Number
-	if json.Unmarshal(raw, &n) == nil && n != "" {
-		return n.String(), true
-	}
-	return "", false
 }
 
 // joinAnd writes names as "a", "a and b" or "a, b and c".

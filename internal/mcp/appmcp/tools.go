@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/supatype/server/internal/mcp/mcpserver"
+	"github.com/supatype/server/internal/recordkey"
 )
 
 // errNoRecord is what a get, update or delete says when no row matched. A record the app's access
@@ -249,12 +250,9 @@ func confirmDelete(ctx context.Context, ts toolSet, c mcpserver.Caller, m Model,
 // publishParams is the body of the publish function.
 type publishParams struct {
 	ModelTable string `json:"model_table"`
-	// RecordID names the record of a model keyed on one field; RecordKey, one keyed on several.
-	RecordID  string         `json:"record_id,omitempty"`
-	RecordKey map[string]any `json:"record_key,omitempty"`
-	Locales   []string       `json:"locales,omitempty"`
-	// words names the record in the answer's note. Not sent.
-	words string
+	// Ref adds exactly one of record_id (a model keyed on one field) and record_key (several).
+	recordkey.Ref
+	Locales []string `json:"locales,omitempty"`
 }
 
 // publishSpec is <prefix>_publish: makes a versioned record's draft live.
@@ -271,11 +269,7 @@ func publishSpec(ts toolSet, c mcpserver.Caller, m Model) toolSpec {
 			if err != nil {
 				return nil, err
 			}
-			if err := publishKeyCollision(m); err != nil {
-				return nil, err
-			}
-			id, recordKey := recordRefOf(m, key)
-			p := publishParams{ModelTable: m.Table, RecordID: id, RecordKey: recordKey, words: keyWords(m, key)}
+			p := publishParams{ModelTable: m.Table, Ref: recordRefOf(m, key)}
 			if err := a.decode("locales", &p.Locales); err != nil {
 				return nil, err
 			}
@@ -289,7 +283,7 @@ func publishRecord(ctx context.Context, ts toolSet, c mcpserver.Caller, m Model,
 	if err != nil {
 		return nil, err
 	}
-	out := map[string]any{"note": "Done: published " + p.words + "."}
+	out := map[string]any{"note": "Done: published " + p.Ref.Words(m.Key) + "."}
 	if json.Valid(resp.Body) {
 		out["result"] = json.RawMessage(resp.Body)
 	}

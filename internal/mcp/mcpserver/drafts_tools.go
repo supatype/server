@@ -28,14 +28,17 @@ type draftParams struct {
 }
 
 // saveDraft saves a new draft of a record. The live row does not change.
-func saveDraft(ctx context.Context, g gateway, m ModelDetail, id string, values json.RawMessage) (createOutput, error) {
-	if _, err := keyQuery(m, id); err != nil {
+func saveDraft(ctx context.Context, g gateway, m ModelDetail, k recordKey, values json.RawMessage) (createOutput, error) {
+	if err := requireSingleKey(m); err != nil {
 		return createOutput{}, err
 	}
-	if _, err := g.rpc(ctx, "create_draft", draftParams{ModelTable: m.Table, RecordID: id, Data: values}); err != nil {
+	if _, err := keyQuery(m, k); err != nil {
 		return createOutput{}, err
 	}
-	idJSON, err := json.Marshal(id)
+	if _, err := g.rpc(ctx, "create_draft", draftParams{ModelTable: m.Table, RecordID: k.ID, Data: values}); err != nil {
+		return createOutput{}, err
+	}
+	idJSON, err := json.Marshal(k.ID)
 	return createOutput{
 		RecordID: idJSON, Status: "draft",
 		Note: "Saved as a draft. The live record is unchanged until you call publish.",
@@ -70,7 +73,7 @@ func addSaveDraft(r registrar) {
 			if err := checkValues(in.Values); err != nil {
 				return createOutput{}, err
 			}
-			return saveDraft(ctx, g, m, in.ID, in.Values)
+			return saveDraft(ctx, g, m, recordKey{ID: in.ID}, in.Values)
 		},
 	})
 }
@@ -134,7 +137,10 @@ func publishing(ctx context.Context, ts toolSet, c Caller, mode, fn, model strin
 	if err := requireDrafts(m, fn); err != nil {
 		return publishOutput{}, err
 	}
-	if _, err := keyQuery(m, p.RecordID); err != nil {
+	if err := requireSingleKey(m); err != nil {
+		return publishOutput{}, err
+	}
+	if _, err := keyQuery(m, recordKey{ID: p.RecordID}); err != nil {
 		return publishOutput{}, err
 	}
 	p.ModelTable = m.Table
@@ -185,6 +191,9 @@ func addPreviewLink(r registrar) {
 			if err := requireDrafts(m, "preview_link"); err != nil {
 				return previewOutput{}, err
 			}
+			if err := requireSingleKey(m); err != nil {
+				return previewOutput{}, err
+			}
 			if in.TTL < 0 {
 				return previewOutput{}, errors.New("ttl must be 0 or more")
 			}
@@ -222,7 +231,10 @@ func addListVersions(r registrar) {
 			if err := requireDrafts(m, "list_versions"); err != nil {
 				return versionsOutput{}, err
 			}
-			if _, err := keyQuery(m, in.ID); err != nil {
+			if err := requireSingleKey(m); err != nil {
+				return versionsOutput{}, err
+			}
+			if _, err := keyQuery(m, recordKey{ID: in.ID}); err != nil {
 				return versionsOutput{}, err
 			}
 			q := url.Values{"record_id": {"eq." + in.ID}, "order": {"version.desc"}, "select": {versionColumns}}

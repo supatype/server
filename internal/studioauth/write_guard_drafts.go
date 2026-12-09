@@ -26,11 +26,15 @@ func (g writeGuard) draftUnchanged(body []byte) bool {
 	if tableUnprotected(prot) || len(call.Data) == 0 {
 		return true
 	}
-	if prot.Key == "" {
+	keys := prot.KeyColumns()
+	if len(keys) == 0 {
 		return g.refuse(http.StatusBadRequest, "cannot check a draft of \""+call.Table+"\": it has no key column")
 	}
+	if len(keys) > 1 {
+		return g.refuse(http.StatusBadRequest, "cannot check a draft of \""+call.Table+"\": it is keyed on several columns, which drafts do not support yet")
+	}
 	ids := recordIDs(call.RecordID, call.RecordIDs)
-	filter := url.Values{prot.Key: {keyFilter(ids)}}
+	filter := url.Values{keys[0]: {keyFilter(ids)}}
 	if !g.unchanged(call.Data, call.Table, prot, filter, "") {
 		return false
 	}
@@ -73,7 +77,7 @@ func (g writeGuard) draftTargetsExist(table string, prot studiobootstrap.TablePr
 	if json.Unmarshal(data, &patch) != nil || len(presentColumns(protectedColumns(prot), patch)) == 0 {
 		return true
 	}
-	rows, ok := g.storedRows(table, filter, []string{prot.Key}, "")
+	rows, ok := g.storedRows(table, filter, prot.KeyColumns()[:1], "")
 	if !ok {
 		return false
 	}

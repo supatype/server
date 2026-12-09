@@ -266,6 +266,10 @@ func publishSpec(ts toolSet, c mcpserver.Caller, m Model) toolSpec {
 			if err != nil {
 				return nil, err
 			}
+			if len(m.Key) != 1 {
+				// The publish function takes one record_id, so only the first key column would be sent.
+				return nil, fmt.Errorf("model %s is keyed on several fields (%s), and publish takes a single record id: it cannot publish this model yet", m.Model, strings.Join(m.Key, ", "))
+			}
 			p := publishParams{ModelTable: m.Table, RecordID: key[m.Key[0]]}
 			if err := a.decode("locales", &p.Locales); err != nil {
 				return nil, err

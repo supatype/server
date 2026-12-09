@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"encoding/json"
+	"slices"
 	"testing"
 )
 
@@ -47,11 +48,12 @@ func TestTheModelsMap(t *testing.T) {
 }
 
 func TestCloningAndMergingTheModelsMap(t *testing.T) {
-	original := &RouteManifest{Models: map[string]ModelMeta{"Post": {Fields: []ModelField{{Name: "id", Type: "uuid"}}}}}
+	original := &RouteManifest{Models: map[string]ModelMeta{"Post": {Fields: []ModelField{{Name: "id", Type: "uuid"}}, PrimaryKey: ModelKey{"org", "seat"}}}}
 	clone := CloneRouteManifest(original)
 	clone.Models["Post"].Fields[0].Name = "changed"
+	clone.Models["Post"].PrimaryKey[0] = "changed"
 	clone.Models["Other"] = ModelMeta{}
-	if original.Models["Post"].Fields[0].Name != "id" || len(original.Models) != 1 {
+	if original.Models["Post"].Fields[0].Name != "id" || original.Models["Post"].PrimaryKey[0] != "org" || len(original.Models) != 1 {
 		t.Error("the clone shares the models map with the original")
 	}
 
@@ -75,24 +77,77 @@ func TestModelTableAndKeyFallbacks(t *testing.T) {
 		t.Fatal(err)
 	}
 	post, _ := m.Model("Post")
-	if !post.Drafts || post.Table != "posts" || post.PrimaryKey != "slug" {
+	if !post.Drafts || post.Table != "posts" || !slices.Equal(post.PrimaryKey, ModelKey{"slug"}) {
 		t.Errorf("Post = %+v", post)
 	}
 	tag, _ := m.Model("Tag")
 	if got := tag.TableName("Tag"); got != "Tag" {
 		t.Errorf("table fallback = %q, want the model name", got)
 	}
-	if got := tag.KeyColumn(); got != "id" {
+	if got := tag.KeyColumns(); !slices.Equal(got, []string{"id"}) {
 		t.Errorf("key fallback = %q, want id", got)
 	}
 	if got := post.TableName("Post"); got != "posts" {
 		t.Errorf("table = %q", got)
 	}
-	if got := post.KeyColumn(); got != "slug" {
+	if got := post.KeyColumns(); !slices.Equal(got, []string{"slug"}) {
 		t.Errorf("key = %q", got)
 	}
 	out, err := json.Marshal(ModelMeta{})
 	if err != nil || string(out) != "{}" {
 		t.Errorf("an empty ModelMeta marshals to %s, %v", out, err)
+	}
+}
+
+// A model keyed on several columns records them as an array. One column stays a string on the
+// wire, so a manifest written before composite keys reads and writes back unchanged.
+func TestModelKeyReadsAndWritesStringOrArray(t *testing.T) {
+	cases := []struct {
+		raw  string
+		want []string
+		out  string
+	}{
+		{`{"primaryKey":"slug"}`, []string{"slug"}, `{"primaryKey":"slug"}`},
+		{`{"primaryKey":["org","seat"]}`, []string{"org", "seat"}, `{"primaryKey":["org","seat"]}`},
+		{`{"primaryKey":["slug"]}`, []string{"slug"}, `{"primaryKey":"slug"}`},
+		{`{"primaryKey":""}`, []string{"id"}, `{}`},
+		{`{"primaryKey":null}`, []string{"id"}, `{}`},
+		{`{}`, []string{"id"}, `{}`},
+	}
+	for _, c := range cases {
+		var meta ModelMeta
+		if err := json.Unmarshal([]byte(c.raw), &meta); err != nil {
+			t.Fatalf("%s: %v", c.raw, err)
+		}
+		if got := meta.KeyColumns(); !slices.Equal(got, c.want) {
+			t.Errorf("%s: key columns = %v, want %v", c.raw, got, c.want)
+		}
+		out, err := json.Marshal(meta)
+		if err != nil || string(out) != c.out {
+			t.Errorf("%s: marshals to %s, %v, want %s", c.raw, out, err, c.out)
+		}
+	}
+}
+
+func TestModelKeyRefusesOtherShapes(t *testing.T) {
+	for _, raw := range []string{`{"primaryKey":3}`, `{"primaryKey":[1]}`, `{"primaryKey":{"a":1}}`} {
+		var meta ModelMeta
+		if err := json.Unmarshal([]byte(raw), &meta); err == nil {
+			t.Errorf("%s was accepted as %v", raw, meta.PrimaryKey)
+		}
+	}
+	// A null reaches UnmarshalJSON when it is called directly, and clears the key.
+	k := ModelKey{"a"}
+	if err := k.UnmarshalJSON([]byte(" null ")); err != nil || k != nil {
+		t.Errorf("null = %v, %v", k, err)
+	}
+}
+
+// KeyColumns hands out a copy, so a caller cannot change what the manifest records.
+func TestKeyColumnsIsACopy(t *testing.T) {
+	meta := ModelMeta{PrimaryKey: ModelKey{"org", "seat"}}
+	meta.KeyColumns()[0] = "changed"
+	if meta.PrimaryKey[0] != "org" {
+		t.Errorf("the manifest's key changed to %v", meta.PrimaryKey)
 	}
 }

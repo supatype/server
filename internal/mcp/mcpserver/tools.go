@@ -163,7 +163,7 @@ func addDescribeModel(r registrar) {
 	register(r, toolDef[describeModelInput, ModelDetail]{
 		name:        "describe_model",
 		title:       "Describe a model",
-		description: "Describe one model: its table, key column, fields, and whether it keeps versions and drafts.",
+		description: "Describe one model: its table, key columns, fields, and whether it keeps versions and drafts.",
 		hints:       annotations(true, false),
 		op:          OpRead,
 		elevated:    func(in describeModelInput) *bool { return in.Elevated },

@@ -1,6 +1,7 @@
 package studioauth
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http"
 	"net/url"
@@ -17,6 +18,7 @@ func (g writeGuard) draftUnchanged(body []byte) bool {
 		Table     string            `json:"model_table"`
 		RecordID  json.RawMessage   `json:"record_id"`
 		RecordIDs []json.RawMessage `json:"record_ids"`
+		RecordKey json.RawMessage   `json:"record_key"`
 		Data      json.RawMessage   `json:"data"`
 	}
 	if err := json.Unmarshal(body, &call); err != nil {
@@ -30,8 +32,8 @@ func (g writeGuard) draftUnchanged(body []byte) bool {
 	if len(keys) == 0 {
 		return g.refuse(http.StatusBadRequest, "cannot check a draft of \""+call.Table+"\": it has no key column")
 	}
-	if len(keys) > 1 {
-		return g.refuse(http.StatusBadRequest, "cannot check a draft of \""+call.Table+"\": it is keyed on several columns, which drafts do not support yet")
+	if len(keys) > 1 || namesByKeyObject(call.RecordKey, call.RecordIDs) {
+		return g.refuse(http.StatusBadRequest, upgradeEngineMessage)
 	}
 	ids := recordIDs(call.RecordID, call.RecordIDs)
 	filter := url.Values{keys[0]: {keyFilter(ids)}}
@@ -39,6 +41,26 @@ func (g writeGuard) draftUnchanged(body []byte) bool {
 		return false
 	}
 	return g.draftTargetsExist(call.Table, prot, keys[0], filter, call.Data, len(ids))
+}
+
+// upgradeEngineMessage answers a draft of a record named by a key object. This check compares a draft
+// with the one stored record a single record_id finds, so it cannot judge a composite record. An engine
+// that saves one writes the marker that makes this check stand down, so the answer is not met in
+// practice, and is still the right one for a project that somehow reaches it.
+const upgradeEngineMessage = "Studio cannot check this draft on this engine; upgrade the engine"
+
+// namesByKeyObject reports whether the call names a record by a key object: record_key, or an object
+// among record_ids.
+func namesByKeyObject(key json.RawMessage, ids []json.RawMessage) bool {
+	if len(key) > 0 {
+		return true
+	}
+	for _, id := range ids {
+		if bytes.HasPrefix(bytes.TrimSpace(id), []byte("{")) {
+			return true
+		}
+	}
+	return false
 }
 
 // recordIDs are the keys a drafts call names, as text.

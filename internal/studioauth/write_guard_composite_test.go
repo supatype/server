@@ -67,12 +67,51 @@ func TestStudioCreateKeepsKeyColumnsTheCallerTypes(t *testing.T) {
 	}
 }
 
-// A draft is matched to its stored record by one record_id, which cannot name a composite key.
+const upgradeEngine = "Studio cannot check this draft on this engine; upgrade the engine"
+
+// A fallback check compares a draft with one stored record found by a single record_id. It cannot
+// name a composite record, and an engine that can save one drafts there writes the database marker
+// that makes this check stand down, so refusing is right and never reached in practice.
 func TestStudioDraftOfACompositeKeyIsRefused(t *testing.T) {
+	bodies := map[string]string{
+		"a record_id":       `{"model_table":"booking","record_id":"a","data":{"org":"x"}}`,
+		"a record_key":      `{"model_table":"booking","record_key":{"org":"a","no":1},"data":{"org":"x"}}`,
+		"object record_ids": `{"model_table":"booking","record_ids":[{"org":"a","no":1}],"data":{"org":"x"}}`,
+	}
+	for name, body := range bodies {
+		for _, fn := range []string{"create_draft", "save_drafts"} {
+			up := &guardUpstream{}
+			rec := guardSendConfig(t, up, compositeConfig(), "", http.MethodPost, "/rest/v1/rpc/"+fn, body, func(*http.Request) {})
+			if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), upgradeEngine) || len(up.writes()) != 0 {
+				t.Errorf("%s %s: got %d %s with %d writes", fn, name, rec.Code, rec.Body, len(up.writes()))
+			}
+		}
+	}
+}
+
+// A record_key or an object in record_ids can only mean a composite record, so a table keyed on one
+// column that is sent one is not checkable either.
+func TestStudioDraftNamedByAKeyObjectIsRefusedOnAnyProtectedTable(t *testing.T) {
+	bodies := []string{
+		`{"model_table":"todo","record_key":{"id":"7"},"data":{"created_by":"u2"}}`,
+		`{"model_table":"todo","record_ids":[{"id":"7"}],"data":{"created_by":"u2"}}`,
+		`{"model_table":"todo","record_ids":["7",{"id":"8"}],"data":{"created_by":"u2"}}`,
+	}
+	for _, body := range bodies {
+		up := &guardUpstream{rows: `[{"created_by":"u1"}]`}
+		rec := guardSend(t, up, "editor", "", http.MethodPost, "/rest/v1/rpc/create_draft", body)
+		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), upgradeEngine) || len(up.writes()) != 0 {
+			t.Errorf("%s: got %d %s with %d writes", body, rec.Code, rec.Body, len(up.writes()))
+		}
+	}
+}
+
+// A model with nothing protected has nothing to compare, whatever names its record.
+func TestStudioDraftOfAnUnprotectedModelIsNotRefusedForItsKey(t *testing.T) {
 	up := &guardUpstream{}
-	body := `{"model_table":"booking","record_id":"a","data":{"org":"x"}}`
+	body := `{"model_table":"notes","record_key":{"org":"a","no":1},"data":{"title":"x"}}`
 	rec := guardSendConfig(t, up, compositeConfig(), "", http.MethodPost, "/rest/v1/rpc/create_draft", body, func(*http.Request) {})
-	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "several columns") || len(up.writes()) != 0 {
-		t.Errorf("got %d %s with %d writes", rec.Code, rec.Body, len(up.writes()))
+	if rec.Code != http.StatusOK || len(up.writes()) != 1 {
+		t.Errorf("got %d %s with %d writes, want it passed on", rec.Code, rec.Body, len(up.writes()))
 	}
 }

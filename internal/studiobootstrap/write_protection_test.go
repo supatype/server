@@ -33,10 +33,10 @@ func TestWriteProtectionFromAST(t *testing.T) {
 	}
 	want := map[string]TableProtection{
 		// assignee is an auth user id no owner rule names, and reviewer is no auth user id: both stay editable.
-		"todo": {Owners: []string{"created_by"}, Key: "id", Keys: []string{"id"}, KeyGenerated: true, Managed: []string{"created_at", "ref", "stamped_at", "updated_at"}},
+		"todo": {Owners: []string{"created_by"}, Keys: []string{"id"}, KeyGenerated: true, Managed: []string{"created_at", "ref", "stamped_at", "updated_at"}},
 		// A key the caller types is not database-filled; the declared created_at is not added twice.
-		"Page":    {Key: "slug", Keys: []string{"slug"}, Managed: []string{"created_at", "updated_at"}},
-		"Profile": {Owners: []string{"id"}, Key: "id", Keys: []string{"id"}},
+		"Page":    {Keys: []string{"slug"}, Managed: []string{"created_at", "updated_at"}},
+		"Profile": {Owners: []string{"id"}, Keys: []string{"id"}},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %+v\nwant %+v", got, want)
@@ -155,23 +155,6 @@ func TestWriteProtectionOfACompositeKeyIsDeterministic(t *testing.T) {
 		}
 		if !reflect.DeepEqual(got, want) {
 			t.Fatalf("fill %d: got %+v\nwant %+v", i, got, want)
-		}
-	}
-}
-
-func TestKeyColumnsPrefersKeysAndFallsBackToKey(t *testing.T) {
-	cases := map[string]struct {
-		p    TableProtection
-		want []string
-	}{
-		"several":  {TableProtection{Keys: []string{"a", "b"}}, []string{"a", "b"}},
-		"one":      {TableProtection{Key: "id", Keys: []string{"id"}}, []string{"id"}},
-		"key only": {TableProtection{Key: "id"}, []string{"id"}},
-		"none":     {TableProtection{}, nil},
-	}
-	for name, c := range cases {
-		if got := c.p.KeyColumns(); !reflect.DeepEqual(got, c.want) {
-			t.Errorf("%s: got %v, want %v", name, got, c.want)
 		}
 	}
 }

@@ -51,7 +51,7 @@ func TestByKeyToolsFilterOnEveryKeyColumn(t *testing.T) {
 func TestPublishRefusesAModelKeyedOnSeveralColumns(t *testing.T) {
 	up, last := rows(200, `{}`)
 	_, err := runTool(t, up, publishSpec, compositePage(t), `{"org":"acme","seat":"3"}`)
-	if err == nil || !strings.Contains(err.Error(), "keyed on several fields") {
+	if err == nil || !strings.Contains(err.Error(), "drafts on a model keyed on several fields are not supported by this tool yet") {
 		t.Fatalf("err = %v, want a refusal naming the composite key", err)
 	}
 	if last.Path != "" {

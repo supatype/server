@@ -32,13 +32,14 @@ func saveDraft(ctx context.Context, g gateway, m ModelDetail, k recordKey, value
 	if err := requireSingleKey(m); err != nil {
 		return createOutput{}, err
 	}
-	if _, err := keyQuery(m, k); err != nil {
+	id, err := recordID(m, k)
+	if err != nil {
 		return createOutput{}, err
 	}
-	if _, err := g.rpc(ctx, "create_draft", draftParams{ModelTable: m.Table, RecordID: k.ID, Data: values}); err != nil {
+	if _, err := g.rpc(ctx, "create_draft", draftParams{ModelTable: m.Table, RecordID: id, Data: values}); err != nil {
 		return createOutput{}, err
 	}
-	idJSON, err := json.Marshal(k.ID)
+	idJSON, err := json.Marshal(id)
 	return createOutput{
 		RecordID: idJSON, Status: "draft",
 		Note: "Saved as a draft. The live record is unchanged until you call publish.",
@@ -134,13 +135,10 @@ func publishing(ctx context.Context, ts toolSet, c Caller, mode, fn, model strin
 	if err != nil {
 		return publishOutput{}, err
 	}
-	if err := requireDrafts(m, fn); err != nil {
+	if err := requireDraftWrites(m, fn); err != nil {
 		return publishOutput{}, err
 	}
-	if err := requireSingleKey(m); err != nil {
-		return publishOutput{}, err
-	}
-	if _, err := keyQuery(m, recordKey{ID: p.RecordID}); err != nil {
+	if _, err := recordID(m, recordKey{ID: p.RecordID}); err != nil {
 		return publishOutput{}, err
 	}
 	p.ModelTable = m.Table
@@ -188,10 +186,7 @@ func addPreviewLink(r registrar) {
 			if err != nil {
 				return previewOutput{}, err
 			}
-			if err := requireDrafts(m, "preview_link"); err != nil {
-				return previewOutput{}, err
-			}
-			if err := requireSingleKey(m); err != nil {
+			if err := requireDraftWrites(m, "preview_link"); err != nil {
 				return previewOutput{}, err
 			}
 			if in.TTL < 0 {
@@ -228,13 +223,10 @@ func addListVersions(r registrar) {
 			if err != nil {
 				return versionsOutput{}, err
 			}
-			if err := requireDrafts(m, "list_versions"); err != nil {
+			if err := requireDraftWrites(m, "list_versions"); err != nil {
 				return versionsOutput{}, err
 			}
-			if err := requireSingleKey(m); err != nil {
-				return versionsOutput{}, err
-			}
-			if _, err := keyQuery(m, recordKey{ID: in.ID}); err != nil {
+			if _, err := recordID(m, recordKey{ID: in.ID}); err != nil {
 				return versionsOutput{}, err
 			}
 			q := url.Values{"record_id": {"eq." + in.ID}, "order": {"version.desc"}, "select": {versionColumns}}

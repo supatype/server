@@ -76,7 +76,7 @@ func fillCreate(row map[string]json.RawMessage, prot studiobootstrap.TableProtec
 		delete(row, column)
 	}
 	if prot.KeyGenerated {
-		for _, column := range prot.KeyColumns() {
+		for _, column := range prot.Keys {
 			delete(row, column)
 		}
 	}

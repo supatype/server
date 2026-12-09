@@ -142,12 +142,3 @@ func TestModelKeyRefusesOtherShapes(t *testing.T) {
 		t.Errorf("null = %v, %v", k, err)
 	}
 }
-
-// KeyColumns hands out a copy, so a caller cannot change what the manifest records.
-func TestKeyColumnsIsACopy(t *testing.T) {
-	meta := ModelMeta{PrimaryKey: ModelKey{"org", "seat"}}
-	meta.KeyColumns()[0] = "changed"
-	if meta.PrimaryKey[0] != "org" {
-		t.Errorf("the manifest's key changed to %v", meta.PrimaryKey)
-	}
-}

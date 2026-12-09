@@ -20,9 +20,6 @@ var writeProtection = classification[map[string]TableProtection]{ttl: writeProte
 type TableProtection struct {
 	// Owners are the columns that record who a row belongs to (see ownerColumns).
 	Owners []string
-	// Key is the primary key column of a model keyed on one field. It is empty when the model
-	// declares none and when it is keyed on several: read Keys, which holds them all.
-	Key string
 	// Keys are every primary key column in sorted order (the snapshot lists a model's fields as an
 	// unordered object, so declared order is not recoverable). Empty when the model declares none.
 	Keys []string
@@ -32,14 +29,6 @@ type TableProtection struct {
 	// Managed are the other columns the database fills: generated columns and timestamps that
 	// default to now. The key is not listed here.
 	Managed []string
-}
-
-// KeyColumns are the table's key columns: Keys, or Key alone for a protection built with only that.
-func (p TableProtection) KeyColumns() []string {
-	if len(p.Keys) == 0 && p.Key != "" {
-		return []string{p.Key}
-	}
-	return p.Keys
 }
 
 // WriteProtection returns each table's protected columns, keyed by table name, read from the
@@ -157,9 +146,6 @@ func protectionOf(fields map[string]protectionField, createRule json.RawMessage)
 	// Map order is random, so the key is sorted before anything reads it.
 	slices.Sort(p.Keys)
 	p.KeyGenerated = len(p.Keys) > 0 && generated
-	if len(p.Keys) == 1 {
-		p.Key = p.Keys[0]
-	}
 	return p
 }
 

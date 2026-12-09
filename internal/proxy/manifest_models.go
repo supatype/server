@@ -51,12 +51,13 @@ func (m ModelMeta) TableName(modelName string) string {
 }
 
 // KeyColumns are the model's key columns in declared order, or DefaultKeyColumn alone when the
-// manifest records none. More than one means a record is addressed by all of them.
+// manifest records none. More than one means a record is addressed by all of them. The slice is the
+// manifest's own, shared with every reader of it: read it, never change it.
 func (m ModelMeta) KeyColumns() []string {
 	if len(m.PrimaryKey) == 0 {
 		return []string{DefaultKeyColumn}
 	}
-	return slices.Clone(m.PrimaryKey)
+	return m.PrimaryKey
 }
 
 // ModelKey is a model's key columns. A manifest writes one column as a string and several as an

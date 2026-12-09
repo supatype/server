@@ -40,27 +40,53 @@ func requireSingleKey(m ModelDetail) error {
 	return nil
 }
 
-// keyQuery selects one record by every one of its key columns.
-func keyQuery(m ModelDetail, k recordKey) (url.Values, error) {
-	if m.composite() {
-		return compositeKeyQuery(m, k)
+// requireDraftWrites is requireDrafts for the tools that write or publish a draft: the model must
+// keep drafts and be keyed on one field. It is the one place those tools refuse a composite key.
+func requireDraftWrites(m ModelDetail, tool string) error {
+	if err := requireDrafts(m, tool); err != nil {
+		return err
 	}
-	if len(k.Key) > 0 {
-		return nil, fmt.Errorf("%s is keyed on %s: pass id, not key", m.Name, m.PrimaryKey)
-	}
-	if strings.TrimSpace(k.ID) == "" {
-		return nil, errors.New("id is required")
-	}
-	return url.Values{m.PrimaryKey: {"eq." + k.ID}}, nil
+	return requireSingleKey(m)
 }
 
-func compositeKeyQuery(m ModelDetail, k recordKey) (url.Values, error) {
-	cols := m.PrimaryKeys
-	if k.ID != "" {
-		return nil, fmt.Errorf("%s is keyed on %s: pass key, not id", m.Name, joinAnd(cols))
+// keyNames is the model's key columns as the messages name them.
+func (m ModelDetail) keyNames() string {
+	if m.composite() {
+		return joinAnd(m.PrimaryKeys)
 	}
+	return m.PrimaryKey
+}
+
+// recordID is the id of a record of a model keyed on one field. It refuses a call that gave the key
+// in the wrong form for the model: id on a composite model, key on a one-field model.
+func recordID(m ModelDetail, k recordKey) (string, error) {
+	switch {
+	case m.composite() && k.ID != "":
+		return "", fmt.Errorf("%s is keyed on %s: pass key, not id", m.Name, m.keyNames())
+	case !m.composite() && len(k.Key) > 0:
+		return "", fmt.Errorf("%s is keyed on %s: pass id, not key", m.Name, m.keyNames())
+	case !m.composite() && strings.TrimSpace(k.ID) == "":
+		return "", errors.New("id is required")
+	}
+	return k.ID, nil
+}
+
+// keyQuery selects one record by every one of its key columns.
+func keyQuery(m ModelDetail, k recordKey) (url.Values, error) {
+	id, err := recordID(m, k)
+	if err != nil {
+		return nil, err
+	}
+	if m.composite() {
+		return compositeKeyQuery(m, k.Key)
+	}
+	return url.Values{m.PrimaryKey: {"eq." + id}}, nil
+}
+
+func compositeKeyQuery(m ModelDetail, key json.RawMessage) (url.Values, error) {
+	cols := m.PrimaryKeys
 	var given map[string]json.RawMessage
-	if json.Unmarshal(k.Key, &given) != nil || len(given) != len(cols) {
+	if json.Unmarshal(key, &given) != nil || len(given) != len(cols) {
 		return nil, keyMustName(m, cols)
 	}
 	q := url.Values{}

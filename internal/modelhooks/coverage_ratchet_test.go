@@ -254,10 +254,8 @@ func TestCreateRecordWithOnlyValidatorsGoesThroughWhenTheyAccept(t *testing.T) {
 	}
 }
 
-func TestSaveDraftsThatCannotBeReadHerePassesToTheFunction(t *testing.T) {
+func TestSaveDraftsOfAnObjectWithNoReadableTablePassesToTheFunction(t *testing.T) {
 	for name, body := range map[string]string{
-		"not JSON":         `not json`,
-		"null":             `null`,
 		"no model_table":   `{"publish":true}`,
 		"a non-text table": `{"model_table":{"a":1},"publish":true}`,
 	} {

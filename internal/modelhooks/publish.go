@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"mime"
 	"net/http"
 	"net/url"
+	"path"
 	"strconv"
 	"strings"
 
@@ -55,6 +57,13 @@ const (
 	kindIncrement
 )
 
+// cleanCallPath is the path with doubled slashes, a trailing slash and dot segments removed, so that
+// `/rpc/increment/` and `//rpc/increment` are recognised as the call they may also reach. The mount
+// strips its prefix without touching the rest, so the slashes arrive here exactly as the client sent them.
+func cleanCallPath(p string) string {
+	return path.Clean("/" + p)
+}
+
 // lifecycleCall reports whether the request is a call to one of the managed functions that write a
 // model's live row or schedule it to be written.
 func lifecycleCall(req *http.Request) (lifecycleKind, bool) {
@@ -62,7 +71,7 @@ func lifecycleCall(req *http.Request) (lifecycleKind, bool) {
 		!strings.EqualFold(strings.TrimSpace(req.Header.Get("Content-Profile")), publishProfile) {
 		return 0, false
 	}
-	switch req.URL.Path {
+	switch cleanCallPath(req.URL.Path) {
 	case publishPath:
 		return kindPublish, true
 	case unpublishPath:
@@ -90,19 +99,92 @@ type publishArgs struct {
 	locales json.RawMessage
 }
 
+// parseCallObject reads the arguments of a managed call as a JSON object and the text model_table in
+// it, matching names exactly as PostgREST does. what names the arguments in the error.
+func parseCallObject(body []byte, what string) (map[string]json.RawMessage, string, error) {
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(body, &raw); err != nil || raw == nil {
+		return nil, "", errors.New(what + " must be a JSON object")
+	}
+	table, ok := keyText(raw["model_table"])
+	if !ok {
+		return nil, "", errors.New("model_table is missing")
+	}
+	return raw, table, nil
+}
+
+// checkCallEnvelope refuses a call whose body PostgREST could read some other way than this server does:
+// a content type other than application/json (a missing one is JSON), since PostgREST also takes form
+// and CSV bodies, or a params= preference, which reads an array as a call per element.
+func checkCallEnvelope(req *http.Request) error {
+	if contentType := req.Header.Get("Content-Type"); contentType != "" {
+		if mediaType, _, err := mime.ParseMediaType(contentType); err != nil || mediaType != "application/json" {
+			return errors.New("the body must be sent as application/json")
+		}
+	}
+	if prefersParams(req) {
+		return errors.New("a params preference changes how the arguments are read")
+	}
+	return nil
+}
+
+// prefersParams reports whether any Prefer header carries a params= preference.
+func prefersParams(req *http.Request) bool {
+	for _, value := range req.Header.Values("Prefer") {
+		for _, token := range strings.FieldsFunc(value, func(r rune) bool { return r == ',' || r == ' ' || r == ';' }) {
+			if strings.HasPrefix(strings.ToLower(token), "params=") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// managedCall is a managed call the project has hooks or validators for: its body, buffered, and what
+// the project declares.
+type managedCall struct {
+	body     []byte
+	declared map[string]TableHooksView
+	fields   map[string]TableValidatorsView
+	via      string
+	log      *logrus.Entry
+}
+
+// openManagedCall is how every managed call starts. It returns a nil call when the project declares
+// no hook or validator, which the caller passes on untouched. Otherwise it buffers the body under the
+// cap and puts it back for whoever reads next. ok is false when the answer has been written.
+func (h *hookHandler) openManagedCall(w http.ResponseWriter, req *http.Request, via string) (call *managedCall, ok bool) {
+	declared, fields := declaredFor(req, h.opts.Hooks, h.opts.Validators)
+	if len(declared) == 0 && len(fields) == 0 {
+		return nil, true
+	}
+	log := logrus.WithFields(logrus.Fields{"component": "model_hook", "operation": string(OpUpdate), "via": via})
+	body, ok := readBody(w, req, h.maxBody, log)
+	if !ok {
+		return nil, false
+	}
+	restore(req, body)
+	return &managedCall{body: body, declared: declared, fields: fields, via: via, log: log}, true
+}
+
+// refuseUnreadable answers a call whose arguments this server cannot read. It is a call it cannot
+// check, and the database may still read it (PostgREST also takes form-encoded arguments), so it is
+// refused rather than passed on.
+func refuseUnreadable(w http.ResponseWriter, log *logrus.Entry, what string, err error) {
+	log.WithError(err).Info(what + " unreadable; refusing the call")
+	utilities.WriteJSON(w, http.StatusBadRequest, map[string]string{"message": "Could not read the " + what + ": " + err.Error()})
+}
+
 // parsePublishArgs reads the call's arguments. Names are matched exactly, as PostgREST matches them,
 // and values the way PostgREST coerces them, so a version sent as "3" is read as 3: a reading
 // stricter than the database's would let a call the function accepts slip past the hooks.
 func parsePublishArgs(body []byte, kind lifecycleKind) (publishArgs, error) {
-	var raw map[string]json.RawMessage
-	if err := json.Unmarshal(body, &raw); err != nil || raw == nil {
-		return publishArgs{}, errors.New("publish arguments must be a JSON object")
-	}
-	table, ok := keyText(raw["model_table"])
-	if !ok {
-		return publishArgs{}, errors.New("model_table is missing")
+	raw, table, err := parseCallObject(body, "publish arguments")
+	if err != nil {
+		return publishArgs{}, err
 	}
 	args := publishArgs{table: table, locales: raw["locales"]}
+	var ok bool
 	if args.recordID, ok = keyText(raw["record_id"]); !ok {
 		return publishArgs{}, errors.New("record_id is missing")
 	}
@@ -133,31 +215,26 @@ func (h *hookHandler) serveLifecycle(w http.ResponseWriter, req *http.Request, k
 		h.serveCreate(w, req, kind)
 		return
 	}
-	declared, fields := declaredFor(req, h.opts.Hooks, h.opts.Validators)
-	if len(declared) == 0 && len(fields) == 0 {
-		h.next.ServeHTTP(w, req)
-		return
-	}
-	log := logrus.WithFields(logrus.Fields{"component": "model_hook", "operation": string(OpUpdate), "via": viaOf(kind)})
-	body, ok := readBody(w, req, h.maxBody, log)
+	call, ok := h.openManagedCall(w, req, viaOf(kind))
 	if !ok {
 		return
 	}
-	// A body this server cannot read is a call it cannot check, and the database may still read it
-	// (PostgREST also takes form-encoded arguments), so it is refused rather than passed on.
-	args, err := parsePublishArgs(body, kind)
-	if err != nil {
-		log.WithError(err).Info("publish arguments unreadable; refusing the publish")
-		utilities.WriteJSON(w, http.StatusBadRequest, map[string]string{"message": "Could not read the publish arguments: " + err.Error()})
+	if call == nil {
+		h.next.ServeHTTP(w, req)
 		return
 	}
-	restore(req, body)
-	target := targetFor(args.table, OpUpdate, declared, fields)
+	body, log := call.body, call.log
+	args, err := parsePublishArgs(body, kind)
+	if err != nil {
+		refuseUnreadable(w, log, "publish arguments", err)
+		return
+	}
+	target := targetFor(args.table, OpUpdate, call.declared, call.fields)
 	if !target.HasWork() {
 		h.next.ServeHTTP(w, req)
 		return
 	}
-	target.publish = true
+	target.named = true
 	target.filter = h.publishFilter(req, args)
 	if kind == kindUnpublish {
 		// No new data goes live, so there is nothing for a field rule to judge.

@@ -59,9 +59,10 @@ type Target struct {
 	// row breaching two rules would otherwise be refused by a different one each time, which makes
 	// the error a coin toss and any test of it flaky.
 	ValidatorFields []string
-	// publish marks the work as a publish of a saved draft rather than a write the request carries.
-	// filter then names the one record being published, since the request has no query of its own.
-	publish bool
+	// named marks the work as a managed call (a publish, an increment) that names its record in its body
+	// rather than a write the request carries. filter then names that one record, since the request has no
+	// query of its own.
+	named bool
 	// unpublish marks a publish-family call that takes content offline instead of putting a draft live.
 	unpublish bool
 	filter    string

@@ -647,3 +647,20 @@ func TestOnlyStudioModeIsGuardedForIncrement(t *testing.T) {
 		t.Errorf("self mode: got %d, calls %v", rec.Code, up.calls)
 	}
 }
+
+func TestStudioIncrementReadsItsKeysExactly(t *testing.T) {
+	for name, body := range map[string]string{
+		"a later table in another case":    `{"model_table":"todo","MODEL_TABLE":"unlisted","record_id":"7","deltas":{"created_by":1}}`,
+		"an earlier table in another case": `{"MODEL_TABLE":"unlisted","model_table":"todo","record_id":"7","deltas":{"created_by":1}}`,
+		"deltas in another case":           `{"model_table":"todo","record_id":"7","Deltas":{"views":1},"deltas":{"created_by":1}}`,
+	} {
+		up := &guardUpstream{}
+		rec := guardSendWith(t, up, http.MethodPost, incrementPath, body, inFunctionSchema)
+		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "created_by") {
+			t.Errorf("%s: got %d %s, want a 400 naming created_by", name, rec.Code, rec.Body)
+		}
+		if len(up.calls) != 0 {
+			t.Errorf("%s: the increment was forwarded: %v", name, up.calls)
+		}
+	}
+}

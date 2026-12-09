@@ -1,6 +1,7 @@
 package modelhooks
 
 import (
+	"io"
 	"net/http"
 	"strings"
 	"testing"
@@ -72,5 +73,63 @@ func TestSaveDraftsPassesThroughWhenNothingNeedsChecking(t *testing.T) {
 				t.Fatalf("upstream calls=%d body=%q, want the untouched body once", calls, body)
 			}
 		})
+	}
+}
+
+// unreadableSaves are save_drafts calls PostgREST could read in a way this server does not.
+var unreadableSaves = map[string]incrementSent{
+	"an array":           {jsonType, "", `[` + savePublish + `]`},
+	"not JSON":           {jsonType, "", `not json`},
+	"null":               {jsonType, "", `null`},
+	"a form":             {"application/x-www-form-urlencoded", "", `model_table=posts&record_ids=["p1"]&publish=true`},
+	"csv":                {"text/csv", "", `model_table,publish`},
+	"params single":      {jsonType, "params=single-object", savePublish},
+	"params multiple":    {jsonType, "return=minimal, params=multiple-objects", savePublish},
+	"params, no publish": {jsonType, "params=single-object", saveOnly},
+}
+
+func (s *publishStack) sendSave(t *testing.T, in incrementSent) int {
+	t.Helper()
+	req, err := http.NewRequest(http.MethodPost, s.server.URL+savePath, strings.NewReader(in.body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Profile", "supatype")
+	req.Header.Set("Content-Type", in.contentType)
+	if in.prefer != "" {
+		req.Header.Set("Prefer", in.prefer)
+	}
+	res, err := s.server.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = res.Body.Close() }()
+	_, _ = io.Copy(io.Discard, res.Body)
+	return res.StatusCode
+}
+
+func TestSaveDraftsTheGateCannotReadIsRefusedWhenTheProjectDeclaresHooks(t *testing.T) {
+	for project, o := range map[string]publishOpts{"before hook": {hooks: beforeHooks("moderate")}, "validator": {validators: checkedValidators()}, "after hook": {hooks: afterHooks()}} {
+		for name, in := range unreadableSaves {
+			s := newPublishStack(t, o)
+			if status := s.sendSave(t, in); status != http.StatusBadRequest {
+				t.Errorf("%s, %s: status = %d, want 400", project, name, status)
+			}
+			if calls, _ := s.upstream(); calls != 0 {
+				t.Errorf("%s, %s: forwarded", project, name)
+			}
+		}
+	}
+}
+
+func TestSaveDraftsTheGateCannotReadPassesUntouchedWhenNothingIsDeclared(t *testing.T) {
+	for name, in := range unreadableSaves {
+		s := newPublishStack(t, publishOpts{})
+		if status := s.sendSave(t, in); status != http.StatusOK {
+			t.Errorf("%s: status = %d, want pass-through", name, status)
+		}
+		if n, got := s.upstream(); n != 1 || got != in.body {
+			t.Errorf("%s: upstream calls=%d body=%q", name, n, got)
+		}
 	}
 }

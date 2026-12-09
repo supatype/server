@@ -2,6 +2,8 @@ package modelhooks
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"sort"
 	"strings"
@@ -19,8 +21,9 @@ const incrementPath = "/rpc/increment"
 const (
 	incrementBeforeMessage = "Adding to a number in one step cannot run this model's before-change hook, so nothing was changed. " +
 		"Use an ordinary update instead, which runs the hook"
-	incrementValidatorMessage = "Adding to a number in one step cannot run the validator on "
-	incrementValidatorTail    = ", so nothing was changed. Use an ordinary update instead, which runs the validator"
+	incrementValidatorFormat = "Adding to a number in one step cannot run the validator on %s, so nothing was changed. " +
+		"Use an ordinary update instead, which runs the validator"
+	incrementArgsName = "increment arguments"
 )
 
 // incrementArgs is the part of an increment call the hooks need.
@@ -30,36 +33,32 @@ type incrementArgs struct {
 	columns  []string
 }
 
-// parseIncrementArgs reads the call's arguments the way PostgREST would. Anything it cannot read is
-// reported false and left for the database function to refuse for its own reasons.
-func parseIncrementArgs(body []byte) (incrementArgs, bool) {
-	var raw map[string]json.RawMessage
-	if err := json.Unmarshal(body, &raw); err != nil || raw == nil {
-		return incrementArgs{}, false
+// readIncrement reads the call the way PostgREST would and refuses what it cannot be sure of: a call
+// this server cannot check is an error, never a pass-through.
+func readIncrement(req *http.Request, body []byte) (map[string]json.RawMessage, string, error) {
+	if err := checkCallEnvelope(req); err != nil {
+		return nil, "", err
 	}
-	table, ok := keyText(raw["model_table"])
-	if !ok {
-		return incrementArgs{}, false
-	}
-	var deltas map[string]json.RawMessage
-	if err := json.Unmarshal(raw["deltas"], &deltas); err != nil || deltas == nil {
-		return incrementArgs{}, false
-	}
-	args := incrementArgs{table: table}
-	args.recordID, _ = keyText(raw["record_id"])
-	for column := range deltas {
-		args.columns = append(args.columns, column)
-	}
-	sort.Strings(args.columns)
-	return args, true
+	return parseCallObject(body, incrementArgsName)
 }
 
-// incrementRefusal is the plain-words reason an increment of this model cannot run its hooks, or ""
-// when it can go on: a before hook on the model, or a validator on a column the call adds to.
-func incrementRefusal(target Target, columns []string) string {
-	if target.Before != nil {
-		return incrementBeforeMessage
+// incrementColumns are the columns the call adds to, sorted, read from its deltas object.
+func incrementColumns(raw map[string]json.RawMessage) ([]string, error) {
+	var deltas map[string]json.RawMessage
+	if err := json.Unmarshal(raw["deltas"], &deltas); err != nil || deltas == nil {
+		return nil, errors.New("deltas must be a JSON object")
 	}
+	columns := make([]string, 0, len(deltas))
+	for column := range deltas {
+		columns = append(columns, column)
+	}
+	sort.Strings(columns)
+	return columns, nil
+}
+
+// validatorRefusal is the plain-words reason an increment cannot run a validator on a column it adds
+// to, or "" when none is on one.
+func validatorRefusal(target Target, columns []string) string {
 	var counted []string
 	for _, column := range columns {
 		if _, ok := target.Validators[column]; ok {
@@ -69,49 +68,69 @@ func incrementRefusal(target Target, columns []string) string {
 	if len(counted) == 0 {
 		return ""
 	}
-	return incrementValidatorMessage + strings.Join(counted, ", ") + incrementValidatorTail
+	return fmt.Sprintf(incrementValidatorFormat, strings.Join(counted, ", "))
+}
+
+// refuseIncrement answers an increment whose hooks cannot run, with the reason.
+func refuseIncrement(w http.ResponseWriter, log *logrus.Entry, message string) {
+	log.Info("increment of a model with a before hook or validator on a counted column; refusing it")
+	utilities.WriteJSON(w, http.StatusUnprocessableEntity, map[string]string{"message": message})
+}
+
+// judgeIncrement decides whether an increment may go on, reading the call as strictly as it must and
+// refusing a before hook as soon as the table reads. When it may not, the answer has been written.
+func (h *hookHandler) judgeIncrement(w http.ResponseWriter, req *http.Request, call *managedCall) (incrementArgs, Target, bool) {
+	raw, table, err := readIncrement(req, call.body)
+	if err != nil {
+		refuseUnreadable(w, call.log, incrementArgsName, err)
+		return incrementArgs{}, Target{}, false
+	}
+	target := targetFor(table, OpUpdate, call.declared, call.fields)
+	log := hookLog(target).WithField("via", viaOf(kindIncrement))
+	if target.HasWork() && refuseTooDeep(w, target, hookDepth(req)) {
+		return incrementArgs{}, target, false
+	}
+	if target.Before != nil {
+		refuseIncrement(w, log, incrementBeforeMessage)
+		return incrementArgs{}, target, false
+	}
+	columns, err := incrementColumns(raw)
+	if err != nil {
+		refuseUnreadable(w, log, incrementArgsName, err)
+		return incrementArgs{}, target, false
+	}
+	if message := validatorRefusal(target, columns); message != "" {
+		refuseIncrement(w, log, message)
+		return incrementArgs{}, target, false
+	}
+	recordID, _ := keyText(raw["record_id"])
+	return incrementArgs{table: table, recordID: recordID, columns: columns}, target, true
 }
 
 // serveIncrement refuses an increment the model's before hook or validators would have judged, and
 // otherwise lets it through and runs the after hook as an update of the record.
 func (h *hookHandler) serveIncrement(w http.ResponseWriter, req *http.Request) {
-	declared, fields := declaredFor(req, h.opts.Hooks, h.opts.Validators)
-	if len(declared) == 0 && len(fields) == 0 {
-		h.next.ServeHTTP(w, req)
-		return
-	}
-	log := logrus.WithFields(logrus.Fields{"component": "model_hook", "operation": string(OpUpdate), "via": viaOf(kindIncrement)})
-	body, ok := readBody(w, req, h.maxBody, log)
+	call, ok := h.openManagedCall(w, req, viaOf(kindIncrement))
 	if !ok {
 		return
 	}
-	restore(req, body)
-	args, readable := parseIncrementArgs(body)
-	if !readable {
-		// Unreadable here is unreadable to the function too, which refuses it for its own reasons.
+	if call == nil {
 		h.next.ServeHTTP(w, req)
 		return
 	}
-	target := targetFor(args.table, OpUpdate, declared, fields)
+	args, target, ok := h.judgeIncrement(w, req, call)
+	if !ok {
+		return
+	}
 	if !target.HasWork() {
 		h.next.ServeHTTP(w, req)
 		return
 	}
-	depth := hookDepth(req)
-	if refuseTooDeep(w, target, depth) {
-		return
-	}
-	log = hookLog(target).WithField("via", viaOf(kindIncrement))
-	if message := incrementRefusal(target, args.columns); message != "" {
-		log.Info("increment of a model with a before hook or validator on a counted column; refusing it")
-		utilities.WriteJSON(w, http.StatusUnprocessableEntity, map[string]string{"message": message})
-		return
-	}
 	// Nothing is left to run before the write, and the record is named by key for the after hook.
 	target.Before, target.Validators, target.ValidatorFields = nil, nil, nil
-	target.publish = true
+	target.named = true
 	target.filter = h.publishFilter(req, publishArgs{table: args.table, recordID: args.recordID})
 	described := req.Clone(req.Context())
 	described.URL.RawQuery = target.filter
-	h.forwardAs(w, req, described, target, nil, log, depth)
+	h.forwardAs(w, req, described, target, nil, hookLog(target).WithField("via", call.via), hookDepth(req))
 }

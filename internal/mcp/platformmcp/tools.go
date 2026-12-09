@@ -79,7 +79,7 @@ type getProjectOutput struct {
 
 const accountRoutes = "/internal/mcp/account"
 
-func newServer(e tools) *sdk.Server {
+func newServer(e tools, data dataTools, noWrites bool) *sdk.Server {
 	s := sdk.NewServer(&sdk.Implementation{Name: "supatype-platform-mcp", Version: "0.1.0"}, nil)
 	readOnly := &sdk.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: new(bool)}
 
@@ -99,6 +99,7 @@ func newServer(e tools) *sdk.Server {
 		"Get one project by ref or slug: its region, tier, status and environments with their API URLs. It never returns keys or database URLs.", readOnly),
 		account(e, "get_project", projectRoute,
 			func(d projectDetail) getProjectOutput { return getProjectOutput{Project: d} }))
+	data.register(s, noWrites)
 	return s
 }
 

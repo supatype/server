@@ -63,8 +63,8 @@ func TestPlatformTenancyMountsOnlyThePlatformMCP(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if svc.usage != nil {
-		t.Error("the platform MCP counts nothing, so it has no usage reporter")
+	if svc.usage == nil {
+		t.Error("the platform MCP counts its data calls, so it has a usage reporter")
 	}
 	h := svc.handler
 	want := map[string]int{

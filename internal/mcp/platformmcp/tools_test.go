@@ -22,10 +22,12 @@ func TestEveryToolHasATitleStatedInBothPlacesAndIsReadOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(listed.Tools) != len(want) {
-		t.Fatalf("%d tools listed, want %d", len(listed.Tools), len(want))
-	}
+	seen := 0
 	for _, tool := range listed.Tools {
+		if _, account := want[tool.Name]; !account {
+			continue
+		}
+		seen++
 		if want[tool.Name] != tool.Title {
 			t.Errorf("%s title %q, want %q", tool.Name, tool.Title, want[tool.Name])
 		}
@@ -33,6 +35,9 @@ func TestEveryToolHasATitleStatedInBothPlacesAndIsReadOnly(t *testing.T) {
 		if a == nil || a.Title != tool.Title || !a.ReadOnlyHint {
 			t.Errorf("%s annotations %+v: want the same title and readOnlyHint true", tool.Name, a)
 		}
+	}
+	if seen != len(want) {
+		t.Fatalf("%d account tools listed, want %d", seen, len(want))
 	}
 }
 

@@ -85,21 +85,23 @@ func build() (service, error) {
 
 // buildPlatform is the platform MCP alone: /mcp, its metadata and /health. The project MCP and the
 // app MCP are not mounted, so a platform deployment answers 404 for everything else. It holds no JWT
-// secret and no database, and counts nothing: account tools touch no project.
+// secret and no database. Its data tools count each call on the platform surface, posted as the project
+// MCP posts its own; the account tools touch no project and count nothing.
 func buildPlatform() (service, error) {
 	cfg, err := config.LoadPlatformMCP()
 	if err != nil {
 		return service{}, fmt.Errorf("load mcp settings: %w", err)
 	}
+	usage := mcpserver.NewUsageReporter(cfg.UsageURL, cfg.UsageToken.Reveal(), logrus.StandardLogger())
 	h, err := platformmcp.Handler(platformmcp.Deps{
 		Resource: cfg.Resource, Issuer: cfg.Issuer, ControlPlaneURL: cfg.ControlPlaneURL,
 		ProofKey: cfg.ProofKey.Reveal(), Audit: mcpserver.LogAuditor{Log: logrus.StandardLogger()},
-		MaxCallsPerAccount: cfg.MaxCallsPerAccount,
+		MaxCallsPerAccount: cfg.MaxCallsPerAccount, MaxCallsPerProject: cfg.MaxCallsPerAccount, Usage: usage,
 	})
 	if err != nil {
 		return service{}, err
 	}
-	return service{handler: mcpserver.CORS(h), addr: cfg.Listen}, nil
+	return service{handler: mcpserver.CORS(h), addr: cfg.Listen, usage: usage}, nil
 }
 
 // buildProject is the project MCP (Studio) and the app MCP, on one listener.

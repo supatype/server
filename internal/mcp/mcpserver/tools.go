@@ -22,6 +22,9 @@ type toolSet struct {
 	limit *Limiter[Tenant]
 	// usage counts calls per project for metering. Nil counts nothing.
 	usage UsageCounter
+	// surface is the MCP the tools serve, on audit lines and for the acting mode default. Empty is the
+	// project MCP's Studio surface.
+	surface Surface
 }
 
 // toolSpec is a tool and the capability that shows it. A caller whose role does
@@ -30,6 +33,8 @@ type toolSpec struct {
 	name    string
 	allowed func(studioauth.StudioPermissions) bool
 	add     func(r registrar)
+	// writes is whether the tool changes data.
+	writes bool
 }
 
 func canRead(p studioauth.StudioPermissions) bool  { return p.Read }
@@ -42,13 +47,13 @@ var toolSpecs = []toolSpec{
 	{name: "list_records", allowed: canRead, add: addListRecords},
 	{name: "get_record", allowed: canRead, add: addGetRecord},
 	{name: "list_versions", allowed: canRead, add: addListVersions},
-	{name: "create_record", allowed: canWrite, add: addCreateRecord},
-	{name: "update_record", allowed: canWrite, add: addUpdateRecord},
-	{name: "delete_record", allowed: canWrite, add: addDeleteRecord},
-	{name: "save_draft", allowed: canWrite, add: addSaveDraft},
-	{name: "publish", allowed: canWrite, add: addPublish},
-	{name: "unpublish", allowed: canWrite, add: addUnpublish},
-	{name: "preview_link", allowed: canWrite, add: addPreviewLink},
+	{name: "create_record", allowed: canWrite, add: addCreateRecord, writes: true},
+	{name: "update_record", allowed: canWrite, add: addUpdateRecord, writes: true},
+	{name: "delete_record", allowed: canWrite, add: addDeleteRecord, writes: true},
+	{name: "save_draft", allowed: canWrite, add: addSaveDraft, writes: true},
+	{name: "publish", allowed: canWrite, add: addPublish, writes: true},
+	{name: "unpublish", allowed: canWrite, add: addUnpublish, writes: true},
+	{name: "preview_link", allowed: canWrite, add: addPreviewLink, writes: true},
 }
 
 // schemaCache keeps the schemas the SDK infers and resolves, shared by every server, since one is
@@ -96,17 +101,22 @@ type DataDeps struct {
 	Limit *Limiter[Tenant]
 	// Usage counts calls per project for metering. Nil counts nothing.
 	Usage UsageCounter
+	// ReadOnly leaves out the tools that change data, for a caller whose token can only read.
+	ReadOnly bool
 }
 
 // RegisterPlatformDataTools adds every data tool to the server for the platform MCP. The caller is
 // resolved per call, every tool takes a required project and an optional environment, and no tool is
 // held back by role: the project is unknown until a call names it, so a role that lacks the
-// capability is refused at call time instead.
+// capability is refused at call time instead. ReadOnly holds the write tools back, for a token that
+// cannot write.
 func RegisterPlatformDataTools(s *sdk.Server, d DataDeps, resolve CallerResolver) {
-	ts := toolSet{schema: d.Schema, audit: d.Audit, clock: d.Clock, upstream: d.Upstream, limit: d.Limit, usage: d.Usage}
+	ts := toolSet{schema: d.Schema, audit: d.Audit, clock: d.Clock, upstream: d.Upstream, limit: d.Limit, usage: d.Usage, surface: SurfacePlatform}
 	r := registrar{s: s, ts: ts, resolve: resolve, platform: true}
 	for _, spec := range toolSpecs {
-		spec.add(r)
+		if !spec.writes || !d.ReadOnly {
+			spec.add(r)
+		}
 	}
 }
 
@@ -179,12 +189,11 @@ func guarded[In, Out any](
 		var zero Out
 		c, err := resolve(ctx, req)
 		if err != nil {
-			ts.audit.Record(AuditEntry{Tool: tool, Result: ResultDenied})
-			return ToolError(err), zero, nil
+			return ts.refused(tool, err), zero, nil
 		}
 		ts.count(c.Tenant)
-		res, out := Guard(frame, c.Tenant, newEntry(c, tool), func(entry *AuditEntry) (*sdk.CallToolResult, Out) {
-			return runBody(c, op, elevated(in), entry, func(mode string) (Out, error) { return body(ctx, c, in, mode) })
+		res, out := Guard(frame, c.Tenant, ts.entry(c, tool), func(entry *AuditEntry) (*sdk.CallToolResult, Out) {
+			return runBody(c, op, ts.elevation(elevated(in)), entry, func(mode string) (Out, error) { return body(ctx, c, in, mode) })
 		})
 		return res, out, nil
 	}
@@ -251,8 +260,43 @@ func (ts toolSet) count(t Tenant) {
 	}
 }
 
-func newEntry(c Caller, tool string) AuditEntry {
-	return AuditEntry{Sub: c.Sub, ClientID: c.ClientID, Tenant: c.Tenant, Tool: tool, Result: ResultOK}
+func (ts toolSet) entry(c Caller, tool string) AuditEntry {
+	return AuditEntry{Sub: c.Sub, ClientID: c.ClientID, Tenant: c.Tenant, Tool: tool, Result: ResultOK, Surface: ts.surface}
+}
+
+// RefusedCall is what a CallerResolver answers when the project was verified and the call was refused
+// all the same (a paused project, a role without access). The project is known, so the call is
+// counted for it and the audit line names it, as for any call that reached a verified project.
+type RefusedCall struct {
+	Tenant   Tenant
+	Sub      string
+	ClientID string
+	Err      error
+}
+
+func (r *RefusedCall) Error() string { return r.Err.Error() }
+func (r *RefusedCall) Unwrap() error { return r.Err }
+
+// refused answers a call whose caller could not be resolved, with one audit line. Only a refusal
+// that names a verified project is counted.
+func (ts toolSet) refused(tool string, err error) *sdk.CallToolResult {
+	entry := AuditEntry{Tool: tool, Result: ResultDenied, Surface: ts.surface}
+	var rc *RefusedCall
+	if errors.As(err, &rc) {
+		entry.Sub, entry.ClientID, entry.Tenant = rc.Sub, rc.ClientID, rc.Tenant
+		ts.count(rc.Tenant)
+	}
+	ts.audit.Record(entry)
+	return ToolError(err)
+}
+
+// elevation is the acting mode a call asks for. The platform MCP never elevates unless the call says
+// so (F3), where the project MCP lets a role default decide.
+func (ts toolSet) elevation(asked *bool) *bool {
+	if asked == nil && ts.surface == SurfacePlatform {
+		return new(bool)
+	}
+	return asked
 }
 
 // ToolError reports a failure inside the result, where the agent can read it and

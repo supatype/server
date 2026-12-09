@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 
 	"github.com/supatype/server/internal/mcp/mcpserver"
@@ -247,9 +248,13 @@ func confirmDelete(ctx context.Context, ts toolSet, c mcpserver.Caller, m Model,
 
 // publishParams is the body of the publish function.
 type publishParams struct {
-	ModelTable string   `json:"model_table"`
-	RecordID   string   `json:"record_id"`
-	Locales    []string `json:"locales,omitempty"`
+	ModelTable string `json:"model_table"`
+	// RecordID names the record of a model keyed on one field; RecordKey, one keyed on several.
+	RecordID  string         `json:"record_id,omitempty"`
+	RecordKey map[string]any `json:"record_key,omitempty"`
+	Locales   []string       `json:"locales,omitempty"`
+	// words names the record in the answer's note. Not sent.
+	words string
 }
 
 // publishSpec is <prefix>_publish: makes a versioned record's draft live.
@@ -266,11 +271,11 @@ func publishSpec(ts toolSet, c mcpserver.Caller, m Model) toolSpec {
 			if err != nil {
 				return nil, err
 			}
-			if len(m.Key) != 1 {
-				// The publish function takes one record_id, so only the first key column could be sent.
-				return nil, fmt.Errorf("model %q: drafts on a model keyed on several fields are not supported by this tool yet", m.Model)
+			if err := publishKeyCollision(m); err != nil {
+				return nil, err
 			}
-			p := publishParams{ModelTable: m.Table, RecordID: key[m.Key[0]]}
+			id, recordKey := recordRefOf(m, key)
+			p := publishParams{ModelTable: m.Table, RecordID: id, RecordKey: recordKey, words: keyWords(m, key)}
 			if err := a.decode("locales", &p.Locales); err != nil {
 				return nil, err
 			}
@@ -284,9 +289,21 @@ func publishRecord(ctx context.Context, ts toolSet, c mcpserver.Caller, m Model,
 	if err != nil {
 		return nil, err
 	}
-	out := map[string]any{"note": "Done: published " + p.RecordID + "."}
+	out := map[string]any{"note": "Done: published " + p.words + "."}
 	if json.Valid(resp.Body) {
 		out["result"] = json.RawMessage(resp.Body)
 	}
 	return out, nil
 }
+
+// publishKeyCollision is why the publish tool cannot be offered for m: the tool takes the key fields
+// and a locales list as flat arguments, so a composite key with a field called locales would be both.
+func publishKeyCollision(m Model) error {
+	if len(m.Key) > 1 && slices.Contains(m.Key, publishLocalesArg) {
+		return fmt.Errorf("key field `%s` of %s shares its name with the publish tool's own argument", publishLocalesArg, m.Model)
+	}
+	return nil
+}
+
+// publishLocalesArg is the publish tool's own argument beside the key fields.
+const publishLocalesArg = "locales"

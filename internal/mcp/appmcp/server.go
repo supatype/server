@@ -73,7 +73,7 @@ func modelSpecs(ts toolSet, c mcpserver.Caller, m Model) []toolSpec {
 	if m.Has(OpDelete) {
 		specs = append(specs, deleteSpec(ts, c, m))
 	}
-	if m.Has(OpPublish) && m.Versions {
+	if m.Has(OpPublish) && m.Versions && publishKeyCollision(m) == nil {
 		specs = append(specs, publishSpec(ts, c, m))
 	}
 	return specs

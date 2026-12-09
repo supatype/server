@@ -277,3 +277,36 @@ func cloneChildren(in []AppMCPChild) []AppMCPChild {
 	}
 	return out
 }
+
+// NamesRecordBy reports whether args name a record the way this model's key requires: a record_id
+// for a model keyed on one field, and for one keyed on several a record_key holding exactly those
+// fields, each a string or a number. Never both, never neither. A caller that sends the wrong form
+// is refused, so a call that meant one record cannot be read by the database as another.
+func (m AppMCPModel) NamesRecordBy(args map[string]json.RawMessage) bool {
+	rawKey, byKey := args["record_key"]
+	_, byID := args["record_id"]
+	if byKey == byID {
+		return false
+	}
+	if len(m.Key) <= 1 {
+		return byID
+	}
+	return keyObjectNames(rawKey, m.Key)
+}
+
+// keyObjectNames reports whether raw is a JSON object with exactly the given columns, each a string
+// or a number.
+func keyObjectNames(raw json.RawMessage, columns []string) bool {
+	var parts map[string]any
+	if json.Unmarshal(raw, &parts) != nil || len(parts) != len(columns) {
+		return false
+	}
+	for _, column := range columns {
+		switch parts[column].(type) {
+		case string, float64:
+		default:
+			return false
+		}
+	}
+	return true
+}

@@ -37,7 +37,7 @@ import (
 // check stays only as the fallback for a project not yet pushed with that engine.
 //
 // TODO(post-launch): delete this fallback one release after the engine change ships:
-// write_guard_update.go, write_guard_drafts.go and the RPC list below. See
+// write_guard_update.go, write_guard_drafts.go, write_guard_increment.go and the RPC list below. See
 // plans/Post-Launch-Followups.md, item 32.
 
 // writeGuardBodyLimit bounds the write body read to rewrite or check it.
@@ -52,6 +52,7 @@ const (
 	writeUpsert
 	writeRPCCreate
 	writeRPCDraft
+	writeRPCIncrement
 )
 
 // protectionLookup answers each table's protected columns, false when it cannot say.
@@ -133,6 +134,8 @@ func classifyRPC(function string) writeKind {
 		return writeRPCCreate
 	case "create_draft", "save_drafts":
 		return writeRPCDraft
+	case "increment":
+		return writeRPCIncrement
 	}
 	return writeNone
 }
@@ -171,7 +174,7 @@ func guardStudioWrite(w http.ResponseWriter, req2 *http.Request, inner http.Hand
 		return false
 	}
 	g := writeGuard{w: w, req: req2, inner: inner, c: c, sub: adm.actor, tables: tables}
-	if kind != writeRPCCreate && kind != writeRPCDraft && tableUnprotected(g.tables[table]) {
+	if kind != writeRPCCreate && kind != writeRPCDraft && kind != writeRPCIncrement && tableUnprotected(g.tables[table]) {
 		return true
 	}
 	return g.run(kind, table)
@@ -205,6 +208,8 @@ func (g writeGuard) rewrite(kind writeKind, table string, body []byte) ([]byte, 
 		return g.rpcCreated(body)
 	case writeRPCDraft:
 		return body, g.draftUnchanged(body)
+	case writeRPCIncrement:
+		return body, g.incrementUnchanged(body)
 	}
 	return body, true
 }

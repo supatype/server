@@ -51,6 +51,8 @@ const (
 	kindCreateMany
 	// kindSaveDrafts saves drafts and can publish them in the same call.
 	kindSaveDrafts
+	// kindIncrement adds to the number columns of one record in a single statement.
+	kindIncrement
 )
 
 // lifecycleCall reports whether the request is a call to one of the managed functions that write a
@@ -73,6 +75,8 @@ func lifecycleCall(req *http.Request) (lifecycleKind, bool) {
 		return kindCreateMany, true
 	case saveDraftsPath:
 		return kindSaveDrafts, true
+	case incrementPath:
+		return kindIncrement, true
 	}
 	return 0, false
 }
@@ -115,6 +119,10 @@ func parsePublishArgs(body []byte, kind lifecycleKind) (publishArgs, error) {
 
 // serveLifecycle runs the hooks a publish or unpublish owes before letting it through.
 func (h *hookHandler) serveLifecycle(w http.ResponseWriter, req *http.Request, kind lifecycleKind) {
+	if kind == kindIncrement {
+		h.serveIncrement(w, req)
+		return
+	}
 	if kind == kindSaveDrafts {
 		if !h.refuseSaveAndPublish(w, req) {
 			h.next.ServeHTTP(w, req)
@@ -186,6 +194,8 @@ func viaOf(kind lifecycleKind) string {
 		return "rpc/create_record"
 	case kindCreateMany:
 		return "rpc/create_records"
+	case kindIncrement:
+		return "rpc/increment"
 	}
 	return "rpc/publish"
 }

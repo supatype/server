@@ -1128,7 +1128,70 @@ func (u *User) DestroyBy(tx *storage.Connection, actorID string) error {
 //
 // The tables belong to the schema engine and exist only once a project has been
 // pushed, so a database without them has nothing to remove.
+//
+// On Supatype Cloud this transaction logs in as a role with no rights in
+// `_supatype`, which cannot so much as look the tables up. A pushed project
+// carries the engine's `remove_user_studio_membership`, which does the whole job
+// as its owner, so the call goes through it when the login role can run it. A
+// project pushed before that function existed, or a self-hosted one whose login
+// role owns the tables, takes the direct path.
 func (u *User) deleteStudioMembership(tx *pop.Connection, actorID string) error {
+	callable, err := studioRemovalFunctionCallable(tx)
+	if err != nil {
+		return err
+	}
+	if callable {
+		return u.removeStudioMembershipByFunction(tx, actorID)
+	}
+	return u.deleteStudioMembershipDirect(tx, actorID)
+}
+
+// studioRemovalFunctionCallable reports whether the engine's
+// `_supatype.remove_user_studio_membership` exists and this login role may call
+// it. Read from the catalogs by name: `to_regprocedure` and `to_regclass` fail
+// with "permission denied for schema" for a role with no `USAGE` on `_supatype`,
+// which is the role this exists for.
+func studioRemovalFunctionCallable(tx *pop.Connection) (bool, error) {
+	var found struct {
+		Callable bool `db:"callable"`
+	}
+	if err := tx.RawQuery(
+		`SELECT EXISTS (
+		     SELECT 1
+		       FROM pg_catalog.pg_proc p
+		       JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+		      WHERE n.nspname = '_supatype'
+		        AND p.proname = 'remove_user_studio_membership'
+		        AND pg_catalog.has_schema_privilege(n.oid, 'USAGE')
+		        AND pg_catalog.has_function_privilege(p.oid, 'EXECUTE')
+		 ) AS callable`).First(&found); err != nil {
+		return false, errors.Wrap(err, "error checking for the Studio membership removal function")
+	}
+	return found.Callable, nil
+}
+
+// removeStudioMembershipByFunction removes and audits the user's membership
+// through the engine's function, which applies the last-admin rule itself and
+// raises studiomembers.LastAdminSQLState for it.
+func (u *User) removeStudioMembershipByFunction(tx *pop.Connection, actorID string) error {
+	var actor interface{}
+	if strings.TrimSpace(actorID) != "" {
+		actor = actorID
+	}
+	err := tx.RawQuery(
+		`SELECT _supatype.remove_user_studio_membership(?::uuid, ?::uuid)`, u.ID.String(), actor).Exec()
+	if err == nil {
+		return nil
+	}
+	if studiomembers.IsLastAdminError(err) {
+		return fmt.Errorf("cannot delete user %s: %w", u.ID, studiomembers.ErrLastAdmin)
+	}
+	return errors.Wrap(err, "error removing Studio membership")
+}
+
+// deleteStudioMembershipDirect is the removal run as this login role's own SQL
+// against the engine's tables, for a role that has the rights to.
+func (u *User) deleteStudioMembershipDirect(tx *pop.Connection, actorID string) error {
 	var tables struct {
 		Members bool `db:"members"`
 		Audit   bool `db:"audit"`

@@ -239,7 +239,10 @@ func TestACallRefusedBeforeATenantWasVerifiedCountsNothing(t *testing.T) {
 	}
 }
 
-func TestRefusalsAfterTheProjectIsNamedAreToolErrorsCountedForTheProject(t *testing.T) {
+// The control plane names the tenant only for a call it relayed, and the MCP counts a call only for a
+// tenant the control plane named, so a refusal it makes first bills nobody: a member with no Studio
+// access cannot run up the organisation's API requests.
+func TestARefusalTheControlPlaneMakesBeforeRelayingIsAToolErrorAndCountsNothing(t *testing.T) {
 	cases := map[string]struct {
 		status int
 		want   string
@@ -256,18 +259,35 @@ func TestRefusalsAfterTheProjectIsNamedAreToolErrorsCountedForTheProject(t *test
 	for code, c := range cases {
 		t.Run(code, func(t *testing.T) {
 			r := newDataRig(t, 0)
-			r.relay.refusing("/studio/auth/verify", c.status, code, true)
+			r.relay.refusing("/studio/auth/verify", c.status, code, false)
 			res := callTool(t, r.connect(t, mint(t, claims())), "list_models", map[string]any{"project": "shop"})
 			if !res.IsError || !strings.Contains(textOf(res), c.want) {
 				t.Fatalf("result %q, want a tool error containing %q", textOf(res), c.want)
 			}
-			if got := r.usage.all(); len(got) != 1 || got[0].tenant != "shop" {
-				t.Errorf("counted %+v, want one call for shop: the control plane named it", got)
+			if n := len(r.usage.all()); n != 0 {
+				t.Errorf("counted %d calls, want none: the control plane named no tenant", n)
 			}
-			if e := r.audit.all(); len(e) != 1 || e[0].Tenant != "shop" || e[0].Result != mcpserver.ResultDenied || e[0].Sub != testSub {
-				t.Errorf("audit %+v, want one denied line for shop", e)
+			if e := r.audit.all(); len(e) != 1 || e[0].Tenant != "" || e[0].Result != mcpserver.ResultDenied || e[0].Surface != mcpserver.SurfacePlatform {
+				t.Errorf("audit %+v, want one denied platform line with no tenant", e)
 			}
 		})
+	}
+}
+
+// A refusal that comes with a tenant is a call the control plane relayed (the gateway was down, say):
+// it is counted for that tenant, as the project MCP counts a refusal after the gateway named the project.
+func TestARefusalThatNamesATenantIsCountedForIt(t *testing.T) {
+	r := newDataRig(t, 0)
+	r.relay.refusing("/studio/auth/verify", 503, "project_unavailable", true)
+	res := callTool(t, r.connect(t, mint(t, claims())), "list_models", map[string]any{"project": "shop"})
+	if !res.IsError || !strings.Contains(textOf(res), "cannot serve requests") {
+		t.Fatalf("result %q", textOf(res))
+	}
+	if got := r.usage.all(); len(got) != 1 || got[0].tenant != "shop" {
+		t.Errorf("counted %+v, want one call for shop: the control plane named it", got)
+	}
+	if e := r.audit.all(); len(e) != 1 || e[0].Tenant != "shop" || e[0].Result != mcpserver.ResultDenied || e[0].Sub != testSub {
+		t.Errorf("audit %+v, want one denied line for shop", e)
 	}
 }
 

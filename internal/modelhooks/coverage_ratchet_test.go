@@ -62,6 +62,7 @@ func TestAHookedLifecycleCallWithATooLargeBodyIsRefused(t *testing.T) {
 		"/rpc/publish":       `{"model_table":"posts","record_id":"p1","pad":"` + padding + `"}`,
 		"/rpc/create_record": `{"model_table":"posts","data":{"title":"` + padding + `"}}`,
 		savePath:             `{"model_table":"posts","publish":true,"pad":"` + padding + `"}`,
+		incPath:              `{"model_table":"posts","record_id":"p1","deltas":{"views":1},"pad":"` + padding + `"}`,
 	}
 	for path, body := range calls {
 		s := newPublishStack(t, publishOpts{hooks: beforeHooks("moderate")})
@@ -100,6 +101,7 @@ func TestLifecycleCallsAtTheMaximumHookDepthAreRefused(t *testing.T) {
 		"/rpc/publish":       publishBody,
 		"/rpc/unpublish":     publishBody,
 		"/rpc/create_record": `{"model_table":"posts","data":{"title":"x"}}`,
+		incPath:              incBody,
 	}
 	for path, body := range calls {
 		s := newPublishStack(t, publishOpts{hooks: beforeHooks("moderate")})

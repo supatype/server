@@ -1,7 +1,9 @@
 package gateway
 
 import (
+	"io"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -33,8 +35,7 @@ func asRelayed(token, key, tenant string) func(*http.Request) {
 		if tenant != "" {
 			req.Header.Set(modes.TenantHeader, tenant)
 		}
-		call := mcpproof.Call{Method: req.Method, Target: req.URL.RequestURI(), Tenant: tenant, Token: token}
-		req.Header.Set(mcpproof.Header, mcpproof.Sign(key, call, time.Now()))
+		req.Header.Set(mcpproof.Header, proofFor(req, key, token))
 	}
 }
 
@@ -125,4 +126,59 @@ func TestARelayedClaimAloneAdmitsNothing(t *testing.T) {
 	assertRefusedUnauthorised(t, r, "marker on a public route's Studio call", "/studio/schema", func(req *http.Request) {
 		req.Header.Set("Authorization", "Bearer "+relayed(t))
 	})
+}
+
+const relayedPostTarget = "/studio/proxy/rest/v1/posts?id=eq.1"
+
+// asRelayedWithBody is asRelayed for a call that carries body, signed over that body.
+func asRelayedWithBody(token, key, signedBody, sentBody string) func(*http.Request) {
+	return func(req *http.Request) {
+		req.Body = io.NopCloser(strings.NewReader(signedBody))
+		asRelayed(token, key, "")(req)
+		req.Body = io.NopCloser(strings.NewReader(sentBody))
+		req.ContentLength = int64(len(sentBody))
+	}
+}
+
+func TestARelayedCallIsForwardedWithItsBodyIntact(t *testing.T) {
+	r, _ := relayRig(t)
+	body := `{"title":"x"}`
+	// A GET that carries a body: admission does not depend on the method, and a write would need an audit table.
+	rec := r.do(http.MethodGet, relayedPostTarget, asRelayedWithBody(relayed(t), testMCPKey, body, body))
+	got, ok := r.lastHit()
+	if rec.Code != http.StatusOK || !ok || got.body != body {
+		t.Fatalf("status %d (%s), reached %v with body %q, want %q", rec.Code, rec.Body.String(), ok, got.body, body)
+	}
+}
+
+func TestARelayedCallWithAnotherBodyThanTheProofCoversIsRefused(t *testing.T) {
+	r, _ := relayRig(t)
+	rec := r.do(http.MethodPatch, relayedPostTarget, asRelayedWithBody(relayed(t), testMCPKey, `{"title":"x"}`, `{"title":"evil"}`))
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("status %d %s, want 401", rec.Code, rec.Body.String())
+	}
+	if got, ok := r.lastHit(); ok {
+		t.Fatalf("reached %s with body %q", got.upstream, got.body)
+	}
+}
+
+func TestAReplayedRelayedProofIsRefused(t *testing.T) {
+	r, _ := relayRig(t)
+	token := relayed(t)
+	var header string
+	first := r.do(http.MethodGet, relayedTarget, func(req *http.Request) {
+		asRelayed(token, testMCPKey, "")(req)
+		header = req.Header.Get(mcpproof.Header)
+	})
+	if first.Code != http.StatusOK {
+		t.Fatalf("first use: status %d %s", first.Code, first.Body.String())
+	}
+	hitsBefore := len(r.hits)
+	again := r.do(http.MethodGet, relayedTarget, func(req *http.Request) {
+		asRelayed(token, testMCPKey, "")(req)
+		req.Header.Set(mcpproof.Header, header)
+	})
+	if again.Code != http.StatusUnauthorized || len(r.hits) != hitsBefore {
+		t.Fatalf("the same proof again: status %d, upstream hits %d to %d, want 401 and no new hit", again.Code, hitsBefore, len(r.hits))
+	}
 }

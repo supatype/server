@@ -2,6 +2,7 @@ package mcpserver
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -22,7 +23,8 @@ func proofServer(t *testing.T) (*httptest.Server, *[]mcpproof.Call, *[]string) {
 		if len(token) > 7 {
 			token = token[7:]
 		}
-		calls = append(calls, mcpproof.Call{Method: r.Method, Target: r.URL.RequestURI(), Tenant: r.Header.Get(modes.TenantHeader), Token: token})
+		body, _ := io.ReadAll(r.Body)
+		calls = append(calls, mcpproof.Call{Method: r.Method, Target: r.URL.RequestURI(), Tenant: r.Header.Get(modes.TenantHeader), Token: token, Body: body})
 		proofs = append(proofs, r.Header.Get(mcpproof.Header))
 	}))
 	t.Cleanup(srv.Close)
@@ -75,5 +77,24 @@ func TestNoProofWithoutAKeyOrAToken(t *testing.T) {
 		if p != "" {
 			t.Fatalf("proof %q sent", p)
 		}
+	}
+}
+
+// The proof covers the bytes that go on the wire as the body.
+func TestAGatewayCallProofCoversItsBody(t *testing.T) {
+	srv, calls, proofs := proofServer(t)
+	up := HTTPUpstream{Keys: FixedGatewayKey("self-host-key")}
+	body := []byte(`{"title":"x"}`)
+	req := UpstreamRequest{Gateway: srv.URL, Token: "tok", Method: http.MethodPost, Path: previewPath, Body: body}
+	if _, err := up.Do(context.Background(), req); err != nil {
+		t.Fatal(err)
+	}
+	c := (*calls)[0]
+	if string(c.Body) != string(body) || !mcpproof.Verify("self-host-key", (*proofs)[0], c, time.Now()) {
+		t.Fatalf("the proof does not verify for the body that was sent (%q)", c.Body)
+	}
+	c.Body = []byte(`{"title":"y"}`)
+	if mcpproof.Verify("self-host-key", (*proofs)[0], c, time.Now()) {
+		t.Fatal("the proof verifies for another body")
 	}
 }

@@ -336,6 +336,10 @@ func TestTheRelayForwardsTheBodyAndOnlyTheAllowedHeaders(t *testing.T) {
 	if c.body != `{"a":1}` || c.method != http.MethodPost || c.prefer != "return=representation" || c.mode != "elevated" || c.contentType != "application/json" {
 		t.Errorf("call %+v, want the method, body, Prefer, mode and content type carried on", c)
 	}
+	call := mcpproof.Call{Method: c.method, Target: c.uri, Tenant: "platform", Token: "tok", Body: []byte(c.body)}
+	if !mcpproof.Verify(testKey, c.proof, call, time.Now()) {
+		t.Errorf("the proof does not cover the body the control plane receives")
+	}
 }
 
 func TestAReadOnlyScopeDoesNotListTheWriteTools(t *testing.T) {

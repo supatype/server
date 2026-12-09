@@ -9,7 +9,6 @@ import (
 	jwt "github.com/golang-jwt/jwt/v5"
 	"github.com/supatype/server/internal/config"
 	"github.com/supatype/server/internal/mcpproof"
-	"github.com/supatype/server/internal/modes"
 )
 
 const testMCPKey = "behaviour-lock-mcp-gateway-key"
@@ -33,8 +32,7 @@ func asMCP(token, key string) func(*http.Request) {
 	return func(req *http.Request) {
 		req.Header.Set("Authorization", "Bearer "+token)
 		req.Header.Set("X-Supatype-Acting-Mode", "studio")
-		call := mcpproof.Call{Method: req.Method, Target: req.URL.RequestURI(), Tenant: req.Header.Get(modes.TenantHeader), Token: token}
-		req.Header.Set(mcpproof.Header, mcpproof.Sign(key, call, time.Now()))
+		req.Header.Set(mcpproof.Header, proofFor(req, key, token))
 	}
 }
 

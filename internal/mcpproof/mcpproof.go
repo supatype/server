@@ -11,14 +11,30 @@
 // The control plane computes both (derived-hmac.ts), so a tenant gateway holds only its own key.
 // On self-host the one key is a generated secret both containers read.
 //
-// The proof is an HMAC under the key over the method, the request target, the tenant, a timestamp
-// and a hash of the bearer token, so it cannot be moved to another route, project or token, and it
-// goes stale quickly.
+// The proof is an HMAC under the key over the method, the request target, the tenant, a timestamp, a
+// random nonce, a hash of the bearer token and a hash of the request body, so it cannot be moved to
+// another route, project, token or body, and it goes stale quickly. A verifier also refuses a second
+// use of the same proof (ReplayCache).
+//
+// Wire format, v2 (the only one a signer sends):
+//
+//	X-Supatype-MCP-Proof: v=2,t=<unix seconds>,n=<32 hex>,s=<hex>
+//	s = HMAC-SHA256(key, message), message = the lines below joined with LF
+//	    supatype-mcp-proof-v2, METHOD, target, tenant, unix, nonce,
+//	    hex(sha256(token)), hex(sha256(body))
+//
+// The empty body hashes the empty string. The legacy v1 header has no v and no n:
+//
+//	X-Supatype-MCP-Proof: t=<unix seconds>,s=<hex>
+//
+// and its message has no nonce and no body hash. The control plane carries the same code (mcp-proof.ts)
+// and both sides check the vectors in the tests byte for byte.
 package mcpproof
 
 import (
 	"context"
 	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -34,8 +50,12 @@ const Header = "X-Supatype-MCP-Proof"
 // MaxSkew is how far a proof's timestamp may be from the gateway's clock, either way.
 const MaxSkew = 60 * time.Second
 
-// version is the domain separator of the signed message. Change it on both sides together.
-const version = "supatype-mcp-proof-v1"
+// version is the domain separator of the v2 signed message, and versionV1 of the legacy one. Change
+// them on both sides together.
+const (
+	version   = "supatype-mcp-proof-v2"
+	versionV1 = "supatype-mcp-proof-v1"
+)
 
 // masterBytes is the length of a Cloud master, the HKDF output.
 const masterBytes = 32
@@ -69,52 +89,126 @@ type Call struct {
 	Tenant string
 	// Token is the bearer token the call carries.
 	Token string
+	// Body is exactly the bytes sent as the request body, empty when there is none.
+	Body []byte
 }
 
-func (c Call) mac(key string, unix int64) string {
-	tokenHash := sha256.Sum256([]byte(c.Token))
-	msg := strings.Join([]string{
-		version, c.Method, c.Target, c.Tenant, strconv.FormatInt(unix, 10), hex.EncodeToString(tokenHash[:]),
-	}, "\n")
+// proof is a parsed Header value. v2 is false for the legacy form, which has no nonce.
+type proof struct {
+	v2    bool
+	unix  int64
+	nonce string
+	sig   string
+}
+
+func hmacHex(key string, parts []string) string {
 	mac := hmac.New(sha256.New, []byte(key))
-	mac.Write([]byte(msg)) //nolint:errcheck
+	mac.Write([]byte(strings.Join(parts, "\n"))) //nolint:errcheck
 	return hex.EncodeToString(mac.Sum(nil))
 }
 
-// Sign returns the Header value for c under key at now.
-func Sign(key string, c Call, now time.Time) string {
-	unix := now.Unix()
-	return "t=" + strconv.FormatInt(unix, 10) + ",s=" + c.mac(key, unix)
+func sha256Hex(b []byte) string {
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
 }
 
-// Verify reports whether header is a fresh proof for c under key. An empty key verifies nothing.
-func Verify(key, header string, c Call, now time.Time) bool {
-	if strings.TrimSpace(key) == "" {
-		return false
+// mac is the signature for p under key: v2 covers the nonce and the body, v1 neither.
+func (c Call) mac(key string, p proof) string {
+	unix := strconv.FormatInt(p.unix, 10)
+	tokenHash := sha256Hex([]byte(c.Token))
+	if !p.v2 {
+		return hmacHex(key, []string{versionV1, c.Method, c.Target, c.Tenant, unix, tokenHash})
 	}
-	unix, sig, ok := parse(header)
+	return hmacHex(key, []string{version, c.Method, c.Target, c.Tenant, unix, p.nonce, tokenHash, sha256Hex(c.Body)})
+}
+
+// NewNonce returns a fresh 16 byte random nonce as 32 hex characters, so two proofs for the same call
+// in the same second still differ.
+func NewNonce() string {
+	b := make([]byte, 16)
+	if _, err := rand.Read(b); err != nil {
+		panic("mcpproof: no randomness: " + err.Error())
+	}
+	return hex.EncodeToString(b)
+}
+
+// Sign returns the v2 Header value for c under key at now, with a fresh nonce.
+func Sign(key string, c Call, now time.Time) string {
+	return SignWithNonce(key, c, now, NewNonce())
+}
+
+// SignWithNonce is Sign with the nonce given, for the shared test vectors.
+func SignWithNonce(key string, c Call, now time.Time, nonce string) string {
+	p := proof{v2: true, unix: now.Unix(), nonce: nonce}
+	return "v=2,t=" + strconv.FormatInt(p.unix, 10) + ",n=" + nonce + ",s=" + c.mac(key, p)
+}
+
+// Verify reports whether header is a fresh proof for c under key. An empty key verifies nothing. It
+// does not refuse a replay: see VerifyOnce.
+//
+// ROLLOUT: a legacy v1 proof does not cover the body, so it is accepted only for a call with an empty
+// body. That keeps pods still on the old image working for GETs during the deploy. Remove the v1
+// branch (parse's legacy form and the Body check below) once the MCP and the control plane are both
+// deployed with v2 signing.
+func Verify(key, header string, c Call, now time.Time) bool {
+	_, ok := verify(key, header, c, now)
+	return ok
+}
+
+func verify(key, header string, c Call, now time.Time) (proof, bool) {
+	if strings.TrimSpace(key) == "" {
+		return proof{}, false
+	}
+	p, ok := parse(header)
+	if !ok || (!p.v2 && len(c.Body) > 0) {
+		return proof{}, false
+	}
+	skew := now.Sub(time.Unix(p.unix, 0))
+	if skew > MaxSkew || skew < -MaxSkew {
+		return proof{}, false
+	}
+	return p, hmac.Equal([]byte(c.mac(key, p)), []byte(p.sig))
+}
+
+// VerifyOnce is Verify plus the replay check: a second use of the same v2 proof is refused while it
+// could still verify. A nil cache checks no replay. A v1 proof is not cached, because it has no nonce
+// and two identical calls in one second sign identically; it is only accepted for an empty body and
+// goes with v1 (see Verify).
+func VerifyOnce(cache *ReplayCache, key, header string, c Call, now time.Time) bool {
+	p, ok := verify(key, header, c, now)
 	if !ok {
 		return false
 	}
-	skew := now.Sub(time.Unix(unix, 0))
-	if skew > MaxSkew || skew < -MaxSkew {
-		return false
+	if cache == nil || !p.v2 {
+		return true
 	}
-	return hmac.Equal([]byte(c.mac(key, unix)), []byte(sig))
+	return cache.Admit(p.sig, time.Unix(p.unix, 0).Add(MaxSkew), now)
 }
 
-func parse(header string) (int64, string, bool) {
-	ts, sig, ok := strings.Cut(strings.TrimSpace(header), ",")
-	ts, okT := strings.CutPrefix(ts, "t=")
-	sig, okS := strings.CutPrefix(sig, "s=")
-	if !ok || !okT || !okS || sig == "" {
-		return 0, "", false
+// parse reads either header form: "t=<unix>,s=<hex>" (v1) or "v=2,t=<unix>,n=<hex>,s=<hex>" (v2).
+func parse(header string) (proof, bool) {
+	fields := strings.Split(strings.TrimSpace(header), ",")
+	p := proof{}
+	switch len(fields) {
+	case 2:
+	case 4:
+		v, ok := strings.CutPrefix(fields[0], "v=")
+		n, okN := strings.CutPrefix(fields[2], "n=")
+		if !ok || v != "2" || !okN || n == "" {
+			return proof{}, false
+		}
+		p.v2, p.nonce, fields = true, n, []string{fields[1], fields[3]}
+	default:
+		return proof{}, false
 	}
+	ts, okT := strings.CutPrefix(fields[0], "t=")
+	sig, okS := strings.CutPrefix(fields[1], "s=")
 	unix, err := strconv.ParseInt(ts, 10, 64)
-	if err != nil {
-		return 0, "", false
+	if !okT || !okS || sig == "" || err != nil {
+		return proof{}, false
 	}
-	return unix, sig, true
+	p.unix, p.sig = unix, sig
+	return p, true
 }
 
 type verifiedKey struct{}

@@ -35,8 +35,8 @@ func (k DerivedGatewayKeys) KeyFor(tenant string) string {
 }
 
 // proveGatewayRequest adds the proof for hreq, built from what goes on the wire: the method, the
-// request target as sent, the tenant header and the bearer token.
-func proveGatewayRequest(hreq *http.Request, keys GatewayKeys, token string, withoutToken bool, now time.Time) {
+// request target as sent, the tenant header, the bearer token and the body bytes.
+func proveGatewayRequest(hreq *http.Request, keys GatewayKeys, token string, body []byte, withoutToken bool, now time.Time) {
 	if keys == nil || (token == "" && !withoutToken) {
 		return
 	}
@@ -45,6 +45,6 @@ func proveGatewayRequest(hreq *http.Request, keys GatewayKeys, token string, wit
 	if key == "" {
 		return
 	}
-	call := mcpproof.Call{Method: hreq.Method, Target: hreq.URL.RequestURI(), Tenant: tenant, Token: token}
+	call := mcpproof.Call{Method: hreq.Method, Target: hreq.URL.RequestURI(), Tenant: tenant, Token: token, Body: body}
 	hreq.Header.Set(mcpproof.Header, mcpproof.Sign(key, call, now))
 }

@@ -110,11 +110,11 @@ func TestAKeyExchangeCallIsProvedWithAnEmptyToken(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/app-mcp/auth/key", nil)
 	req.Header.Set(modes.TenantHeader, "proj1")
 
-	proveGatewayRequest(req, keys, "", false, now)
+	proveGatewayRequest(req, keys, "", nil, false, now)
 	if req.Header.Get(mcpproof.Header) != "" {
 		t.Fatal("a call with no token is not proved unless it asks to be")
 	}
-	proveGatewayRequest(req, keys, "", true, now)
+	proveGatewayRequest(req, keys, "", nil, true, now)
 	call := mcpproof.Call{Method: http.MethodPost, Target: "/app-mcp/auth/key", Tenant: "proj1", Token: ""}
 	if !mcpproof.Verify("gw-key", req.Header.Get(mcpproof.Header), call, now) {
 		t.Fatal("the proof does not verify for the call it was made for")

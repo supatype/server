@@ -98,7 +98,7 @@ func (u HTTPUpstream) Do(ctx context.Context, req UpstreamRequest) (UpstreamResp
 	if err != nil {
 		return UpstreamResponse{}, err
 	}
-	proveGatewayRequest(hreq, u.Keys, req.Token, req.ProveWithoutToken, time.Now())
+	proveGatewayRequest(hreq, u.Keys, req.Token, req.Body, req.ProveWithoutToken, time.Now())
 	client := u.Client
 	if client == nil {
 		client = &http.Client{}

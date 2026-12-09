@@ -85,8 +85,8 @@ func (c controlPlane) get(ctx context.Context, token, target string) (answer, er
 	return c.do(ctx, outbound{method: http.MethodGet, target: target, token: token, header: http.Header{"Accept": {"application/json"}}})
 }
 
-// do makes one call with the caller's token as the bearer and a proof bound to the method, the target
-// and the token, as every control plane call is made. Cookies are never sent: the request is built
+// do makes one call with the caller's token as the bearer and a proof bound to the method, the target,
+// the token and the body, as every control plane call is made. Cookies are never sent: the request is built
 // here and carries only the headers given.
 func (c controlPlane) do(ctx context.Context, o outbound) (answer, error) {
 	var body io.Reader
@@ -101,7 +101,7 @@ func (c controlPlane) do(ctx context.Context, o outbound) (answer, error) {
 		req.Header[name] = values
 	}
 	req.Header.Set("Authorization", "Bearer "+o.token)
-	call := mcpproof.Call{Method: req.Method, Target: req.URL.RequestURI(), Tenant: proofTenant, Token: o.token}
+	call := mcpproof.Call{Method: req.Method, Target: req.URL.RequestURI(), Tenant: proofTenant, Token: o.token, Body: o.body}
 	req.Header.Set(mcpproof.Header, mcpproof.Sign(c.key, call, c.clock()))
 	resp, err := c.http.Do(req)
 	if err != nil {

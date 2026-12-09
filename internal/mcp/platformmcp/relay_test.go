@@ -36,7 +36,9 @@ type fakeRelay struct {
 	calls  []relayCall
 	refuse map[string]relayRefusalCase
 	status map[string]string
-	srv    *httptest.Server
+	// answers replaces the body for a gateway path with the given suffix.
+	answers map[string]string
+	srv     *httptest.Server
 }
 
 type relayRefusalCase struct {
@@ -47,7 +49,7 @@ type relayRefusalCase struct {
 
 func newFakeRelay(t *testing.T) *fakeRelay {
 	t.Helper()
-	f := &fakeRelay{refuse: map[string]relayRefusalCase{}, status: map[string]string{}}
+	f := &fakeRelay{refuse: map[string]relayRefusalCase{}, status: map[string]string{}, answers: map[string]string{}}
 	f.srv = httptest.NewServer(http.HandlerFunc(f.serve))
 	t.Cleanup(f.srv.Close)
 	return f
@@ -58,9 +60,9 @@ func (f *fakeRelay) serve(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	f.calls = append(f.calls, relayCall{r.Method, r.URL.RequestURI(), r.Header.Get("Authorization"), r.Header.Get(mcpproof.Header),
 		r.Header.Get("X-Supatype-Acting-Mode"), r.Header.Get("Prefer"), r.Header.Get("Content-Type"), string(body)})
-	refusal, refused := f.refuse[r.URL.Path[strings.LastIndex(r.URL.Path, "/studio"):]]
+	refusal, refused := f.refuse[r.URL.Path[max(0, strings.LastIndex(r.URL.Path, "/studio")):]]
 	f.mu.Unlock()
-	w.Header().Set(SubjectHeader, subOf(r.Header.Get("Authorization")))
+	w.Header().Set(SubjectHeader, relaySubject(r.Header.Get("Authorization")))
 	if refused {
 		if refusal.withTenant {
 			w.Header().Set(TenantHeader, tenantOf(r.URL.Path))
@@ -84,6 +86,13 @@ func tenantOf(path string) string {
 }
 
 func (f *fakeRelay) answerFor(path string) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for suffix, body := range f.answers {
+		if strings.HasSuffix(path, suffix) {
+			return body
+		}
+	}
 	switch {
 	case strings.HasSuffix(path, "/studio/auth/verify"):
 		return verifyOK
@@ -586,4 +595,13 @@ func TestRealRefsSlugsAndEnvironmentNamesAreAccepted(t *testing.T) {
 			}
 		}
 	}
+}
+
+// relaySubject is the subject the control plane verifies a token as: a JWT's own, and the signed-in
+// user for an opaque spt_ token, whose claims the MCP cannot read.
+func relaySubject(authorization string) string {
+	if strings.HasPrefix(strings.TrimPrefix(authorization, "Bearer "), "spt_") {
+		return testSub
+	}
+	return subOf(authorization)
 }

@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
+	"regexp"
 	"strings"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -13,6 +15,13 @@ import (
 
 // defaultEnvironment is the environment a call that names none is for.
 const defaultEnvironment = "production"
+
+// plainIdentifier is the only shape a project or environment may take. Cloud's refs are st plus eight
+// lowercase letters and digits, its slugs are lowercase words, dashes and eight hex digits, and its
+// environment names are lowercase letters, digits, dashes and underscores, so every real one fits. Dots,
+// slashes, backslashes, percent signs, whitespace and control characters do not, so no value can
+// climb out of its path segment once it is placed in the relay route.
+var plainIdentifier = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 
 // projectArgs are the two arguments every platform data tool takes.
 type projectArgs struct {
@@ -35,6 +44,11 @@ func argsOf(req *sdk.CallToolRequest) (projectArgs, error) {
 	}
 	if a.Environment == "" {
 		a.Environment = defaultEnvironment
+	}
+	for _, field := range []struct{ name, value string }{{"project", a.Project}, {"environment", a.Environment}} {
+		if !plainIdentifier.MatchString(field.value) {
+			return a, fmt.Errorf("%s %q is not valid: use the ref, slug or name exactly as list_projects returned it (letters, digits, dash and underscore only, up to 64 characters)", field.name, field.value)
+		}
 	}
 	return a, nil
 }

@@ -527,3 +527,39 @@ func TestA401WithNoCallToTellIsStillTheTokenRefusal(t *testing.T) {
 		t.Errorf("orElse = %q", got)
 	}
 }
+
+func TestAProjectOrEnvironmentThatIsNotAPlainIdentifierIsRefusedBeforeAnyCall(t *testing.T) {
+	r := newDataRig(t, 0)
+	cs := r.connect(t, mint(t, claims()))
+	bad := []string{".", "..", "a/b", `a\b`, "%2e%2e", "a%2fb", "a\x00b", "a\nb", "a b", "a.b", "../x"}
+	var cases []map[string]any
+	for _, v := range bad {
+		cases = append(cases, map[string]any{"project": v, "model": "posts"}, map[string]any{"project": "shop", "environment": v, "model": "posts"})
+	}
+	for _, args := range cases {
+		res, err := cs.CallTool(context.Background(), &sdk.CallToolParams{Name: "list_records", Arguments: args})
+		if err != nil || !res.IsError || !strings.Contains(textOf(res), "letters, digits, dash and underscore") {
+			t.Errorf("args %q: err %v, result %q, want a refusal that names the allowed characters", args, err, textOf(res))
+		}
+	}
+	if n := len(r.relay.requests()); n != 0 {
+		t.Errorf("%d relay calls, want none", n)
+	}
+	if n := len(r.usage.all()); n != 0 {
+		t.Errorf("%d calls counted, want none", n)
+	}
+}
+
+func TestRealRefsSlugsAndEnvironmentNamesAreAccepted(t *testing.T) {
+	req := func(project, env string) *sdk.CallToolRequest {
+		raw, _ := json.Marshal(map[string]string{"project": project, "environment": env})
+		return &sdk.CallToolRequest{Params: &sdk.CallToolParamsRaw{Arguments: raw}}
+	}
+	for _, p := range []string{"st8k2m4xq9", "my-shop-1a2b3c4d", "-1a2b3c4d", "Shop_1"} {
+		for _, e := range []string{"production", "staging", "preview", "feature-1"} {
+			if _, err := argsOf(req(p, e)); err != nil {
+				t.Errorf("project %q environment %q refused: %v", p, e, err)
+			}
+		}
+	}
+}

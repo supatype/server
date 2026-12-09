@@ -34,10 +34,10 @@ func projectToolsListJSON(t *testing.T) []byte {
 func TestProjectToolsListMatchesGolden(t *testing.T) {
 	got := projectToolsListJSON(t)
 	if os.Getenv("UPDATE_GOLDEN") == "1" {
-		if err := os.MkdirAll(filepath.Dir(goldenPath), 0o755); err != nil {
+		if err := os.MkdirAll(filepath.Dir(goldenPath), 0o750); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(goldenPath, got, 0o644); err != nil {
+		if err := os.WriteFile(goldenPath, got, 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}

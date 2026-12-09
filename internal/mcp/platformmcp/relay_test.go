@@ -249,7 +249,7 @@ func TestRefusalsAfterTheProjectIsNamedAreToolErrorsCountedForTheProject(t *test
 		"cannot_elevate":         {403, "elevated"},
 		"project_paused":         {409, "paused"},
 		"project_unavailable":    {503, "cannot serve requests"},
-		"identity_link_required": {403, "not linked"},
+		"identity_link_required": {403, "has not linked their account"},
 		"invalid_acting_mode":    {400, "acting mode"},
 		"route_not_allowed":      {400, "may not make that call"},
 	}

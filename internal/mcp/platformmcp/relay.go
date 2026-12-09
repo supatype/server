@@ -23,7 +23,7 @@ var dataRefusals = map[string]string{
 	"read_only":              "This connection was granted read access only. Ask the user to reconnect and allow changes.",
 	"no_studio_role":         "The user has no Studio role in this project that allows this. Ask a project admin to give them access.",
 	"cannot_elevate":         "The user's role in this project cannot act with elevated access. Retry without elevated: true.",
-	"identity_link_required": "The user is not linked to a user of this project, so they can only act elevated. Retry with elevated: true if their role allows it, or ask them to sign in to the project once to link their account.",
+	"identity_link_required": "The user has not linked their account to a user of this project, so the platform MCP cannot act for them there yet, in any mode. Ask them to link their account in Studio (sign in to the project once), then try again.",
 	"project_paused":         mcpserver.ErrProjectPaused.Error(),
 	"project_unavailable":    "This project cannot serve requests right now. Try again shortly.",
 	"invalid_acting_mode":    "The acting mode was refused. This is a server fault you cannot fix: tell the user.",

@@ -24,30 +24,8 @@ type recordKey struct {
 // would describe as bytes.
 var recordKeyShapes = shapes{"key": objectShape("for a model keyed on several fields only: an object of every key field to its value, such as {\"org\":\"acme\",\"seat\":3}. Values are strings or numbers")}
 
-// errDraftsCompositeKey is what a drafts tool answers for a model keyed on several fields: the
-// drafts functions take one record_id, so they cannot address such a record yet.
-var errDraftsCompositeKey = errors.New("drafts on a model keyed on several fields are not supported by this tool yet")
-
 // composite says a record of the model is addressed by several fields.
 func (m ModelDetail) composite() bool { return len(m.PrimaryKeys) > 1 }
-
-// requireSingleKey refuses a model keyed on several fields, for the drafts tools that address a
-// record by one key.
-func requireSingleKey(m ModelDetail) error {
-	if m.composite() {
-		return fmt.Errorf("model %q: %w", m.Name, errDraftsCompositeKey)
-	}
-	return nil
-}
-
-// requireDraftWrites is requireDrafts for the tools that write or publish a draft: the model must
-// keep drafts and be keyed on one field. It is the one place those tools refuse a composite key.
-func requireDraftWrites(m ModelDetail, tool string) error {
-	if err := requireDrafts(m, tool); err != nil {
-		return err
-	}
-	return requireSingleKey(m)
-}
 
 // keyNames is the model's key columns as the messages name them.
 func (m ModelDetail) keyNames() string {
@@ -84,12 +62,26 @@ func keyQuery(m ModelDetail, k recordKey) (url.Values, error) {
 }
 
 func compositeKeyQuery(m ModelDetail, key json.RawMessage) (url.Values, error) {
+	values, err := compositeKeyValues(m, key)
+	if err != nil {
+		return nil, err
+	}
+	q := url.Values{}
+	for col, v := range values {
+		q.Set(col, "eq."+v)
+	}
+	return q, nil
+}
+
+// compositeKeyValues reads the key object of a model keyed on several fields: exactly its key
+// fields, each a non-empty string or a number, as text.
+func compositeKeyValues(m ModelDetail, key json.RawMessage) (map[string]string, error) {
 	cols := m.PrimaryKeys
 	var given map[string]json.RawMessage
 	if json.Unmarshal(key, &given) != nil || len(given) != len(cols) {
 		return nil, keyMustName(m, cols)
 	}
-	q := url.Values{}
+	values := make(map[string]string, len(cols))
 	for _, col := range cols {
 		raw, ok := given[col]
 		if !ok {
@@ -99,9 +91,55 @@ func compositeKeyQuery(m ModelDetail, key json.RawMessage) (url.Values, error) {
 		if !ok {
 			return nil, fmt.Errorf("key field %q must be a non-empty string or a number", col)
 		}
-		q.Set(col, "eq."+v)
+		values[col] = v
 	}
-	return q, nil
+	return values, nil
+}
+
+// recordRef is the record a drafts call names, as the functions take it: the one record_id of a model
+// keyed on one field, or the record_key naming every key field of a model keyed on several. Embedded in
+// a call's params, it adds exactly one of the two.
+type recordRef struct {
+	ID  string            `json:"record_id,omitempty"`
+	Key map[string]string `json:"record_key,omitempty"`
+}
+
+// refOf is the record k names, refused when k gives the key in the wrong form for the model.
+func refOf(m ModelDetail, k recordKey) (recordRef, error) {
+	id, err := recordID(m, k)
+	if err != nil {
+		return recordRef{}, err
+	}
+	if !m.composite() {
+		return recordRef{ID: id}, nil
+	}
+	values, err := compositeKeyValues(m, k.Key)
+	return recordRef{Key: values}, err
+}
+
+// words names the record for a note: its id, or every key field with its value.
+func (r recordRef) words(m ModelDetail) string {
+	if r.Key == nil {
+		return r.ID
+	}
+	parts := make([]string, len(m.PrimaryKeys))
+	for i, col := range m.PrimaryKeys {
+		parts[i] = col + "=" + r.Key[col]
+	}
+	return strings.Join(parts, ", ")
+}
+
+// snapshotQuery filters a model's snapshot table to the record: record_id, or record_<col> for every
+// key column, so no read names fewer columns than the key has.
+func (r recordRef) snapshotQuery() url.Values {
+	if r.Key == nil {
+		return url.Values{"record_id": {"eq." + r.ID}}
+	}
+	q := url.Values{}
+	for col, v := range r.Key {
+		q.Set("record_"+col, "eq."+v)
+	}
+	return q
 }
 
 func keyMustName(m ModelDetail, cols []string) error {

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"net/url"
 )
 
 // versionColumns are the columns of a version's history row an agent needs. The
@@ -15,40 +14,39 @@ const versionColumns = "id,version,status,created_at,created_by,published_locale
 
 // recordParams is the body of the publishing functions that act on one record.
 type recordParams struct {
-	ModelTable string   `json:"model_table"`
-	RecordID   string   `json:"record_id"`
-	Version    *int     `json:"version,omitempty"`
-	Locales    []string `json:"locales,omitempty"`
+	ModelTable string `json:"model_table"`
+	recordRef
+	Version *int     `json:"version,omitempty"`
+	Locales []string `json:"locales,omitempty"`
 }
 
 type draftParams struct {
-	ModelTable string          `json:"model_table"`
-	RecordID   string          `json:"record_id"`
-	Data       json.RawMessage `json:"data"`
+	ModelTable string `json:"model_table"`
+	recordRef
+	Data json.RawMessage `json:"data"`
 }
 
 // saveDraft saves a new draft of a record. The live row does not change.
 func saveDraft(ctx context.Context, g gateway, m ModelDetail, k recordKey, values json.RawMessage) (createOutput, error) {
-	if err := requireSingleKey(m); err != nil {
-		return createOutput{}, err
-	}
-	id, err := recordID(m, k)
+	ref, err := refOf(m, k)
 	if err != nil {
 		return createOutput{}, err
 	}
-	if _, err := g.rpc(ctx, "create_draft", draftParams{ModelTable: m.Table, RecordID: id, Data: values}); err != nil {
+	if _, err := g.rpc(ctx, "create_draft", draftParams{ModelTable: m.Table, recordRef: ref, Data: values}); err != nil {
 		return createOutput{}, err
 	}
-	idJSON, err := json.Marshal(id)
-	return createOutput{
-		RecordID: idJSON, Status: "draft",
-		Note: "Saved as a draft. The live record is unchanged until you call publish.",
-	}, err
+	out := createOutput{Status: "draft", Note: "Saved as a draft. The live record is unchanged until you call publish."}
+	if ref.Key != nil {
+		out.RecordKey = k.Key
+		return out, nil
+	}
+	out.RecordID, err = json.Marshal(ref.ID)
+	return out, err
 }
 
 type saveDraftInput struct {
 	modelRef
-	ID     string          `json:"id" jsonschema:"the record's key, the value of the model's primaryKey column (see describe_model)"`
+	recordKey
 	Values json.RawMessage `json:"values" jsonschema:"the fields to write, as a JSON object of field name to value"`
 	elevation
 }
@@ -61,8 +59,11 @@ func addSaveDraft(r registrar) {
 		hints:       annotations(false, false),
 		op:          OpWrite,
 		elevated:    func(in saveDraftInput) *bool { return in.Elevated },
-		in:          shapes{"values": objectShape(descValues)},
-		out:         shapes{"record_id": anyShape("the id of the record the draft was saved for")},
+		in:          recordKeyShapes.with("values", objectShape(descValues)),
+		out: shapes{
+			"record_id":  anyShape("the id of the record the draft was saved for"),
+			"record_key": objectShape("the key of the record the draft was saved for, for a model keyed on several fields"),
+		},
 		run: func(ctx context.Context, c Caller, in saveDraftInput, mode string) (createOutput, error) {
 			m, g, err := r.ts.open(ctx, c, mode, in.Model)
 			if err != nil {
@@ -74,14 +75,14 @@ func addSaveDraft(r registrar) {
 			if err := checkValues(in.Values); err != nil {
 				return createOutput{}, err
 			}
-			return saveDraft(ctx, g, m, recordKey{ID: in.ID}, in.Values)
+			return saveDraft(ctx, g, m, in.recordKey, in.Values)
 		},
 	})
 }
 
 type publishInput struct {
 	modelRef
-	ID      string   `json:"id" jsonschema:"the record's key, the value of the model's primaryKey column (see describe_model)"`
+	recordKey
 	Version *int     `json:"version,omitempty" jsonschema:"the version number to publish, from list_versions. Default the latest draft"`
 	Locales []string `json:"locales,omitempty" jsonschema:"the locales to publish. Default all"`
 	elevation
@@ -100,16 +101,17 @@ func addPublish(r registrar) {
 		hints:       annotations(false, false),
 		op:          OpWrite,
 		elevated:    func(in publishInput) *bool { return in.Elevated },
+		in:          recordKeyShapes,
 		out:         shapes{"result": anyShape("what the gateway answered, when it answered anything")},
 		run: func(ctx context.Context, c Caller, in publishInput, mode string) (publishOutput, error) {
-			return publishing(ctx, r.ts, c, mode, "publish", in.Model, recordParams{RecordID: in.ID, Version: in.Version, Locales: in.Locales})
+			return publishing(ctx, r.ts, c, mode, "publish", in.Model, in.recordKey, recordParams{Version: in.Version, Locales: in.Locales})
 		},
 	})
 }
 
 type unpublishInput struct {
 	modelRef
-	ID      string   `json:"id" jsonschema:"the record's key, the value of the model's primaryKey column (see describe_model)"`
+	recordKey
 	Locales []string `json:"locales,omitempty" jsonschema:"the locales to unpublish. Default all"`
 	elevation
 }
@@ -122,23 +124,24 @@ func addUnpublish(r registrar) {
 		hints:       annotations(false, true),
 		op:          OpWrite,
 		elevated:    func(in unpublishInput) *bool { return in.Elevated },
+		in:          recordKeyShapes,
 		out:         shapes{"result": anyShape("what the gateway answered, when it answered anything")},
 		run: func(ctx context.Context, c Caller, in unpublishInput, mode string) (publishOutput, error) {
-			return publishing(ctx, r.ts, c, mode, "unpublish", in.Model, recordParams{RecordID: in.ID, Locales: in.Locales})
+			return publishing(ctx, r.ts, c, mode, "unpublish", in.Model, in.recordKey, recordParams{Locales: in.Locales})
 		},
 	})
 }
 
 // publishing runs publish or unpublish, which differ only in the function name.
-func publishing(ctx context.Context, ts toolSet, c Caller, mode, fn, model string, p recordParams) (publishOutput, error) {
+func publishing(ctx context.Context, ts toolSet, c Caller, mode, fn, model string, k recordKey, p recordParams) (publishOutput, error) {
 	m, g, err := ts.open(ctx, c, mode, model)
 	if err != nil {
 		return publishOutput{}, err
 	}
-	if err := requireDraftWrites(m, fn); err != nil {
+	if err := requireDrafts(m, fn); err != nil {
 		return publishOutput{}, err
 	}
-	if _, err := recordID(m, recordKey{ID: p.RecordID}); err != nil {
+	if p.recordRef, err = refOf(m, k); err != nil {
 		return publishOutput{}, err
 	}
 	p.ModelTable = m.Table
@@ -146,7 +149,7 @@ func publishing(ctx context.Context, ts toolSet, c Caller, mode, fn, model strin
 	if err != nil {
 		return publishOutput{}, err
 	}
-	out := publishOutput{Note: "Done: " + fn + " " + p.RecordID + "."}
+	out := publishOutput{Note: "Done: " + fn + " " + p.words(m) + "."}
 	if json.Valid(resp.Body) {
 		out.Result = resp.Body
 	}
@@ -155,8 +158,8 @@ func publishing(ctx context.Context, ts toolSet, c Caller, mode, fn, model strin
 
 type previewLinkInput struct {
 	modelRef
-	ID  string `json:"id" jsonschema:"the record's key, the value of the model's primaryKey column (see describe_model)"`
-	TTL int    `json:"ttl,omitempty" jsonschema:"seconds the link stays valid. Omit for the project default"`
+	recordKey
+	TTL int `json:"ttl,omitempty" jsonschema:"seconds the link stays valid. Omit for the project default"`
 	elevation
 }
 
@@ -166,10 +169,12 @@ type previewOutput struct {
 
 // previewRequest is the body the gateway's preview API takes.
 type previewRequest struct {
-	Model    string `json:"model"`
-	RecordID string `json:"recordId"`
-	Scope    string `json:"scope"`
-	TTL      int    `json:"ttl,omitempty"`
+	Model string `json:"model"`
+	// RecordID names the record of a model keyed on one field; RecordKey, one keyed on several.
+	RecordID  string            `json:"recordId,omitempty"`
+	RecordKey map[string]string `json:"recordKey,omitempty"`
+	Scope     string            `json:"scope"`
+	TTL       int               `json:"ttl,omitempty"`
 }
 
 func addPreviewLink(r registrar) {
@@ -180,19 +185,24 @@ func addPreviewLink(r registrar) {
 		hints:       annotations(false, false),
 		op:          OpWrite,
 		elevated:    func(in previewLinkInput) *bool { return in.Elevated },
+		in:          recordKeyShapes,
 		out:         shapes{"link": objectShape("the link: its code, id, expiresAt and scope")},
 		run: func(ctx context.Context, c Caller, in previewLinkInput, mode string) (previewOutput, error) {
 			m, g, err := r.ts.open(ctx, c, mode, in.Model)
 			if err != nil {
 				return previewOutput{}, err
 			}
-			if err := requireDraftWrites(m, "preview_link"); err != nil {
+			if err := requireDrafts(m, "preview_link"); err != nil {
+				return previewOutput{}, err
+			}
+			ref, err := refOf(m, in.recordKey)
+			if err != nil {
 				return previewOutput{}, err
 			}
 			if in.TTL < 0 {
 				return previewOutput{}, errors.New("ttl must be 0 or more")
 			}
-			req := previewRequest{Model: m.Table, RecordID: in.ID, Scope: "record", TTL: in.TTL}
+			req := previewRequest{Model: m.Table, RecordID: ref.ID, RecordKey: ref.Key, Scope: "record", TTL: in.TTL}
 			resp, err := g.direct(ctx, http.MethodPost, previewPath, req)
 			return previewOutput{Link: resp.Body}, err
 		},
@@ -201,7 +211,7 @@ func addPreviewLink(r registrar) {
 
 type listVersionsInput struct {
 	modelRef
-	ID string `json:"id" jsonschema:"the record's key, the value of the model's primaryKey column (see describe_model)"`
+	recordKey
 	elevation
 }
 
@@ -217,19 +227,23 @@ func addListVersions(r registrar) {
 		hints:       annotations(true, false),
 		op:          OpRead,
 		elevated:    func(in listVersionsInput) *bool { return in.Elevated },
+		in:          recordKeyShapes,
 		out:         shapes{"versions": arrayShape("the versions, newest first")},
 		run: func(ctx context.Context, c Caller, in listVersionsInput, mode string) (versionsOutput, error) {
 			m, g, err := r.ts.open(ctx, c, mode, in.Model)
 			if err != nil {
 				return versionsOutput{}, err
 			}
-			if err := requireDraftWrites(m, "list_versions"); err != nil {
+			if err := requireDrafts(m, "list_versions"); err != nil {
 				return versionsOutput{}, err
 			}
-			if _, err := recordID(m, recordKey{ID: in.ID}); err != nil {
+			ref, err := refOf(m, in.recordKey)
+			if err != nil {
 				return versionsOutput{}, err
 			}
-			q := url.Values{"record_id": {"eq." + in.ID}, "order": {"version.desc"}, "select": {versionColumns}}
+			q := ref.snapshotQuery()
+			q.Set("order", "version.desc")
+			q.Set("select", versionColumns)
 			resp, err := g.table(ctx, http.MethodGet, versionsTable(m.Table), q, nil, nil)
 			return versionsOutput{Versions: resp.Body}, err
 		},

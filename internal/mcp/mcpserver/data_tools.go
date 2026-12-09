@@ -184,8 +184,10 @@ type createRecordInput struct {
 type createOutput struct {
 	Record   json.RawMessage `json:"record,omitempty"`
 	RecordID json.RawMessage `json:"record_id,omitempty"`
-	Status   string          `json:"status,omitempty"`
-	Note     string          `json:"note,omitempty"`
+	// RecordKey is RecordID for a model keyed on several fields: an object of every key field.
+	RecordKey json.RawMessage `json:"record_key,omitempty"`
+	Status    string          `json:"status,omitempty"`
+	Note      string          `json:"note,omitempty"`
 }
 
 func addCreateRecord(r registrar) {
@@ -198,8 +200,9 @@ func addCreateRecord(r registrar) {
 		elevated:    func(in createRecordInput) *bool { return in.Elevated },
 		in:          shapes{"values": objectShape(descValues)},
 		out: shapes{
-			"record":    objectShape("the created record, for a model without drafts"),
-			"record_id": anyShape("the new draft's id, for a model that keeps drafts"),
+			"record":     objectShape("the created record, for a model without drafts"),
+			"record_id":  anyShape("the new draft's id, for a model that keeps drafts"),
+			"record_key": objectShape("the new draft's key, for a model that keeps drafts and is keyed on several fields"),
 		},
 		run: func(ctx context.Context, c Caller, in createRecordInput, mode string) (createOutput, error) {
 			return createRecord(ctx, r.ts, c, mode, in)
@@ -232,23 +235,23 @@ type createRecordParams struct {
 }
 
 func createDraftRecord(ctx context.Context, g gateway, m ModelDetail, values json.RawMessage) (createOutput, error) {
-	if err := requireSingleKey(m); err != nil {
-		return createOutput{}, err
-	}
 	resp, err := g.rpc(ctx, "create_record", createRecordParams{ModelTable: m.Table, Data: values})
 	if err != nil {
 		return createOutput{}, err
 	}
 	var answer struct {
-		RecordID json.RawMessage `json:"record_id"`
+		RecordID  json.RawMessage `json:"record_id"`
+		RecordKey json.RawMessage `json:"record_key"`
 	}
-	if err := json.Unmarshal(resp.Body, &answer); err != nil || len(answer.RecordID) == 0 {
-		return createOutput{}, errors.New("the gateway created the draft but did not say its record_id")
+	if err := json.Unmarshal(resp.Body, &answer); err != nil || len(answer.RecordID)+len(answer.RecordKey) == 0 {
+		return createOutput{}, errors.New("the gateway created the draft but did not say its record_id or record_key")
 	}
-	return createOutput{
-		RecordID: answer.RecordID, Status: "draft",
-		Note: "Created as a draft. It is unpublished until you call publish with this record_id.",
-	}, nil
+	out := createOutput{RecordID: answer.RecordID, RecordKey: answer.RecordKey, Status: "draft"}
+	out.Note = "Created as a draft. It is unpublished until you call publish with this record_id."
+	if len(answer.RecordKey) > 0 {
+		out.Note = "Created as a draft. It is unpublished until you call publish with this record_key."
+	}
+	return out, nil
 }
 
 type updateRecordInput struct {
@@ -268,8 +271,9 @@ func addUpdateRecord(r registrar) {
 		elevated:    func(in updateRecordInput) *bool { return in.Elevated },
 		in:          recordKeyShapes.with("values", objectShape(descValues)),
 		out: shapes{
-			"record":    objectShape("the updated record, for a model without drafts"),
-			"record_id": anyShape("the id of the record a draft was saved for"),
+			"record":     objectShape("the updated record, for a model without drafts"),
+			"record_id":  anyShape("the id of the record a draft was saved for"),
+			"record_key": objectShape("the key of the record a draft was saved for, for a model keyed on several fields"),
 		},
 		run: func(ctx context.Context, c Caller, in updateRecordInput, mode string) (createOutput, error) {
 			m, g, err := r.ts.open(ctx, c, mode, in.Model)

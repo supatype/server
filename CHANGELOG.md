@@ -1,5 +1,15 @@
 # Changelog
 
+## [2.16.0](https://github.com/supatype/server/compare/v2.15.0...v2.16.0) (2026-12-09)
+
+
+### Features
+
+* **gateway:** admit a control plane relayed call on the MCP routes ([#179](https://github.com/supatype/server/issues/179)) ([6261e0d](https://github.com/supatype/server/commit/6261e0d9cabc7034f44c312f4d298781eb258d47))
+* **mcp:** platform MCP data tools over the control plane relay ([#180](https://github.com/supatype/server/issues/180)) ([bd825e7](https://github.com/supatype/server/commit/bd825e7d85c090bded9ee7d5922dac6ca4b90f23))
+* **mcpproof:** proof v2 covers the body, with a nonce and replay refusal ([#183](https://github.com/supatype/server/issues/183)) ([78459b3](https://github.com/supatype/server/commit/78459b3183fdc637833d5e8a435c9898d64402b9))
+* **mcp:** register the data tools with a caller resolved per call ([#178](https://github.com/supatype/server/issues/178)) ([63a29e1](https://github.com/supatype/server/commit/63a29e12d57358fbab7e06c6cb85da77df41ddb1))
+
 ## [2.15.0](https://github.com/supatype/server/compare/v2.14.0...v2.15.0) (2026-12-08)
 
 

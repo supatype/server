@@ -27,7 +27,14 @@ var ErrNoDraft = errors.New("no version to publish")
 // a caller could have a hook shown a draft they are not allowed to see.
 type DraftLoader interface {
 	// Load returns the snapshot's data for recordID: the version named, else the newest.
-	Load(req *http.Request, table, recordID string, version *int) (json.RawMessage, error)
+	Load(req *http.Request, table string, ref RecordRef, version *int) (json.RawMessage, error)
+}
+
+// RecordRef names the record a draft belongs to: ID for a model with a one-field key, Key (by key
+// column) for a model with several.
+type RecordRef struct {
+	ID  string
+	Key map[string]string
 }
 
 // PostgRESTDrafts is a DraftLoader that reads the model's snapshot table through PostgREST.
@@ -45,6 +52,23 @@ func NewPostgRESTDrafts(restBase, schemaFor func(*http.Request) string, client D
 	return &PostgRESTDrafts{restBase: restBase, schemaFor: schemaFor, client: client}
 }
 
+// snapshotFilter is the filter that selects the record's snapshots: record_id for a one-field key, and
+// record_<column> for every key column of a several-field one, so no filter ever names fewer columns
+// than the key has.
+func (r RecordRef) snapshotFilter() (url.Values, error) {
+	if r.Key == nil {
+		return url.Values{"record_id": {"eq." + r.ID}}, nil
+	}
+	if len(r.Key) == 0 {
+		return nil, errors.New("no key to read the draft by")
+	}
+	q := url.Values{}
+	for column, value := range r.Key {
+		q.Set("record_"+column, "eq."+value)
+	}
+	return q, nil
+}
+
 // snapshotRows is what the snapshot read answers with.
 type snapshotRows []struct {
 	Data json.RawMessage `json:"data"`
@@ -52,15 +76,16 @@ type snapshotRows []struct {
 
 // Load reads the snapshot as the caller: their bearer token, so the snapshot table's own policy
 // decides what they may see, as it does for the publish function that reads the same row.
-func (d *PostgRESTDrafts) Load(req *http.Request, table, recordID string, version *int) (json.RawMessage, error) {
+func (d *PostgRESTDrafts) Load(req *http.Request, table string, ref RecordRef, version *int) (json.RawMessage, error) {
 	base := strings.TrimRight(d.restBase(req), "/")
 	if base == "" {
 		return nil, errors.New("no PostgREST URL")
 	}
-	q := url.Values{
-		"select":    {"data"},
-		"record_id": {"eq." + recordID},
+	q, err := ref.snapshotFilter()
+	if err != nil {
+		return nil, err
 	}
+	q.Set("select", "data")
 	if version != nil {
 		q.Set("version", "eq."+strconv.Itoa(*version))
 	} else {

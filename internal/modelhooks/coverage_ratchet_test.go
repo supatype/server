@@ -295,7 +295,7 @@ func TestDraftsRefusesWhatItCannotReadSafely(t *testing.T) {
 		{"the draft is too large", loaderWith("http://rest", respond(200, big)), "larger than a hook can be shown"},
 	}
 	for _, tc := range cases {
-		_, err := tc.loader.Load(callerRequest(), "posts", "p1", nil)
+		_, err := tc.loader.Load(callerRequest(), "posts", RecordRef{ID: "p1"}, nil)
 		if err == nil || errors.Is(err, ErrNoDraft) || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s: err = %v, want a failure naming %q", tc.name, err, tc.want)
 		}
@@ -310,7 +310,7 @@ func TestDraftsWithoutASchemaOrTokenSendsNeitherHeader(t *testing.T) {
 			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`[{"data":{"a":1}}]`))}, nil
 		}))
 	anonymous := httptest.NewRequest(http.MethodPost, "/rpc/publish", nil)
-	if _, err := loader.Load(anonymous, "posts", "p1", nil); err != nil {
+	if _, err := loader.Load(anonymous, "posts", RecordRef{ID: "p1"}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if seen.Header.Get("Authorization") != "" || seen.Header.Get("Accept-Profile") != "" {

@@ -22,15 +22,16 @@ type fakeDrafts struct {
 	calls   int
 	table   string
 	record  string
+	ref     RecordRef
 	version *int
 	bearer  string
 }
 
-func (f *fakeDrafts) Load(req *http.Request, table, recordID string, version *int) (json.RawMessage, error) {
+func (f *fakeDrafts) Load(req *http.Request, table string, ref RecordRef, version *int) (json.RawMessage, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls++
-	f.table, f.record, f.version = table, recordID, version
+	f.table, f.record, f.ref, f.version = table, ref.ID, ref, version
 	f.bearer = req.Header.Get("Authorization")
 	if f.err != nil {
 		return nil, f.err
@@ -57,6 +58,7 @@ type publishOpts struct {
 	upstream   int
 	noDrafts   bool
 	callback   *Callback
+	shapes     ShapeFunc
 }
 
 func newPublishStack(t *testing.T, o publishOpts) *publishStack {
@@ -101,6 +103,9 @@ func newPublishStack(t *testing.T, o publishOpts) *publishStack {
 		RequestID:  func(*http.Request) string { return "req-1" },
 	}
 	opts.Callback = o.callback
+	if o.shapes != nil {
+		opts.AfterRows = &AfterRows{Shapes: func(*http.Request) ShapeFunc { return o.shapes }}
+	}
 	if !o.noDrafts {
 		opts.Drafts = s.drafts
 	}

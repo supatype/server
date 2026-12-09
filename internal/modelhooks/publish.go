@@ -81,15 +81,21 @@ func lifecycleCall(req *http.Request) (lifecycleKind, bool) {
 type publishArgs struct {
 	table    string
 	recordID string
-	version  *int
+	// recordKey names a record of a model with a several-field key, by key column. Nil for a one-field key.
+	recordKey map[string]string
+	version   *int
 	// locales is the argument as sent, nil when absent: what an unpublish tells its hook.
 	locales json.RawMessage
 }
+
+// ref is the record the call names, as a draft read needs it.
+func (a publishArgs) ref() RecordRef { return RecordRef{ID: a.recordID, Key: a.recordKey} }
 
 // parsePublishArgs reads the call's arguments. Names are matched exactly, as PostgREST matches them,
 // and values the way PostgREST coerces them, so a version sent as "3" is read as 3: a reading
 // stricter than the database's would let a call the function accepts slip past the hooks.
 func parsePublishArgs(body []byte, kind lifecycleKind) (publishArgs, error) {
+	var err error
 	var raw map[string]json.RawMessage
 	if err := json.Unmarshal(body, &raw); err != nil || raw == nil {
 		return publishArgs{}, errors.New("publish arguments must be a JSON object")
@@ -99,8 +105,8 @@ func parsePublishArgs(body []byte, kind lifecycleKind) (publishArgs, error) {
 		return publishArgs{}, errors.New("model_table is missing")
 	}
 	args := publishArgs{table: table, locales: raw["locales"]}
-	if args.recordID, ok = keyText(raw["record_id"]); !ok {
-		return publishArgs{}, errors.New("record_id is missing")
+	if args.recordID, args.recordKey, err = parseRecordRef(raw); err != nil {
+		return publishArgs{}, err
 	}
 	if v, present := raw["version"]; present && kind != kindUnpublish && !bytes.Equal(bytes.TrimSpace(v), []byte("null")) {
 		text, ok := keyText(v)
@@ -111,6 +117,44 @@ func parsePublishArgs(body []byte, kind lifecycleKind) (publishArgs, error) {
 		args.version = &n
 	}
 	return args, nil
+}
+
+// parseRecordRef reads which record the call names: exactly one of record_id (a one-field key) and
+// record_key (an object of every key field, by column). Both, or neither, is unreadable: a call that
+// names the record twice could show a hook one record and have the database act on another.
+func parseRecordRef(raw map[string]json.RawMessage) (id string, key map[string]string, err error) {
+	rawID, hasID := raw["record_id"]
+	rawKey, hasKey := raw["record_key"]
+	switch {
+	case hasID && hasKey:
+		return "", nil, errors.New("send record_id or record_key, not both")
+	case hasKey:
+		key, err = parseRecordKey(rawKey)
+		return "", key, err
+	}
+	id, ok := keyText(rawID)
+	if !ok {
+		return "", nil, errors.New("record_id or record_key is missing")
+	}
+	return id, nil, nil
+}
+
+// parseRecordKey reads a record_key object, each value as the text PostgREST would cast: a string or a
+// number, never an object, array, boolean or null.
+func parseRecordKey(raw json.RawMessage) (map[string]string, error) {
+	var parts map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &parts); err != nil || parts == nil {
+		return nil, errors.New("record_key must be a JSON object")
+	}
+	key := make(map[string]string, len(parts))
+	for column, v := range parts {
+		text, ok := keyText(v)
+		if !ok || bytes.Equal(bytes.TrimSpace(v), []byte("true")) || bytes.Equal(bytes.TrimSpace(v), []byte("false")) {
+			return nil, errors.New("record_key." + column + " must be a string or a number")
+		}
+		key[column] = text
+	}
+	return key, nil
 }
 
 // serveLifecycle runs the hooks a publish or unpublish owes before letting it through.
@@ -147,6 +191,9 @@ func (h *hookHandler) serveLifecycle(w http.ResponseWriter, req *http.Request, k
 	target := targetFor(args.table, OpUpdate, declared, fields)
 	if !target.HasWork() {
 		h.next.ServeHTTP(w, req)
+		return
+	}
+	if !h.checkRecordKey(w, req, args, log) {
 		return
 	}
 	target.publish = true
@@ -229,7 +276,7 @@ func (h *hookHandler) loadDraft(w http.ResponseWriter, req *http.Request, args p
 		refuseUnchecked(w)
 		return nil, false, false
 	}
-	data, err := h.opts.Drafts.Load(req, args.table, args.recordID, args.version)
+	data, err := h.opts.Drafts.Load(req, args.table, args.ref(), args.version)
 	switch {
 	case errors.Is(err, ErrNoDraft):
 		return nil, false, true
@@ -275,6 +322,9 @@ func (h *hookHandler) beforePublish(w http.ResponseWriter, req *http.Request, ta
 // previous() and an after hook's rows are about that record and not the whole table. Empty when the
 // table's key is not a single known column.
 func (h *hookHandler) publishFilter(req *http.Request, args publishArgs) string {
+	if args.recordKey != nil {
+		return recordKeyFilter(h.keyColumns(req, args.table), args.recordKey)
+	}
 	column := h.keyColumn(req, args.table)
 	if column == "" {
 		return ""
@@ -282,17 +332,82 @@ func (h *hookHandler) publishFilter(req *http.Request, args publishArgs) string 
 	return url.Values{column: {"eq." + args.recordID}}.Encode()
 }
 
-// keyColumn is the table's single primary key column, from its shape or else the callback's map.
-func (h *hookHandler) keyColumn(req *http.Request, table string) string {
+// recordKeyFilter filters on every column of the key, and on nothing when key does not name exactly those
+// columns: a filter with fewer than the key has would match other records.
+func recordKeyFilter(columns []string, key map[string]string) string {
+	if len(columns) == 0 || len(columns) != len(key) {
+		return ""
+	}
+	q := url.Values{}
+	for _, c := range columns {
+		v, ok := key[c]
+		if !ok {
+			return ""
+		}
+		q.Set(c, "eq."+v)
+	}
+	return q.Encode()
+}
+
+// checkRecordKey refuses a call whose way of naming the record does not fit the table, or whose key
+// cannot be checked, reporting whether it may go on. Without it a partial key would show the hook the
+// draft of a different record.
+func (h *hookHandler) checkRecordKey(w http.ResponseWriter, req *http.Request, args publishArgs, log *logrus.Entry) bool {
+	columns := h.keyColumns(req, args.table)
+	switch {
+	case len(columns) == 0 && args.recordKey == nil:
+		return true
+	case len(columns) == 0:
+		log.WithField("table", args.table).Error("record_key sent for a table whose key is unknown; refusing the publish")
+		utilities.WriteJSON(w, http.StatusServiceUnavailable, map[string]string{
+			"message": "The record's key could not be checked against this table's hooks, so the publish was not applied",
+		})
+		return false
+	}
+	message := keyShapeProblem(args, columns)
+	if message != "" {
+		utilities.WriteJSON(w, http.StatusBadRequest, map[string]string{"message": "Could not read the publish arguments: " + message})
+	}
+	return message == ""
+}
+
+// keyShapeProblem says what is wrong with how the call names its record, given the table's key, or
+// returns "" when it fits.
+func keyShapeProblem(args publishArgs, columns []string) string {
+	switch {
+	case len(columns) > 1 && args.recordKey == nil:
+		return args.table + " is keyed on " + joinFields(columns) + ": send record_key, not record_id"
+	case len(columns) == 1 && args.recordKey != nil:
+		return args.table + " is keyed on one field (" + columns[0] + "): send record_id, not record_key"
+	case args.recordKey != nil && recordKeyFilter(columns, args.recordKey) == "":
+		return "record_key must name every key field of " + args.table + " (" + strings.Join(columns, ", ") + ") and nothing else"
+	}
+	return ""
+}
+
+// joinFields lists names the way a sentence does: "org and seat", "a, b and c".
+func joinFields(names []string) string {
+	last := len(names) - 1
+	return strings.Join(names[:last], ", ") + " and " + names[last]
+}
+
+// keyColumns is the table's whole key, in order, from its shape or else the callback's map.
+func (h *hookHandler) keyColumns(req *http.Request, table string) []string {
 	if a := h.opts.AfterRows; a != nil && a.Shapes != nil {
-		if shape, known := a.Shapes(req)(table); known && len(shape.PrimaryKey) == 1 {
-			return shape.PrimaryKey[0]
+		if shape, known := a.Shapes(req)(table); known && len(shape.PrimaryKey) > 0 {
+			return shape.PrimaryKey
 		}
 	}
 	if c := h.opts.Callback; c != nil {
-		if key := c.keyFor(req, table); len(key) == 1 {
-			return key[0]
-		}
+		return c.keyFor(req, table)
+	}
+	return nil
+}
+
+// keyColumn is the table's single primary key column, from its shape or else the callback's map.
+func (h *hookHandler) keyColumn(req *http.Request, table string) string {
+	if key := h.keyColumns(req, table); len(key) == 1 {
+		return key[0]
 	}
 	return ""
 }

@@ -1094,7 +1094,15 @@ func TestPreviewLinkForACompositeRecordEndToEnd(t *testing.T) {
 	if code != http.StatusOK || json.Unmarshal([]byte(body), &resolved) != nil {
 		t.Fatalf("resolve: %d %s", code, body)
 	}
-	preview, _ := parse(t, resolved.Token)["preview"].(map[string]interface{})
+	// Verified against the secret this config signs with: the shared parse helper uses its own literal.
+	verified, err := jwt.Parse(resolved.Token,
+		func(*jwt.Token) (interface{}, error) { return []byte(testSecret), nil },
+		jwt.WithoutClaimsValidation())
+	if err != nil {
+		t.Fatalf("the exchanged token does not verify: %v", err)
+	}
+	claims, _ := verified.Claims.(jwt.MapClaims)
+	preview, _ := claims["preview"].(map[string]interface{})
 	key, _ := preview["record_key"].(map[string]interface{})
 	if _, has := preview["record_id"]; has || key["org"] != "acme" || key["seat"] != "3" {
 		t.Errorf("claim = %v, want record_key and no record_id", preview)

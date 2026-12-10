@@ -192,9 +192,10 @@ func mintPreviewLink(w http.ResponseWriter, req *http.Request, c Config) {
 // requirePreviewMinter admits a caller who may hand this link out.
 //
 // **A record link needs only draft visibility**: if you can read the draft in
-// Studio, you can show it to someone. **A project link is `admin` or `developer`
-// only**, and the reason is not that an editor cannot see every draft; since the
-// visibility default widened, they can. It is that handing a URL to someone with
+// Studio, you can show it to someone. **A project link needs the `Administer`
+// permission** (owner, admin and developer in the shared role matrix), and the
+// reason is not that an editor cannot see every draft; since the visibility
+// default widened, they can. It is that handing a URL to someone with
 // no account is a distinct authority from editing content, and one project link
 // covers every unpublished draft there is.
 func requirePreviewMinter(
@@ -219,7 +220,7 @@ func requirePreviewMinter(
 		// The elevated roles, read from the same capability set every other
 		// Studio decision uses rather than from a list of role names kept here.
 		perms := permissionsOf(result)
-		if !perms.SchemaView {
+		if !perms.Administer {
 			WriteErrorBody(w, http.StatusForbidden,
 				"Studio role \""+result.Role+"\" cannot mint a project-wide preview link. "+
 					"Mint a link for the record instead.")

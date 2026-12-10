@@ -5,6 +5,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 // The Cloud control plane checks a member itself and then calls the project's gateway with the
@@ -86,11 +87,11 @@ func TestServiceRoleIsJudgedByTheNamedRolesRules(t *testing.T) {
 	}
 }
 
-func TestServiceRoleActorIdMustBeAUserIdOrAbsent(t *testing.T) {
+func TestServiceRoleActorIdMustBeAUserId(t *testing.T) {
 	cfg := svcConfig(t, `"admin"`, "")
 	for actor, want := range map[string]bool{
 		svcActor:      true,
-		"":            true, // created_by is nullable and only displayed, never an authorization input
+		"":            false, // every relayed link must be attributable
 		"not-a-uuid":  false,
 		"1' OR '1'--": false,
 	} {
@@ -185,4 +186,42 @@ func mustSettings(t *testing.T, c Config) PublishingSettings {
 		t.Fatalf("settings: %v", err)
 	}
 	return s
+}
+
+// A project link and revoke-all reach every draft in the project, so they are project
+// administration (owner, admin, developer), not schema reading: a viewer can read the schema and
+// must be able to do neither.
+func TestViewerCannotMintProjectLinkOrRevokeAll(t *testing.T) {
+	cfg := svcConfig(t, `"admin","developer","viewer"`, "")
+	cfg.StudioRole = func(string) (string, bool) { return "viewer", true }
+	member := signClaims(map[string]any{"sub": svcActor, "exp": time.Now().Add(time.Hour).Unix()})
+
+	for _, tc := range []struct{ name, bearer, role string }{
+		{"signed-in member", member, ""},
+		{"service role naming viewer", svcKey, "viewer"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mint := svcRequest(http.MethodPost, "/admin/preview-links", tc.bearer, tc.role, svcActor)
+			rec := httptest.NewRecorder()
+			if _, _, ok := requirePreviewMinter(rec, mint, cfg, PreviewScopeProject, mustSettings(t, cfg)); ok || rec.Code != http.StatusForbidden {
+				t.Errorf("project link: admitted = %v, status %d; want 403", ok, rec.Code)
+			}
+
+			revoke := svcRequest(http.MethodPost, "/admin/preview-links/revoke", tc.bearer, tc.role, svcActor)
+			rec = httptest.NewRecorder()
+			PreviewAPI(cfg).ServeHTTP(rec, revoke)
+			if rec.Code != http.StatusForbidden {
+				t.Errorf("revoke all: status %d %s; want 403", rec.Code, rec.Body.String())
+			}
+		})
+	}
+}
+
+func TestServiceRoleWithoutAnActorIsRefused(t *testing.T) {
+	cfg := svcConfig(t, `"admin"`, "")
+	req := svcRequest(http.MethodPost, "/admin/preview-links", svcKey, "admin", "")
+	rec := httptest.NewRecorder()
+	if _, _, ok := requirePreviewMinter(rec, req, cfg, PreviewScopeRecord, mustSettings(t, cfg)); ok || rec.Code != http.StatusForbidden {
+		t.Errorf("no actor: admitted = %v, status %d; want 403", ok, rec.Code)
+	}
 }

@@ -23,9 +23,9 @@ func previewCaller(req *http.Request, c Config) Result {
 
 // serviceRoleCaller reads the acting member from the identity headers of a service role call.
 //
-// The id is optional: it only fills created_by, which is nullable and shown in the list, and no
-// authorization decision reads it (revoking one link asks nothing of who minted it). When present
-// it must be a user id, because that column is a uuid.
+// The id is required, so every relayed link names who handed it out. No authorization decision
+// reads it (revoking one link asks nothing of who minted it); it fills created_by, which is shown
+// in the list. It must be a user id, because that column is a uuid.
 func serviceRoleCaller(req *http.Request) Result {
 	role := req.Header.Get(StudioRoleHeader)
 	actor := req.Header.Get(StudioActorHeader)
@@ -37,8 +37,8 @@ func serviceRoleCaller(req *http.Request) Result {
 			Role:    role,
 		}
 	}
-	if actor != "" && !uuidText.MatchString(actor) {
-		return Result{Message: StudioActorHeader + " must be a user id", Role: role}
+	if !uuidText.MatchString(actor) {
+		return Result{Message: StudioActorHeader + " must name the acting member's user id", Role: role}
 	}
 	return Result{Allowed: true, Message: "ok", Role: role, Sub: actor, Permissions: &perms}
 }

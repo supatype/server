@@ -25,6 +25,10 @@ import (
 //   - the token's claims carry the marker (checked after the signature, in studioauth).
 //
 // Everything else about the call is judged as for any user token: signature, expiry, the Studio role.
+//
+// The same admission carries the token the control plane mints for an elevated call made for a person with
+// no linked project user (role service_role, no project user): studioauth.relayedElevatedAccess admits it
+// as an administrator, and only in the elevated acting mode.
 
 // markRelayed returns r with the relayed admission recorded when r is a proven relayed call.
 func (g tokenGuard) markRelayed(r *http.Request) *http.Request {

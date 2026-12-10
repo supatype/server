@@ -182,3 +182,70 @@ func TestAReplayedRelayedProofIsRefused(t *testing.T) {
 		t.Fatalf("the same proof again: status %d, upstream hits %d to %d, want 401 and no new hit", again.Code, hitsBefore, len(r.hits))
 	}
 }
+
+// serviceRoleRelayed is the control plane's token for an elevated call made for a person with no linked
+// project user: role service_role, the platform account as the subject, the relay marker, no session.
+func serviceRoleRelayed(t *testing.T) string {
+	return signedClaims(t, `{"sub":"platform-account-1","role":"service_role","aud":"authenticated","`+mcpproof.RelayClaim+`":true,`+
+		`"exp":`+itoa(int(time.Now().Add(time.Minute).Unix()))+`}`)
+}
+
+// asRelayedIn is asRelayed for a call that asks for acting mode mode.
+func asRelayedIn(mode, token, key string) func(*http.Request) {
+	return func(req *http.Request) {
+		asRelayed(token, key, "")(req)
+		req.Header.Set("X-Supatype-Acting-Mode", mode)
+		req.Header.Set(mcpproof.Header, proofFor(req, key, token))
+	}
+}
+
+func TestAnElevatedRelayedServiceRoleCallReachesTheDataAPIAsTheServiceRoleKeyNotItsOwnToken(t *testing.T) {
+	r, _ := relayRig(t)
+	token := serviceRoleRelayed(t)
+	rec := r.do(http.MethodGet, relayedTarget, asRelayedIn("elevated", token, testMCPKey))
+	got, ok := r.lastHit()
+	if rec.Code != http.StatusOK || !ok || got.upstream != "postgrest" {
+		t.Fatalf("status %d (%s), reached %v", rec.Code, rec.Body.String(), ok)
+	}
+	if auth := got.header.Get("Authorization"); auth != "Bearer service-role-key" || strings.Contains(auth, token) {
+		t.Fatalf("upstream authorization %q, want the project's service role key and not the relayed token", auth)
+	}
+	if mode := rec.Header().Get("X-Supatype-Acting-Mode"); mode != "elevated" {
+		t.Fatalf("answered mode %q, want elevated", mode)
+	}
+}
+
+func TestARelayedServiceRoleCallThatIsNotElevatedIsRefused(t *testing.T) {
+	for _, mode := range []string{"studio", "self", "anon"} {
+		r, _ := relayRig(t)
+		assertRefusedForbiddenOrUnauthorised(t, r, mode, asRelayedIn(mode, serviceRoleRelayed(t), testMCPKey))
+	}
+}
+
+func TestARelayedServiceRoleCallWithoutTheProofOrOffTheMCPRoutesIsRefused(t *testing.T) {
+	token := serviceRoleRelayed(t)
+	r, _ := relayRig(t)
+	assertRefusedForbiddenOrUnauthorised(t, r, "no proof", func(req *http.Request) {
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("X-Supatype-Acting-Mode", "elevated")
+	})
+	r, _ = relayRig(t)
+	assertRefusedForbiddenOrUnauthorised(t, r, "another tenant's key", asRelayedIn("elevated", token, mcpproof.TenantKey(make([]byte, 32), "other")))
+	r, _ = relayRig(t)
+	rec := r.do(http.MethodGet, "/studio/schema", asRelayedIn("elevated", token, testMCPKey))
+	if got, ok := r.lastHit(); rec.Code < 400 || ok {
+		t.Fatalf("a route that is not an MCP route: status %d, reached %s", rec.Code, got.upstream)
+	}
+}
+
+// assertRefusedForbiddenOrUnauthorised checks the call was refused with a 401 or 403 and reached no upstream.
+func assertRefusedForbiddenOrUnauthorised(t *testing.T, r *rig, name string, mutate func(*http.Request)) {
+	t.Helper()
+	rec := r.do(http.MethodGet, relayedTarget, mutate)
+	if rec.Code != http.StatusUnauthorized && rec.Code != http.StatusForbidden {
+		t.Errorf("%s: status %d %s, want 401 or 403", name, rec.Code, rec.Body.String())
+	}
+	if got, ok := r.lastHit(); ok {
+		t.Errorf("%s: reached %s", name, got.upstream)
+	}
+}

@@ -204,7 +204,7 @@ func requirePreviewMinter(
 	scope PreviewScope,
 	settings PublishingSettings,
 ) (string, string, bool) {
-	result := ResolveAccess(req, c)
+	result := previewCaller(req, c)
 	if !result.Allowed {
 		writeRefusal(w, result)
 		return "", "", false

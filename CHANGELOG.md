@@ -1,5 +1,21 @@
 # Changelog
 
+## [2.17.0](https://github.com/supatype/server/compare/v2.16.0...v2.17.0) (2026-12-10)
+
+
+### Features
+
+* drafts on models with a composite key ([#185](https://github.com/supatype/server/issues/185)) ([a36baea](https://github.com/supatype/server/commit/a36baeaa83709da87fc076c3cf8e78cf7a715ca1))
+* **gateway:** admit an elevated MCP relay with no linked project user, and bind relayed tokens to their mode ([#189](https://github.com/supatype/server/issues/189)) ([227a6cc](https://github.com/supatype/server/commit/227a6cc559b7e20e2e9c79a0b28a34c10b200270))
+* **modelhooks:** treat supatype.increment as a managed call ([#177](https://github.com/supatype/server/issues/177)) ([8b496e0](https://github.com/supatype/server/commit/8b496e0cd087139c7e44ff72b6f8168efe758ac2))
+* **studioauth:** let the control plane use preview links as the project ([#188](https://github.com/supatype/server/issues/188)) ([9e354a5](https://github.com/supatype/server/commit/9e354a5405fa8cfd47b930b241cfe29bf718e316))
+
+
+### Bug Fixes
+
+* address a record by every key field on a model with a composite key ([#184](https://github.com/supatype/server/issues/184)) ([0bbe2ef](https://github.com/supatype/server/commit/0bbe2ef1bc141a129a7711d8b9a569f138093578))
+* **auth:** delete a user's Studio membership through the engine's function ([#186](https://github.com/supatype/server/issues/186)) ([1406d99](https://github.com/supatype/server/commit/1406d9915f86720d2d3565cc805e9b635d7a63e6))
+
 ## [2.16.0](https://github.com/supatype/server/compare/v2.15.0...v2.16.0) (2026-12-09)
 
 

@@ -122,3 +122,31 @@ func TestLoadMCPPlatformListen(t *testing.T) {
 		}
 	}
 }
+
+func TestLoadMCPPlatformUsage(t *testing.T) {
+	platformEnv(t, platformSettings())
+	cfg, err := LoadPlatformMCP()
+	if err != nil || cfg.UsageURL != "" {
+		t.Fatalf("with no usage URL: cfg %+v, err %v; want counts only logged", cfg, err)
+	}
+	platformEnv(t, with(with(platformSettings(), "SUPATYPE_MCP_USAGE_URL", " http://control-plane:4001/internal/usage/mcp/ "), "SUPATYPE_MCP_USAGE_TOKEN", "usage-token"))
+	cfg, err = LoadPlatformMCP()
+	if err != nil || cfg.UsageURL != "http://control-plane:4001/internal/usage/mcp" || cfg.UsageToken.Reveal() != "usage-token" {
+		t.Fatalf("cfg %+v, err %v; want the URL trimmed and the token read", cfg, err)
+	}
+}
+
+func TestLoadMCPPlatformUsageNeedsItsTokenAndAURL(t *testing.T) {
+	for label, set := range map[string]map[string]string{
+		"no token":  with(platformSettings(), "SUPATYPE_MCP_USAGE_URL", "http://control-plane:4001/internal/usage/mcp"),
+		"bad URL":   with(with(platformSettings(), "SUPATYPE_MCP_USAGE_URL", "control-plane"), "SUPATYPE_MCP_USAGE_TOKEN", "t"),
+		"blank key": with(with(platformSettings(), "SUPATYPE_MCP_USAGE_URL", "http://cp/u"), "SUPATYPE_MCP_USAGE_TOKEN", "  "),
+	} {
+		t.Run(label, func(t *testing.T) {
+			platformEnv(t, set)
+			if _, err := LoadPlatformMCP(); err == nil || !strings.Contains(err.Error(), "SUPATYPE_MCP_USAGE") {
+				t.Fatalf("err = %v, want one naming a usage setting", err)
+			}
+		})
+	}
+}

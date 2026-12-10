@@ -33,9 +33,13 @@ type ModelDetail struct {
 	ModelSummary
 	// Table is the Postgres table the data tools address.
 	Table string `json:"table"`
-	// PrimaryKey is the column a record is identified by.
-	PrimaryKey string         `json:"primaryKey"`
-	Fields     []FieldSummary `json:"fields"`
+	// PrimaryKey is the column a record is identified by, for a model keyed on one column. It is
+	// empty for a model keyed on several: see PrimaryKeys.
+	PrimaryKey string `json:"primaryKey"`
+	// PrimaryKeys are the key columns in declared order, only for a model keyed on several columns.
+	// A record of such a model is addressed by every one of them.
+	PrimaryKeys []string       `json:"primaryKeys,omitempty"`
+	Fields      []FieldSummary `json:"fields"`
 }
 
 // SchemaSource supplies the schema summary of the project a verified caller is
@@ -64,9 +68,9 @@ func (s StaticSchemaSource) Models(context.Context, Caller) ([]ModelSummary, err
 func (s StaticSchemaSource) Model(_ context.Context, _ Caller, name string) (ModelDetail, error) {
 	for _, m := range s {
 		if m.Name == name {
-			meta := proxy.ModelMeta{Table: m.Table, PrimaryKey: m.PrimaryKey}
-			m.Table, m.PrimaryKey = meta.TableName(m.Name), meta.KeyColumn()
-			return m, nil
+			meta := proxy.ModelMeta{Table: m.Table, PrimaryKey: m.declaredKey()}
+			m.Table = meta.TableName(m.Name)
+			return m.withKey(meta.KeyColumns()), nil
 		}
 	}
 	return ModelDetail{}, ErrModelNotFound

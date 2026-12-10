@@ -93,12 +93,18 @@ type dataRig struct {
 // the given Studio role, with the fake upstream behind it.
 func newRig(t *testing.T, role string, up *fakeUpstream, lim *Limiter[Tenant]) *dataRig {
 	t.Helper()
+	return newRigOver(t, dataModels(), role, up, lim)
+}
+
+// newRigOver is newRig over the given models.
+func newRigOver(t *testing.T, models SchemaSource, role string, up *fakeUpstream, lim *Limiter[Tenant]) *dataRig {
+	t.Helper()
 	perms, ok := permsFor(role)
 	if !ok {
 		t.Fatalf("unknown role %q", role)
 	}
 	aud := &recordingAuditor{}
-	ts := toolSet{schema: dataModels(), audit: aud, clock: time.Now, upstream: up, limit: lim}
+	ts := toolSet{schema: models, audit: aud, clock: time.Now, upstream: up, limit: lim}
 	id := Identity{Project: projectOf(testTenant), Sub: "u1", ClientID: "client-1", Token: testToken, TenantHeaders: kongHeaders(testTenant)}
 	c := Caller{Identity: id, Role: role, Perms: perms}
 	ctx := context.Background()

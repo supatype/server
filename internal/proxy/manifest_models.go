@@ -1,6 +1,11 @@
 package proxy
 
-import "slices"
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"slices"
+)
 
 // ModelField is one field of a model: its column, its kind in the schema, and whether it is required.
 type ModelField struct {
@@ -22,8 +27,9 @@ type ModelMeta struct {
 	// tools existed: use TableName.
 	Table string `json:"table,omitempty"`
 
-	// PrimaryKey is the key column. Empty means the default, "id": use KeyColumn.
-	PrimaryKey string `json:"primaryKey,omitempty"`
+	// PrimaryKey is the key column, or every key column in declared order for a model keyed on
+	// several. Empty means the default, "id": use KeyColumns.
+	PrimaryKey ModelKey `json:"primaryKey,omitempty"`
 
 	// Drafts says the model keeps drafts: versions without `drafts: false`. Editing it saves a draft
 	// and the live row changes only on publish.
@@ -44,12 +50,51 @@ func (m ModelMeta) TableName(modelName string) string {
 	return m.Table
 }
 
-// KeyColumn is the model's key column, or DefaultKeyColumn when the manifest records none.
-func (m ModelMeta) KeyColumn() string {
-	if m.PrimaryKey == "" {
-		return DefaultKeyColumn
+// KeyColumns are the model's key columns in declared order, or DefaultKeyColumn alone when the
+// manifest records none. More than one means a record is addressed by all of them. The slice is the
+// manifest's own, shared with every reader of it: read it, never change it.
+func (m ModelMeta) KeyColumns() []string {
+	if len(m.PrimaryKey) == 0 {
+		return []string{DefaultKeyColumn}
 	}
 	return m.PrimaryKey
+}
+
+// ModelKey is a model's key columns. A manifest writes one column as a string and several as an
+// array, and ModelKey reads both and writes a single column back as the string it came as.
+type ModelKey []string
+
+var errModelKey = errors.New("a model's primaryKey must be a column name or an array of column names")
+
+// UnmarshalJSON reads a column name or an array of column names.
+func (k *ModelKey) UnmarshalJSON(raw []byte) error {
+	raw = bytes.TrimSpace(raw)
+	if bytes.Equal(raw, []byte("null")) {
+		*k = nil
+		return nil
+	}
+	var one string
+	if json.Unmarshal(raw, &one) == nil {
+		*k = nil
+		if one != "" {
+			*k = ModelKey{one}
+		}
+		return nil
+	}
+	var many []string
+	if json.Unmarshal(raw, &many) != nil {
+		return errModelKey
+	}
+	*k = many
+	return nil
+}
+
+// MarshalJSON writes one column as a string and several as an array.
+func (k ModelKey) MarshalJSON() ([]byte, error) {
+	if len(k) == 1 {
+		return json.Marshal(k[0])
+	}
+	return json.Marshal([]string(k))
 }
 
 // Model returns what the manifest records about the model named name. Safe on a nil manifest.
@@ -70,6 +115,7 @@ func cloneModels(models map[string]ModelMeta) map[string]ModelMeta {
 	out := make(map[string]ModelMeta, len(models))
 	for name, meta := range models {
 		meta.Fields = slices.Clone(meta.Fields)
+		meta.PrimaryKey = slices.Clone(meta.PrimaryKey)
 		out[name] = meta
 	}
 	return out

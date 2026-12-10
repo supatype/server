@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -166,9 +167,20 @@ func proven(token, key, body string) func(*http.Request) {
 		if token != "" {
 			req.Header.Set("Authorization", "Bearer "+token)
 		}
-		call := mcpproof.Call{Method: req.Method, Target: req.URL.RequestURI(), Tenant: req.Header.Get(modes.TenantHeader), Token: token}
-		req.Header.Set(mcpproof.Header, mcpproof.Sign(key, call, time.Now()))
+		req.Header.Set(mcpproof.Header, proofFor(req, key, token))
 	}
+}
+
+// proofFor is a proof under key for req as it stands now: its method, target, tenant header, token and
+// body. It reads the body and puts it back.
+func proofFor(req *http.Request, key, token string) string {
+	var body []byte
+	if req.Body != nil {
+		body, _ = io.ReadAll(req.Body)
+		req.Body = io.NopCloser(bytes.NewReader(body))
+	}
+	call := mcpproof.Call{Method: req.Method, Target: req.URL.RequestURI(), Tenant: req.Header.Get(modes.TenantHeader), Token: token, Body: body}
+	return mcpproof.Sign(key, call, time.Now())
 }
 
 // bodyOf is a JSON object body, empty when it is not one.

@@ -129,7 +129,7 @@ func (h *hookHandler) serveIncrement(w http.ResponseWriter, req *http.Request) {
 	// Nothing is left to run before the write, and the record is named by key for the after hook.
 	target.Before, target.Validators, target.ValidatorFields = nil, nil, nil
 	target.named = true
-	target.filter = h.publishFilter(req, publishArgs{table: args.table, recordID: args.recordID})
+	target.filter = publishFilter(h.keyColumns(req, args.table), publishArgs{table: args.table, recordID: args.recordID})
 	described := req.Clone(req.Context())
 	described.URL.RawQuery = target.filter
 	h.forwardAs(w, req, described, target, nil, hookLog(target).WithField("via", call.via), hookDepth(req))

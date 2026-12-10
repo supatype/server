@@ -136,7 +136,7 @@ func isAppDataPath(path string) bool {
 func audienceGuard(d *Deps) Middleware {
 	cfg := d.Config
 	g := tokenGuard{
-		want: tokenaud.Want(cfg.JWTAud), secret: cfg.JWTSecret, mcpKey: cfg.MCPGatewayKey.Reveal(), now: time.Now,
+		want: tokenaud.Want(cfg.JWTAud), secret: cfg.JWTSecret, mcpKey: cfg.MCPGatewayKey.Reveal(), replay: mcpproof.NewReplayCache(0), now: time.Now,
 		app: d.appMCP(),
 	}
 	return g.middleware
@@ -147,6 +147,8 @@ type tokenGuard struct {
 	want   string
 	secret string
 	mcpKey string
+	// replay refuses a second use of a proof; it is per process, so per gateway replica.
+	replay *mcpproof.ReplayCache
 	now    func() time.Time
 	app    *appMCP
 }
@@ -157,6 +159,7 @@ func (g tokenGuard) middleware(next http.Handler) http.Handler {
 		// admitted (appMCP.forward). Whatever a caller sent is dropped before a hook or an upstream sees it.
 		stripMCPMarkers(r.Header)
 		if !g.carriesForeignToken(r, "") {
+			r = g.markRelayed(r)
 			dropProofUnlessConsumed(r)
 			next.ServeHTTP(w, r)
 			return
@@ -221,10 +224,7 @@ func (g tokenGuard) provenMCPCall(r *http.Request) (string, mcpResource, bool) {
 	if !known || !routes(r.Method, r.URL.Path) || g.carriesForeignToken(r, bearer) {
 		return "", 0, false
 	}
-	call := mcpproof.Call{
-		Method: r.Method, Target: r.URL.RequestURI(), Tenant: r.Header.Get(modes.TenantHeader), Token: bearer,
-	}
-	return bearer, resource, mcpproof.Verify(g.mcpKey, r.Header.Get(mcpproof.Header), call, g.now())
+	return bearer, resource, mcpproof.VerifyRequest(g.replay, g.mcpKey, r, r.Header.Get(modes.TenantHeader), bearer, g.now())
 }
 
 func bearerToken(r *http.Request) string {

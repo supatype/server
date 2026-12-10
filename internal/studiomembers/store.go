@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/sirupsen/logrus"
 )
@@ -20,6 +21,18 @@ const writeTimeout = 10 * time.Second
 
 // ErrLastAdmin is returned when a change would leave the project with no admin.
 var ErrLastAdmin = errors.New("this is the last Studio admin; promote someone else to admin first")
+
+// LastAdminSQLState is the SQLSTATE the schema engine's
+// `_supatype.remove_user_studio_membership` raises when the user it is asked to
+// remove is the project's last Studio admin. It is the engine's
+// LAST_STUDIO_ADMIN_SQLSTATE; the two must agree.
+const LastAdminSQLState = "ST409"
+
+// IsLastAdminError reports whether err is that function's last-admin refusal.
+func IsLastAdminError(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == LastAdminSQLState
+}
 
 // ErrUnknownUser is returned when the target has no row in auth.users.
 var ErrUnknownUser = errors.New("no such user in this project")

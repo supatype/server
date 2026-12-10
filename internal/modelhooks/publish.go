@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/sirupsen/logrus"
+	"github.com/supatype/server/internal/recordkey"
 	"github.com/supatype/server/internal/utilities"
 )
 
@@ -94,7 +95,9 @@ func lifecycleCall(req *http.Request) (lifecycleKind, bool) {
 type publishArgs struct {
 	table    string
 	recordID string
-	version  *int
+	// recordKey names a record of a model with a several-field key, by key column. Nil for a one-field key.
+	recordKey map[string]string
+	version   *int
 	// locales is the argument as sent, nil when absent: what an unpublish tells its hook.
 	locales json.RawMessage
 }
@@ -175,6 +178,9 @@ func refuseUnreadable(w http.ResponseWriter, log *logrus.Entry, what string, err
 	utilities.WriteJSON(w, http.StatusBadRequest, map[string]string{"message": "Could not read the " + what + ": " + err.Error()})
 }
 
+// ref is the record the call names, as a draft read needs it.
+func (a publishArgs) ref() RecordRef { return RecordRef{ID: a.recordID, Key: a.recordKey} }
+
 // parsePublishArgs reads the call's arguments. Names are matched exactly, as PostgREST matches them,
 // and values the way PostgREST coerces them, so a version sent as "3" is read as 3: a reading
 // stricter than the database's would let a call the function accepts slip past the hooks.
@@ -184,10 +190,11 @@ func parsePublishArgs(body []byte, kind lifecycleKind) (publishArgs, error) {
 		return publishArgs{}, err
 	}
 	args := publishArgs{table: table, locales: raw["locales"]}
-	var ok bool
-	if args.recordID, ok = keyText(raw["record_id"]); !ok {
-		return publishArgs{}, errors.New("record_id is missing")
+	id, key, err := parseRecordRef(raw)
+	if err != nil {
+		return publishArgs{}, err
 	}
+	args.recordID, args.recordKey = id, key
 	if v, present := raw["version"]; present && kind != kindUnpublish && !bytes.Equal(bytes.TrimSpace(v), []byte("null")) {
 		text, ok := keyText(v)
 		n, err := strconv.Atoi(text)
@@ -197,6 +204,38 @@ func parsePublishArgs(body []byte, kind lifecycleKind) (publishArgs, error) {
 		args.version = &n
 	}
 	return args, nil
+}
+
+// parseRecordRef reads which record the call names: exactly one of record_id (a one-field key) and
+// record_key (an object of every key field, by column). Both, or neither, is unreadable: a call that
+// names the record twice could show a hook one record and have the database act on another.
+func parseRecordRef(raw map[string]json.RawMessage) (id string, key map[string]string, err error) {
+	rawID, hasID := raw["record_id"]
+	rawKey, hasKey := raw["record_key"]
+	switch err := recordkey.Choose(hasID, hasKey); {
+	case errors.Is(err, recordkey.ErrBoth):
+		return "", nil, errors.New("send record_id or record_key, not both")
+	case hasKey:
+		key, err = recordkey.Parse(rawKey)
+		return "", key, recordKeyProblem(err)
+	}
+	id, ok := keyText(rawID)
+	if !ok {
+		return "", nil, errors.New("record_id or record_key is missing")
+	}
+	return id, nil, nil
+}
+
+// recordKeyProblem words what recordkey.Parse refused, or is nil when it refused nothing.
+func recordKeyProblem(err error) error {
+	var part *recordkey.PartError
+	switch {
+	case err == nil:
+		return nil
+	case errors.As(err, &part):
+		return errors.New("record_key." + part.Column + " must be a string or a number")
+	}
+	return errors.New("record_key must be a JSON object")
 }
 
 // serveLifecycle runs the hooks a publish or unpublish owes before letting it through.
@@ -234,8 +273,12 @@ func (h *hookHandler) serveLifecycle(w http.ResponseWriter, req *http.Request, k
 		h.next.ServeHTTP(w, req)
 		return
 	}
+	columns := h.keyColumns(req, args.table)
+	if !checkRecordKey(w, args, columns, log) {
+		return
+	}
 	target.named = true
-	target.filter = h.publishFilter(req, args)
+	target.filter = publishFilter(columns, args)
 	if kind == kindUnpublish {
 		// No new data goes live, so there is nothing for a field rule to judge.
 		target.unpublish, target.Validators, target.ValidatorFields = true, nil, nil
@@ -316,7 +359,7 @@ func (h *hookHandler) loadDraft(w http.ResponseWriter, req *http.Request, args p
 		refuseUnchecked(w)
 		return nil, false, false
 	}
-	data, err := h.opts.Drafts.Load(req, args.table, args.recordID, args.version)
+	data, err := h.opts.Drafts.Load(req, args.table, args.ref(), args.version)
 	switch {
 	case errors.Is(err, ErrNoDraft):
 		return nil, false, true
@@ -360,28 +403,73 @@ func (h *hookHandler) beforePublish(w http.ResponseWriter, req *http.Request, ta
 
 // publishFilter names the record being published the way an update's filter would, so the hook's
 // previous() and an after hook's rows are about that record and not the whole table. Empty when the
-// table's key is not a single known column.
-func (h *hookHandler) publishFilter(req *http.Request, args publishArgs) string {
-	column := h.keyColumn(req, args.table)
-	if column == "" {
-		return ""
+// table's key is not known, or is several columns and the call named it by id.
+func publishFilter(columns []string, args publishArgs) string {
+	switch {
+	case args.recordKey != nil && recordkey.Names(columns, args.recordKey):
+		q := url.Values{}
+		for _, c := range columns {
+			q.Set(c, "eq."+args.recordKey[c])
+		}
+		return q.Encode()
+	case args.recordKey == nil && len(columns) == 1:
+		return url.Values{columns[0]: {"eq." + args.recordID}}.Encode()
 	}
-	return url.Values{column: {"eq." + args.recordID}}.Encode()
+	return ""
 }
 
-// keyColumn is the table's single primary key column, from its shape or else the callback's map.
-func (h *hookHandler) keyColumn(req *http.Request, table string) string {
+// checkRecordKey refuses a call whose way of naming the record does not fit the table's key, or whose
+// key cannot be checked, reporting whether it may go on. Without it a partial key would show the hook
+// the draft of a different record.
+func checkRecordKey(w http.ResponseWriter, args publishArgs, columns []string, log *logrus.Entry) bool {
+	switch {
+	case len(columns) == 0 && args.recordKey == nil:
+		return true
+	case len(columns) == 0:
+		log.WithField("table", args.table).Error("record_key sent for a table whose key is unknown; refusing the publish")
+		utilities.WriteJSON(w, http.StatusServiceUnavailable, map[string]string{
+			"message": "The record's key could not be checked against this table's hooks, so the publish was not applied",
+		})
+		return false
+	}
+	message := keyShapeProblem(args, columns)
+	if message != "" {
+		utilities.WriteJSON(w, http.StatusBadRequest, map[string]string{"message": "Could not read the publish arguments: " + message})
+	}
+	return message == ""
+}
+
+// keyShapeProblem says what is wrong with how the call names its record, given the table's key, or
+// returns "" when it fits.
+func keyShapeProblem(args publishArgs, columns []string) string {
+	switch {
+	case len(columns) > 1 && args.recordKey == nil:
+		return args.table + " is keyed on " + joinFields(columns) + ": send record_key, not record_id"
+	case len(columns) == 1 && args.recordKey != nil:
+		return args.table + " is keyed on one field (" + columns[0] + "): send record_id, not record_key"
+	case args.recordKey != nil && !recordkey.Names(columns, args.recordKey):
+		return "record_key must name every key field of " + args.table + " (" + strings.Join(columns, ", ") + ") and nothing else"
+	}
+	return ""
+}
+
+// joinFields lists names the way a sentence does: "org and seat", "a, b and c".
+func joinFields(names []string) string {
+	last := len(names) - 1
+	return strings.Join(names[:last], ", ") + " and " + names[last]
+}
+
+// keyColumns is the table's whole key, in order, from its shape or else the callback's map.
+func (h *hookHandler) keyColumns(req *http.Request, table string) []string {
 	if a := h.opts.AfterRows; a != nil && a.Shapes != nil {
-		if shape, known := a.Shapes(req)(table); known && len(shape.PrimaryKey) == 1 {
-			return shape.PrimaryKey[0]
+		if shape, known := a.Shapes(req)(table); known && len(shape.PrimaryKey) > 0 {
+			return shape.PrimaryKey
 		}
 	}
 	if c := h.opts.Callback; c != nil {
-		if key := c.keyFor(req, table); len(key) == 1 {
-			return key[0]
-		}
+		return c.keyFor(req, table)
 	}
-	return ""
+	return nil
 }
 
 // changedDataMessage says why a hook's changed data cannot be used.

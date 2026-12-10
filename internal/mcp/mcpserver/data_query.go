@@ -1,7 +1,6 @@
 package mcpserver
 
 import (
-	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -155,14 +154,6 @@ func addPaging(q url.Values, limit, offset *int) error {
 		q.Set("offset", strconv.Itoa(*offset))
 	}
 	return nil
-}
-
-// keyQuery selects one record by its key column.
-func keyQuery(m ModelDetail, id string) (url.Values, error) {
-	if strings.TrimSpace(id) == "" {
-		return nil, errors.New("id is required")
-	}
-	return url.Values{m.PrimaryKey: {"eq." + id}}, nil
 }
 
 // versionsTable is the table that holds a drafts model's version history.

@@ -53,13 +53,19 @@ var (
 
 // PreviewLink is one row, as Studio lists it. It carries no secret.
 type PreviewLink struct {
-	ID        string `json:"id"`
-	Scope     string `json:"scope"`
-	Model     string `json:"model,omitempty"`
-	RecordID  string `json:"recordId,omitempty"`
-	CreatedBy string `json:"createdBy,omitempty"`
-	CreatedAt string `json:"createdAt,omitempty"`
-	ExpiresAt string `json:"expiresAt,omitempty"`
+	ID        string            `json:"id"`
+	Scope     string            `json:"scope"`
+	Model     string            `json:"model,omitempty"`
+	RecordID  string            `json:"recordId,omitempty"`
+	RecordKey map[string]string `json:"recordKey,omitempty"`
+	CreatedBy string            `json:"createdBy,omitempty"`
+	CreatedAt string            `json:"createdAt,omitempty"`
+	ExpiresAt string            `json:"expiresAt,omitempty"`
+}
+
+// storedRecord is the text for the table's record column: the canonical key object, else the id.
+func (l PreviewLink) storedRecord() string {
+	return recordRef{ID: l.RecordID, Key: l.RecordKey}.stored()
 }
 
 // previewStore is the slice of the pool these queries need, named so the pool type does not have
@@ -135,7 +141,7 @@ func storePreviewLink(
 		`INSERT INTO _supatype.preview_links
 		   (id, secret_hash, scope, model, record_id, epoch, created_by, expires_at)
 		 VALUES ($1, $2, $3, NULLIF($4, ''), NULLIF($5, ''), $6, NULLIF($7, '')::uuid, $8)`,
-		link.ID, secretHash, link.Scope, link.Model, link.RecordID, epoch, link.CreatedBy, expires)
+		link.ID, secretHash, link.Scope, link.Model, link.storedRecord(), epoch, link.CreatedBy, expires)
 	return err
 }
 
@@ -189,13 +195,14 @@ func resolvePreviewLink(ctx context.Context, c Config, code string) (PreviewLink
 		link.Model = *model
 	}
 	if record != nil {
-		link.RecordID = *record
+		link.setRecord(*record)
 	}
 	return link, epoch, expires, nil
 }
 
-// listPreviewLinks returns the live links for one record, newest first.
-func listPreviewLinks(ctx context.Context, c Config, model, recordID string) ([]PreviewLink, error) {
+// listPreviewLinks returns the live links for one record, newest first. record is the text the link
+// table holds for it: the id, or the canonical key object.
+func listPreviewLinks(ctx context.Context, c Config, model, record string) ([]PreviewLink, error) {
 	pool, err := previewPool(c)
 	if err != nil {
 		return nil, err
@@ -213,7 +220,7 @@ func listPreviewLinks(ctx context.Context, c Config, model, recordID string) ([]
 		    AND l.expires_at > now()
 		    AND l.epoch = s.preview_epoch
 		  ORDER BY l.created_at DESC`,
-		model, recordID)
+		model, record)
 	if err != nil {
 		return nil, err
 	}
@@ -223,13 +230,15 @@ func listPreviewLinks(ctx context.Context, c Config, model, recordID string) ([]
 	for rows.Next() {
 		var (
 			link      PreviewLink
+			stored    string
 			createdAt time.Time
 			expiresAt time.Time
 		)
-		if err := rows.Scan(&link.ID, &link.Scope, &link.Model, &link.RecordID,
+		if err := rows.Scan(&link.ID, &link.Scope, &link.Model, &stored,
 			&link.CreatedBy, &createdAt, &expiresAt); err != nil {
 			return nil, err
 		}
+		link.setRecord(stored)
 		link.CreatedAt = createdAt.UTC().Format(time.RFC3339)
 		link.ExpiresAt = expiresAt.UTC().Format(time.RFC3339)
 		links = append(links, link)

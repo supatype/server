@@ -1,0 +1,794 @@
+[
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false,
+      "title": "Create a record"
+    },
+    "description": "Create a record. On a model that keeps drafts the record is created as an unpublished draft and stays unpublished until publish is called.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "elevated": {
+          "description": "true acts as the service role and needs elevatedSql. false acts in Studio mode. Omit for your role default",
+          "type": [
+            "null",
+            "boolean"
+          ]
+        },
+        "model": {
+          "description": "the model name, as list_models returns it",
+          "type": "string"
+        },
+        "values": {
+          "description": "the fields to write, as a JSON object of field name to value",
+          "type": "object"
+        }
+      },
+      "required": [
+        "model",
+        "values"
+      ],
+      "type": "object"
+    },
+    "name": "create_record",
+    "outputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "note": {
+          "type": "string"
+        },
+        "record": {
+          "description": "the created record, for a model without drafts",
+          "type": "object"
+        },
+        "record_id": {
+          "description": "the new draft's id, for a model that keeps drafts"
+        },
+        "record_key": {
+          "description": "the new draft's key, for a model that keeps drafts and is keyed on several fields",
+          "type": "object"
+        },
+        "status": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "title": "Create a record"
+  },
+  {
+    "annotations": {
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false,
+      "title": "Delete a record"
+    },
+    "description": "Delete a record by its key (id, or key for a model keyed on several fields). This cannot be undone. Returns the record that was deleted.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "elevated": {
+          "description": "true acts as the service role and needs elevatedSql. false acts in Studio mode. Omit for your role default",
+          "type": [
+            "null",
+            "boolean"
+          ]
+        },
+        "id": {
+          "description": "the record's key, the value of the model's primaryKey column (see describe_model). For a model keyed on several fields (describe_model lists them as primaryKeys) pass key instead",
+          "type": "string"
+        },
+        "key": {
+          "description": "for a model keyed on several fields only: an object of every key field to its value, such as {\"org\":\"acme\",\"seat\":3}. Values are strings or numbers",
+          "type": "object"
+        },
+        "model": {
+          "description": "the model name, as list_models returns it",
+          "type": "string"
+        }
+      },
+      "required": [
+        "model"
+      ],
+      "type": "object"
+    },
+    "name": "delete_record",
+    "outputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "record": {
+          "description": "the deleted record",
+          "type": "object"
+        }
+      },
+      "type": "object"
+    },
+    "title": "Delete a record"
+  },
+  {
+    "annotations": {
+      "idempotentHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": true,
+      "title": "Describe a model"
+    },
+    "description": "Describe one model: its table, key columns, fields, and whether it keeps versions and drafts.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "elevated": {
+          "description": "true acts as the service role and needs elevatedSql. false acts in Studio mode. Omit for your role default",
+          "type": [
+            "null",
+            "boolean"
+          ]
+        },
+        "name": {
+          "description": "the model name, as list_models returns it",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
+    },
+    "name": "describe_model",
+    "outputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "drafts": {
+          "type": "boolean"
+        },
+        "fields": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "required": {
+                "type": "boolean"
+              },
+              "type": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "type",
+              "required"
+            ],
+            "type": "object"
+          },
+          "type": [
+            "null",
+            "array"
+          ]
+        },
+        "label": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "primaryKey": {
+          "type": "string"
+        },
+        "primaryKeys": {
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "null",
+            "array"
+          ]
+        },
+        "table": {
+          "type": "string"
+        },
+        "versions": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "name",
+        "versions",
+        "drafts",
+        "table",
+        "primaryKey",
+        "fields"
+      ],
+      "type": "object"
+    },
+    "title": "Describe a model"
+  },
+  {
+    "annotations": {
+      "idempotentHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": true,
+      "title": "Get a record"
+    },
+    "description": "Get one record of a model by its key: id, or key for a model keyed on several fields.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "draft": {
+          "description": "read the draft view, which shows unpublished edits. Only for a model that keeps drafts",
+          "type": "boolean"
+        },
+        "elevated": {
+          "description": "true acts as the service role and needs elevatedSql. false acts in Studio mode. Omit for your role default",
+          "type": [
+            "null",
+            "boolean"
+          ]
+        },
+        "id": {
+          "description": "the record's key, the value of the model's primaryKey column (see describe_model). For a model keyed on several fields (describe_model lists them as primaryKeys) pass key instead",
+          "type": "string"
+        },
+        "key": {
+          "description": "for a model keyed on several fields only: an object of every key field to its value, such as {\"org\":\"acme\",\"seat\":3}. Values are strings or numbers",
+          "type": "object"
+        },
+        "model": {
+          "description": "the model name, as list_models returns it",
+          "type": "string"
+        }
+      },
+      "required": [
+        "model"
+      ],
+      "type": "object"
+    },
+    "name": "get_record",
+    "outputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "record": {
+          "description": "the record",
+          "type": "object"
+        }
+      },
+      "type": "object"
+    },
+    "title": "Get a record"
+  },
+  {
+    "annotations": {
+      "idempotentHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": true,
+      "title": "List models"
+    },
+    "description": "List the models in this project.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "elevated": {
+          "description": "true acts as the service role and needs elevatedSql. false acts in Studio mode. Omit for your role default",
+          "type": [
+            "null",
+            "boolean"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "name": "list_models",
+    "outputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "models": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "drafts": {
+                "type": "boolean"
+              },
+              "label": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "versions": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "name",
+              "versions",
+              "drafts"
+            ],
+            "type": "object"
+          },
+          "type": [
+            "null",
+            "array"
+          ]
+        }
+      },
+      "required": [
+        "models"
+      ],
+      "type": "object"
+    },
+    "title": "List models"
+  },
+  {
+    "annotations": {
+      "idempotentHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": true,
+      "title": "List records"
+    },
+    "description": "List records of a model, with optional filters, ordering, columns and paging. Returns the records and, when the gateway reports it, the total count.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "columns": {
+          "description": "fields to return. Default all",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "null",
+            "array"
+          ]
+        },
+        "draft": {
+          "description": "read the draft view, which shows unpublished edits. Only for a model that keeps drafts",
+          "type": "boolean"
+        },
+        "elevated": {
+          "description": "true acts as the service role and needs elevatedSql. false acts in Studio mode. Omit for your role default",
+          "type": [
+            "null",
+            "boolean"
+          ]
+        },
+        "filter": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "field name to a PostgREST filter such as eq.published or gte.3 or in.(a,b). The operator is one of eq, neq, gt, gte, lt, lte, like, ilike, is, in, cs, cd. Filters are combined with AND",
+          "type": "object"
+        },
+        "limit": {
+          "description": "records to return, 1 to 100. Default 20",
+          "type": [
+            "null",
+            "integer"
+          ]
+        },
+        "model": {
+          "description": "the model name, as list_models returns it",
+          "type": "string"
+        },
+        "offset": {
+          "description": "records to skip, for paging",
+          "type": [
+            "null",
+            "integer"
+          ]
+        },
+        "order": {
+          "description": "a field name with an optional .asc or .desc",
+          "type": "string"
+        }
+      },
+      "required": [
+        "model"
+      ],
+      "type": "object"
+    },
+    "name": "list_records",
+    "outputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "count": {
+          "type": [
+            "null",
+            "integer"
+          ]
+        },
+        "records": {
+          "description": "the records, each a JSON object",
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "title": "List records"
+  },
+  {
+    "annotations": {
+      "idempotentHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": true,
+      "title": "List versions"
+    },
+    "description": "List the version history of a record on a model that keeps drafts, newest first, with each version's status (draft or published) and locales.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "elevated": {
+          "description": "true acts as the service role and needs elevatedSql. false acts in Studio mode. Omit for your role default",
+          "type": [
+            "null",
+            "boolean"
+          ]
+        },
+        "id": {
+          "description": "the record's key, the value of the model's primaryKey column (see describe_model). For a model keyed on several fields (describe_model lists them as primaryKeys) pass key instead",
+          "type": "string"
+        },
+        "key": {
+          "description": "for a model keyed on several fields only: an object of every key field to its value, such as {\"org\":\"acme\",\"seat\":3}. Values are strings or numbers",
+          "type": "object"
+        },
+        "model": {
+          "description": "the model name, as list_models returns it",
+          "type": "string"
+        }
+      },
+      "required": [
+        "model"
+      ],
+      "type": "object"
+    },
+    "name": "list_versions",
+    "outputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "versions": {
+          "description": "the versions, newest first",
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "title": "List versions"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false,
+      "title": "Create a preview link"
+    },
+    "description": "Create a link that lets someone without an account read the draft of one record. The answer holds the link's code, which is shown only once.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "elevated": {
+          "description": "true acts as the service role and needs elevatedSql. false acts in Studio mode. Omit for your role default",
+          "type": [
+            "null",
+            "boolean"
+          ]
+        },
+        "id": {
+          "description": "the record's key, the value of the model's primaryKey column (see describe_model). For a model keyed on several fields (describe_model lists them as primaryKeys) pass key instead",
+          "type": "string"
+        },
+        "key": {
+          "description": "for a model keyed on several fields only: an object of every key field to its value, such as {\"org\":\"acme\",\"seat\":3}. Values are strings or numbers",
+          "type": "object"
+        },
+        "model": {
+          "description": "the model name, as list_models returns it",
+          "type": "string"
+        },
+        "ttl": {
+          "description": "seconds the link stays valid. Omit for the project default",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "model"
+      ],
+      "type": "object"
+    },
+    "name": "preview_link",
+    "outputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "link": {
+          "description": "the link: its code, id, expiresAt and scope",
+          "type": "object"
+        }
+      },
+      "type": "object"
+    },
+    "title": "Create a preview link"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false,
+      "title": "Publish a record"
+    },
+    "description": "Publish a record of a model that keeps drafts, making a version live. Pass version to publish a specific one, and locales to publish only some locales.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "elevated": {
+          "description": "true acts as the service role and needs elevatedSql. false acts in Studio mode. Omit for your role default",
+          "type": [
+            "null",
+            "boolean"
+          ]
+        },
+        "id": {
+          "description": "the record's key, the value of the model's primaryKey column (see describe_model). For a model keyed on several fields (describe_model lists them as primaryKeys) pass key instead",
+          "type": "string"
+        },
+        "key": {
+          "description": "for a model keyed on several fields only: an object of every key field to its value, such as {\"org\":\"acme\",\"seat\":3}. Values are strings or numbers",
+          "type": "object"
+        },
+        "locales": {
+          "description": "the locales to publish. Default all",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "null",
+            "array"
+          ]
+        },
+        "model": {
+          "description": "the model name, as list_models returns it",
+          "type": "string"
+        },
+        "version": {
+          "description": "the version number to publish, from list_versions. Default the latest draft",
+          "type": [
+            "null",
+            "integer"
+          ]
+        }
+      },
+      "required": [
+        "model"
+      ],
+      "type": "object"
+    },
+    "name": "publish",
+    "outputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "note": {
+          "type": "string"
+        },
+        "result": {
+          "description": "what the gateway answered, when it answered anything"
+        }
+      },
+      "required": [
+        "note"
+      ],
+      "type": "object"
+    },
+    "title": "Publish a record"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false,
+      "title": "Save a draft"
+    },
+    "description": "Save a new draft of a record on a model that keeps drafts. The live record does not change until publish is called.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "elevated": {
+          "description": "true acts as the service role and needs elevatedSql. false acts in Studio mode. Omit for your role default",
+          "type": [
+            "null",
+            "boolean"
+          ]
+        },
+        "id": {
+          "description": "the record's key, the value of the model's primaryKey column (see describe_model). For a model keyed on several fields (describe_model lists them as primaryKeys) pass key instead",
+          "type": "string"
+        },
+        "key": {
+          "description": "for a model keyed on several fields only: an object of every key field to its value, such as {\"org\":\"acme\",\"seat\":3}. Values are strings or numbers",
+          "type": "object"
+        },
+        "model": {
+          "description": "the model name, as list_models returns it",
+          "type": "string"
+        },
+        "values": {
+          "description": "the fields to write, as a JSON object of field name to value",
+          "type": "object"
+        }
+      },
+      "required": [
+        "model",
+        "values"
+      ],
+      "type": "object"
+    },
+    "name": "save_draft",
+    "outputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "note": {
+          "type": "string"
+        },
+        "record": {
+          "items": {
+            "maximum": 255,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": [
+            "null",
+            "array"
+          ]
+        },
+        "record_id": {
+          "description": "the id of the record the draft was saved for"
+        },
+        "record_key": {
+          "description": "the key of the record the draft was saved for, for a model keyed on several fields",
+          "type": "object"
+        },
+        "status": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "title": "Save a draft"
+  },
+  {
+    "annotations": {
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false,
+      "title": "Unpublish a record"
+    },
+    "description": "Take a record of a model that keeps drafts out of publication, so it stops being served live. Pass locales to unpublish only some locales.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "elevated": {
+          "description": "true acts as the service role and needs elevatedSql. false acts in Studio mode. Omit for your role default",
+          "type": [
+            "null",
+            "boolean"
+          ]
+        },
+        "id": {
+          "description": "the record's key, the value of the model's primaryKey column (see describe_model). For a model keyed on several fields (describe_model lists them as primaryKeys) pass key instead",
+          "type": "string"
+        },
+        "key": {
+          "description": "for a model keyed on several fields only: an object of every key field to its value, such as {\"org\":\"acme\",\"seat\":3}. Values are strings or numbers",
+          "type": "object"
+        },
+        "locales": {
+          "description": "the locales to unpublish. Default all",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "null",
+            "array"
+          ]
+        },
+        "model": {
+          "description": "the model name, as list_models returns it",
+          "type": "string"
+        }
+      },
+      "required": [
+        "model"
+      ],
+      "type": "object"
+    },
+    "name": "unpublish",
+    "outputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "note": {
+          "type": "string"
+        },
+        "result": {
+          "description": "what the gateway answered, when it answered anything"
+        }
+      },
+      "required": [
+        "note"
+      ],
+      "type": "object"
+    },
+    "title": "Unpublish a record"
+  },
+  {
+    "annotations": {
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false,
+      "title": "Update a record"
+    },
+    "description": "Update fields of a record, addressed by its key (id, or key for a model keyed on several fields). On a model that keeps drafts this saves a new draft and the live record does not change until publish is called.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "elevated": {
+          "description": "true acts as the service role and needs elevatedSql. false acts in Studio mode. Omit for your role default",
+          "type": [
+            "null",
+            "boolean"
+          ]
+        },
+        "id": {
+          "description": "the record's key, the value of the model's primaryKey column (see describe_model). For a model keyed on several fields (describe_model lists them as primaryKeys) pass key instead",
+          "type": "string"
+        },
+        "key": {
+          "description": "for a model keyed on several fields only: an object of every key field to its value, such as {\"org\":\"acme\",\"seat\":3}. Values are strings or numbers",
+          "type": "object"
+        },
+        "model": {
+          "description": "the model name, as list_models returns it",
+          "type": "string"
+        },
+        "values": {
+          "description": "the fields to write, as a JSON object of field name to value",
+          "type": "object"
+        }
+      },
+      "required": [
+        "model",
+        "values"
+      ],
+      "type": "object"
+    },
+    "name": "update_record",
+    "outputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "note": {
+          "type": "string"
+        },
+        "record": {
+          "description": "the updated record, for a model without drafts",
+          "type": "object"
+        },
+        "record_id": {
+          "description": "the id of the record a draft was saved for"
+        },
+        "record_key": {
+          "description": "the key of the record a draft was saved for, for a model keyed on several fields",
+          "type": "object"
+        },
+        "status": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "title": "Update a record"
+  }
+]

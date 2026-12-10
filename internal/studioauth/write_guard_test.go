@@ -23,14 +23,14 @@ const guardCaller = "user-1"
 
 var todoProtection = studiobootstrap.TableProtection{
 	Owners:       []string{"created_by"},
-	Key:          "id",
+	Keys:         []string{"id"},
 	KeyGenerated: true,
 	Managed:      []string{"created_at", "updated_at"},
 }
 
 var guardTables = map[string]studiobootstrap.TableProtection{
 	"todo": todoProtection,
-	"page": {Key: "slug"},
+	"page": {Keys: []string{"slug"}},
 }
 
 // guardUpstream records every request the proxy sends on, and answers the guard's read of the
@@ -338,7 +338,7 @@ func TestStudioWriteIsRefusedWhenTheProtectionCannotBeRead(t *testing.T) {
 }
 
 func TestProtectedColumnsAreSortedAndUnique(t *testing.T) {
-	got := protectedColumns(studiobootstrap.TableProtection{Owners: []string{"id"}, Key: "id", Managed: []string{"b", "a"}})
+	got := protectedColumns(studiobootstrap.TableProtection{Owners: []string{"id"}, Keys: []string{"id"}, Managed: []string{"b", "a"}})
 	if !slices.Equal(got, []string{"a", "b", "id"}) {
 		t.Errorf("got %v", got)
 	}

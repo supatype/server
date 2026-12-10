@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	jwt "github.com/golang-jwt/jwt/v5"
+	"github.com/supatype/server/internal/mcpproof"
 )
 
 // ErrSessionEnded is what a SessionCheck returns for a session that no longer
@@ -33,7 +34,7 @@ const (
 // token carries a session_id and a hook cannot strip it, so a token without one
 // is refused here.
 func sessionRefusal(req *http.Request, c Config, claims jwt.MapClaims, sub string) *Result {
-	if c.SessionCheck == nil {
+	if c.SessionCheck == nil || relayedCall(req, claims) {
 		return nil
 	}
 	sessionID, _ := claims["session_id"].(string)
@@ -49,4 +50,12 @@ func sessionRefusal(req *http.Request, c Config, claims jwt.MapClaims, sub strin
 	default:
 		return &Result{Allowed: false, Message: msgSessionUnavailable, Sub: sub}
 	}
+}
+
+// relayedCall reports whether the token is one the control plane relayed for a person: its claims
+// carry mcpproof.RelayClaim, and the gateway admitted this exact bearer as a proven relayed call on an
+// MCP route (gateway/relayed_mcp.go). The marker alone admits nothing, and neither does the proof.
+func relayedCall(req *http.Request, claims jwt.MapClaims) bool {
+	marked, _ := claims[mcpproof.RelayClaim].(bool)
+	return marked && mcpproof.Relayed(req.Context(), extractBearerToken(req))
 }

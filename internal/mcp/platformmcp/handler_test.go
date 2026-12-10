@@ -33,7 +33,7 @@ func TestMetadataNamesThePlatformScopesAndIssuer(t *testing.T) {
 		if resp.StatusCode != 200 || doc.Resource != testResource || len(doc.Servers) != 1 || doc.Servers[0] != testIssuer {
 			t.Errorf("%s: status %d doc %+v", path, resp.StatusCode, doc)
 		}
-		if strings.Join(doc.Scopes, " ") != "mcp:read mcp:write" || doc.Methods[0] != "header" || doc.Name != "Supatype" {
+		if strings.Join(doc.Scopes, " ") != "mcp:read mcp:write mcp:deploy" || doc.Methods[0] != "header" || doc.Name != "Supatype" {
 			t.Errorf("%s: scopes %v methods %v name %q", path, doc.Scopes, doc.Methods, doc.Name)
 		}
 	}
@@ -47,7 +47,7 @@ func TestUnauthenticatedChallengeNamesMetadataAndScopes(t *testing.T) {
 	resp := r.post(t, nil, listOrgsCall)
 	got := resp.Header.Get("WWW-Authenticate")
 	want := `resource_metadata="https://mcp.example.test/.well-known/oauth-protected-resource/mcp"`
-	if resp.StatusCode != 401 || !strings.Contains(got, want) || !strings.Contains(got, `scope="mcp:read mcp:write"`) {
+	if resp.StatusCode != 401 || !strings.Contains(got, want) || !strings.Contains(got, `scope="mcp:read mcp:write mcp:deploy"`) {
 		t.Errorf("status %d challenge %q", resp.StatusCode, got)
 	}
 }
@@ -69,7 +69,7 @@ func TestPrecheckRefusesBeforeAnyUpstreamCall(t *testing.T) {
 			r := newRig(t, 0)
 			resp := r.post(t, authHeader(token), listOrgsCall)
 			got := resp.Header.Get("WWW-Authenticate")
-			if resp.StatusCode != 401 || !strings.Contains(got, `scope="mcp:read mcp:write"`) {
+			if resp.StatusCode != 401 || !strings.Contains(got, `scope="mcp:read mcp:write mcp:deploy"`) {
 				t.Errorf("status %d challenge %q, want 401 with the platform scopes", resp.StatusCode, got)
 			}
 			if n := len(r.cp.requests()); n != 0 {

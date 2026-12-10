@@ -55,7 +55,7 @@ func TestMalformedOpaqueTokensAreRefused(t *testing.T) {
 			r := newRig(t, 0)
 			resp := r.post(t, authHeader(token), listOrgsCall)
 			got := resp.Header.Get("WWW-Authenticate")
-			if resp.StatusCode != 401 || !strings.Contains(got, `scope="mcp:read mcp:write"`) {
+			if resp.StatusCode != 401 || !strings.Contains(got, `scope="mcp:read mcp:write mcp:deploy"`) {
 				t.Errorf("status %d challenge %q, want 401 with the platform scopes", resp.StatusCode, got)
 			}
 			if n := len(r.cp.requests()); n != 0 {

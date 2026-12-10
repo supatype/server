@@ -115,3 +115,33 @@ func TestAuthorizeParamsUseThePolicy(t *testing.T) {
 	params = &AuthorizeParams{Resource: platformResource, Scope: "mcp:read org:x", CodeChallenge: pkceChallenge, CodeChallengeMethod: "S256"}
 	requireInvalidScope(t, s.validateRemainingAuthorizeParams(params))
 }
+
+const deployResource = "https://mcp.example.com/deploy-mcp"
+
+var (
+	deployPolicies = conf.ResourceScopes{deployResource: {"mcp:read", "mcp:write", "mcp:deploy", "org:*"}}
+	deployPolicy   = newScopePolicy([]string{"mcp:read", "mcp:write", "mcp:deploy", "org:*"})
+)
+
+// A resource whose policy lists mcp:deploy accepts it, asks for it by default, and a resource whose policy
+// does not list it refuses it as it refuses any scope outside the policy.
+func TestScopePolicyAcceptsMcpDeployOnlyWhenTheResourceListsIt(t *testing.T) {
+	cfg := &conf.OAuthServerConfiguration{ResourceScopes: deployPolicies}
+	scope, err := resolveAuthorizeScope(cfg, "", deployResource)
+	require.NoError(t, err)
+	require.Equal(t, "mcp:read mcp:write mcp:deploy", scope)
+
+	scope, err = resolveAuthorizeScope(cfg, "mcp:read mcp:write mcp:deploy", deployResource)
+	require.NoError(t, err)
+	require.Equal(t, "mcp:read mcp:write mcp:deploy", scope)
+
+	unlisted := &conf.OAuthServerConfiguration{ResourceScopes: platformPolicies}
+	_, err = resolveAuthorizeScope(unlisted, "mcp:read mcp:write mcp:deploy", platformResource)
+	requireInvalidScope(t, err)
+	require.ErrorContains(t, deployPolicy.checkRequested("mcp:deploy org:"+orgA), "cannot be requested")
+}
+
+// mcp:deploy is not an app MCP scope: the app MCP resource still refuses it.
+func TestTheAppMCPStillRefusesMcpDeploy(t *testing.T) {
+	require.Error(t, validateScopesForResource("mcp:read mcp:deploy", appResource))
+}

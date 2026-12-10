@@ -151,7 +151,7 @@ func TestControlPlane401IsTheClientsChallengeNotAToolError(t *testing.T) {
 	r.cp.reply(401, `{"error":"invalid_token"}`)
 	resp := r.post(t, authHeader(mint(t, claims())), listOrgsCall)
 	got := resp.Header.Get("WWW-Authenticate")
-	if resp.StatusCode != 401 || !strings.Contains(got, "resource_metadata=") || !strings.Contains(got, `scope="mcp:read mcp:write"`) {
+	if resp.StatusCode != 401 || !strings.Contains(got, "resource_metadata=") || !strings.Contains(got, `scope="mcp:read mcp:write mcp:deploy"`) {
 		t.Errorf("status %d challenge %q", resp.StatusCode, got)
 	}
 	if e := r.audit.all(); len(e) != 1 || e[0].Result != mcpserver.ResultDenied {

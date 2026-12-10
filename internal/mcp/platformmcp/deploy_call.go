@@ -1,0 +1,92 @@
+package platformmcp
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+
+	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/supatype/server/internal/mcp/mcpserver"
+)
+
+const (
+	// maxDeployRequest is the most a deploy call sends to the control plane: schema and function source.
+	maxDeployRequest = 4 << 20
+	// maxDeployAnswer is the most a deploy answer is read to: a plan carries source diffs and the SQL.
+	maxDeployAnswer = 8 << 20
+	// deployRequestLimit is the request body limit of a token that may deploy. A call carries up to
+	// maxDeployRequest of source, which JSON escaping can grow, inside a JSON-RPC envelope. The account
+	// and data tools of every other token keep the SDK's limit.
+	deployRequestLimit = 2 * maxDeployRequest
+)
+
+// deployHandler is the handler of one deploy tool. Like every tool it runs under the call frame: one
+// audit line whatever happened, a panic turned into a tool error, and the in-flight limit.
+func (e tools) deployHandler(t deployTool) sdk.ToolHandler {
+	return func(ctx context.Context, req *sdk.CallToolRequest) (*sdk.CallToolResult, error) {
+		id, ok := callerOf(req)
+		if !ok {
+			return mcpserver.ToolError(errors.New("no verified identity on this call")), nil
+		}
+		entry := mcpserver.AuditEntry{
+			Sub: id.Sub, ClientID: id.ClientID, Tenant: proofTenant, Tool: t.name,
+			Surface: mcpserver.SurfacePlatform, Result: mcpserver.ResultOK,
+		}
+		res, _ := mcpserver.Guard(e.frame, id.Key, entry, func(entry *mcpserver.AuditEntry) (*sdk.CallToolResult, struct{}) {
+			return e.runDeploy(ctx, id, t, req.Params.Arguments, entry), struct{}{}
+		})
+		return res, nil
+	}
+}
+
+// runDeploy checks the arguments, makes the call and turns the answer into a result.
+func (e tools) runDeploy(ctx context.Context, id identity, t deployTool, raw json.RawMessage, entry *mcpserver.AuditEntry) *sdk.CallToolResult {
+	req, body, err := deployCallOf(t, raw)
+	if err != nil {
+		entry.Result = mcpserver.ResultDenied
+		return mcpserver.ToolError(err)
+	}
+	a, err := e.sendDeploy(ctx, id, req, body)
+	if err != nil {
+		entry.Result = resultOf(err)
+		return mcpserver.ToolError(err)
+	}
+	return e.deployOutcome(id, t, a, entry)
+}
+
+// sendDeploy calls the route as the caller, with the larger limits the deploy routes have.
+func (e tools) sendDeploy(ctx context.Context, id identity, req deployRequest, body []byte) (answer, error) {
+	header := http.Header{"Accept": {"application/json"}}
+	if len(body) > 0 {
+		header.Set("Content-Type", "application/json")
+	}
+	a, err := e.cp.do(ctx, outbound{
+		method: req.method, target: targetFor(req.path, req.query), token: id.Token,
+		body: body, header: header, maxBytes: maxDeployAnswer,
+	})
+	if errors.Is(err, mcpserver.ErrResponseTooLarge) {
+		return answer{}, refusal{message: "The answer is larger than 8 MiB, which this tool cannot return. Ask for less, such as one function at a time."}
+	}
+	if err != nil {
+		return answer{}, refusal{message: "The account service could not be reached. Try again shortly."}
+	}
+	return a, nil
+}
+
+// deployCallOf reads the arguments into a request and its encoded body, and refuses a call that would
+// carry more than the control plane takes before anything is sent.
+func deployCallOf(t deployTool, raw json.RawMessage) (deployRequest, []byte, error) {
+	req, err := t.request(raw)
+	if err != nil || req.body == nil {
+		return req, nil, err
+	}
+	body, err := json.Marshal(req.body)
+	if err != nil {
+		return req, nil, errors.New("the request could not be encoded: " + err.Error())
+	}
+	if len(body) > maxDeployRequest {
+		return req, nil, errors.New("too_large: this call carries more than 4 MiB. Send fewer files in one call: plan the changed files only, or deploy one function at a time")
+	}
+	return req, body, nil
+}

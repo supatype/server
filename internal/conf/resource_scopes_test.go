@@ -88,3 +88,9 @@ func TestLoadGlobalReadsResourceScopesFromEnv(t *testing.T) {
 	_, err = LoadGlobal("")
 	require.Error(t, err, "a malformed policy fails at load")
 }
+
+func TestResourceScopesDecodeTakesMcpDeploy(t *testing.T) {
+	var p ResourceScopes
+	require.NoError(t, p.Decode("https://mcp.example.com/mcp=mcp:read|mcp:write|mcp:deploy|org:*"))
+	require.Equal(t, ResourceScopes{"https://mcp.example.com/mcp": {"mcp:read", "mcp:write", "mcp:deploy", "org:*"}}, p)
+}

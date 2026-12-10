@@ -1,0 +1,440 @@
+package platformmcp
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+	"sync"
+	"testing"
+
+	jwt "github.com/golang-jwt/jwt/v5"
+	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/supatype/server/internal/mcp/mcpserver"
+)
+
+func deployClaims() jwt.MapClaims {
+	return with(claims(), "scope", "mcp:read mcp:write mcp:deploy org:o1")
+}
+
+var deployToolNames = []string{
+	"get_schema_source", "list_migrations", "plan_schema_change", "apply_schema_plan",
+	"get_function_source", "deploy_functions", "get_deploy_plan",
+}
+
+func toolNamesOf(t *testing.T, cs *sdk.ClientSession) map[string]*sdk.Tool {
+	t.Helper()
+	listed, err := cs.ListTools(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byName := map[string]*sdk.Tool{}
+	for _, tool := range listed.Tools {
+		byName[tool.Name] = tool
+	}
+	return byName
+}
+
+func TestDeployToolsAreListedOnlyToAGrantThatHoldsMcpDeploy(t *testing.T) {
+	cases := []struct {
+		name  string
+		token func(*testing.T) string
+		want  bool
+		write bool
+	}{
+		{"read only", func(t *testing.T) string { return mint(t, claims()) }, false, false},
+		{"read and write", func(t *testing.T) string { return mint(t, writeClaims()) }, false, true},
+		{"deploy beside write", func(t *testing.T) string { return mint(t, deployClaims()) }, true, true},
+		{"deploy without write", func(t *testing.T) string { return mint(t, with(claims(), "scope", "mcp:read mcp:deploy org:o1")) }, false, false},
+		{"opaque token", func(*testing.T) string { return opaqueSample }, false, true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			r := newRig(t, 0)
+			listed := toolNamesOf(t, r.connect(t, c.token(t)))
+			for _, name := range deployToolNames {
+				if _, got := listed[name]; got != c.want {
+					t.Errorf("%s listed = %v, want %v", name, got, c.want)
+				}
+			}
+			if _, ok := listed["create_record"]; ok != c.write {
+				t.Errorf("create_record listed = %v for %s", ok, c.name)
+			}
+		})
+	}
+}
+
+func TestAWriteGrantCallingADeployToolItIsNotShownIsRefused(t *testing.T) {
+	r := newRig(t, 0)
+	cs := r.connect(t, mint(t, writeClaims()))
+	if res, err := cs.CallTool(context.Background(), &sdk.CallToolParams{Name: "apply_schema_plan", Arguments: map[string]any{"project": "shop", "environment": "staging", "plan": "p1"}}); err == nil && !res.IsError {
+		t.Errorf("a write grant called apply_schema_plan: %s", textOf(res))
+	}
+	if n := len(r.cp.requests()); n != 0 {
+		t.Errorf("%d control plane calls, want none", n)
+	}
+}
+
+func TestEveryDeployToolHasATitleAndTheRightHints(t *testing.T) {
+	r := newRig(t, 0)
+	listed := toolNamesOf(t, r.connect(t, mint(t, deployClaims())))
+	reads := map[string]bool{"get_schema_source": true, "list_migrations": true, "get_function_source": true, "get_deploy_plan": true}
+	destructive := map[string]bool{"apply_schema_plan": true, "deploy_functions": true}
+	for _, name := range deployToolNames {
+		tool := listed[name]
+		if tool == nil || tool.Title == "" || tool.Annotations == nil || tool.Annotations.Title != tool.Title {
+			t.Errorf("%s: missing or untitled: %+v", name, tool)
+			continue
+		}
+		a := tool.Annotations
+		if a.ReadOnlyHint != reads[name] {
+			t.Errorf("%s readOnlyHint = %v", name, a.ReadOnlyHint)
+		}
+		if !reads[name] && (a.DestructiveHint == nil || *a.DestructiveHint != destructive[name]) {
+			t.Errorf("%s destructiveHint = %v, want %v", name, a.DestructiveHint, destructive[name])
+		}
+		if reads[name] && a.DestructiveHint != nil {
+			t.Errorf("%s is a read and says destructiveHint", name)
+		}
+	}
+}
+
+func TestEveryDeployToolRequiresAProjectAndAnEnvironmentOfThreeAndHasNoDefault(t *testing.T) {
+	r := newRig(t, 0)
+	for name, tool := range toolNamesOf(t, r.connect(t, mint(t, deployClaims()))) {
+		if !contains(deployToolNames, name) {
+			continue
+		}
+		raw, _ := json.Marshal(tool.InputSchema)
+		var s struct {
+			Required   []string `json:"required"`
+			Properties map[string]struct {
+				Enum    []string `json:"enum"`
+				Default any      `json:"default"`
+			} `json:"properties"`
+		}
+		if err := json.Unmarshal(raw, &s); err != nil {
+			t.Fatal(err)
+		}
+		if !contains(s.Required, "project") || !contains(s.Required, "environment") {
+			t.Errorf("%s requires %v", name, s.Required)
+		}
+		env := s.Properties["environment"]
+		if strings.Join(env.Enum, ",") != "production,staging,preview" || env.Default != nil {
+			t.Errorf("%s environment = %+v", name, env)
+		}
+	}
+}
+
+func contains(list []string, want string) bool {
+	for _, s := range list {
+		if s == want {
+			return true
+		}
+	}
+	return false
+}
+
+// routeCase is one deploy tool, what it is called with, and the one call it must make.
+type routeCase struct {
+	tool   string
+	args   map[string]any
+	method string
+	uri    string
+	body   string
+}
+
+const stagingDeploy = "/internal/mcp/deploy/shop/staging"
+
+var routeCases = []routeCase{
+	{"get_schema_source", map[string]any{}, "GET", stagingDeploy + "/schema/source", ""},
+	{"list_migrations", map[string]any{}, "GET", stagingDeploy + "/schema/migrations", ""},
+	{"plan_schema_change", map[string]any{"base": "20261201_init", "files": []map[string]any{{"path": "schema/a.ts", "content": "export {}"}}, "removed": []string{"schema/b.ts"}, "hooks": []map[string]any{{"name": "h", "source": "x"}}},
+		"POST", stagingDeploy + "/schema/plan",
+		`{"base":"20261201_init","files":[{"path":"schema/a.ts","content":"export {}"}],"removed":["schema/b.ts"],"hooks":[{"name":"h","source":"x"}]}`},
+	{"apply_schema_plan", map[string]any{"plan": "p-1"}, "POST", stagingDeploy + "/schema/apply", `{"plan":"p-1"}`},
+	{"get_function_source", map[string]any{"name": "hello", "version": "previous"}, "GET", stagingDeploy + "/functions/hello/source?version=previous", ""},
+	{"deploy_functions", map[string]any{"functions": []map[string]any{{"name": "hello", "entrypoint": "index.ts", "source": "x"}}}, "POST", stagingDeploy + "/functions/deploy", `{"functions":[{"name":"hello","entrypoint":"index.ts","source":"x"}]}`},
+	{"get_deploy_plan", map[string]any{"plan": "p-1"}, "GET", stagingDeploy + "/plans/p-1", ""},
+}
+
+func (c routeCase) input() map[string]any {
+	in := map[string]any{"project": "shop", "environment": "staging"}
+	for k, v := range c.args {
+		in[k] = v
+	}
+	return in
+}
+
+func TestEachDeployToolCallsItsRouteWithTheCallersTokenAndAProof(t *testing.T) {
+	for _, c := range routeCases {
+		t.Run(c.tool, func(t *testing.T) {
+			r := newRig(t, 0)
+			r.cp.reply(200, `{"data":{"status":"ok"}}`)
+			token := mint(t, deployClaims())
+			res := callTool(t, r.connect(t, token), c.tool, c.input())
+			if res.IsError {
+				t.Fatalf("%s: %s", c.tool, textOf(res))
+			}
+			got := r.cp.only(t)
+			if got.method != c.method || got.uri != c.uri || got.auth != "Bearer "+token || got.proof == "" || got.cookie != "" {
+				t.Errorf("call %+v, want %s %s as the caller with a proof and no cookie", got, c.method, c.uri)
+			}
+			sameJSON(t, got.body, c.body)
+			if c.body != "" && got.contentType != "application/json" {
+				t.Errorf("content type %q", got.contentType)
+			}
+		})
+	}
+}
+
+func TestDeployToolsRefuseATargetThatIsNotPlainBeforeAnythingIsSent(t *testing.T) {
+	bad := []map[string]any{
+		{"project": "../x", "environment": "staging"},
+		{"project": "a/b", "environment": "staging"},
+		{"project": "a.b", "environment": "staging"},
+		{"project": "shop%2f", "environment": "staging"},
+		{"project": "", "environment": "staging"},
+		{"project": "shop", "environment": ""},
+		{"project": "shop"},
+		{"project": "shop", "environment": "prod"},
+		{"project": "shop", "environment": "staging/../production"},
+		{"project": "shop", "environment": "Production"},
+	}
+	r := newRig(t, 0)
+	cs := r.connect(t, mint(t, deployClaims()))
+	for _, in := range bad {
+		for _, tool := range []string{"get_schema_source", "apply_schema_plan"} {
+			args := map[string]any{"plan": "p-1"}
+			for k, v := range in {
+				args[k] = v
+			}
+			res, err := cs.CallTool(context.Background(), &sdk.CallToolParams{Name: tool, Arguments: args})
+			if err == nil && !res.IsError {
+				t.Errorf("%s accepted %v: %s", tool, in, textOf(res))
+			}
+		}
+	}
+	if n := len(r.cp.requests()); n != 0 {
+		t.Errorf("%d control plane calls for a bad target, want none", n)
+	}
+}
+
+func TestDeployToolsRefuseAnIdThatCouldLeaveItsPathSegment(t *testing.T) {
+	r := newRig(t, 0)
+	cs := r.connect(t, mint(t, deployClaims()))
+	for _, c := range []routeCase{
+		{"get_function_source", map[string]any{"name": "../../x"}, "", "", ""},
+		{"get_function_source", map[string]any{"name": "hello", "version": "latest"}, "", "", ""},
+		{"get_deploy_plan", map[string]any{"plan": "a/../b"}, "", "", ""},
+		{"apply_schema_plan", map[string]any{"plan": ""}, "", "", ""},
+		{"deploy_functions", map[string]any{}, "", "", ""},
+		{"deploy_functions", map[string]any{"plan": "p-1", "functions": []map[string]any{{"name": "f", "entrypoint": "i.ts", "source": "x"}}}, "", "", ""},
+		{"plan_schema_change", map[string]any{"base": nil, "files": []map[string]any{}}, "", "", ""},
+	} {
+		if res := callTool(t, cs, c.tool, c.input()); !res.IsError {
+			t.Errorf("%s %v was accepted: %s", c.tool, c.args, textOf(res))
+		}
+	}
+	if n := len(r.cp.requests()); n != 0 {
+		t.Errorf("%d control plane calls, want none", n)
+	}
+}
+
+func TestAnApprovalRequiredAnswerIsANormalResultWithThePlanAndTheLink(t *testing.T) {
+	for _, tool := range []string{"apply_schema_plan", "deploy_functions"} {
+		t.Run(tool, func(t *testing.T) {
+			r := newRig(t, 0)
+			r.cp.reply(202, `{"error":"approval_required","data":{"plan":{"id":"p-9","needsApproval":true,"approvalUrl":"https://studio.example.test/project/st1/deploy-plans/p-9","expiresAt":"2026-12-10T12:30:00Z"}}}`)
+			args := map[string]any{"project": "shop", "environment": "production", "plan": "p-9"}
+			res := callTool(t, r.connect(t, mint(t, deployClaims())), tool, args)
+			text := textOf(res)
+			if res.IsError {
+				t.Fatalf("approval_required is not an error: %s", text)
+			}
+			for _, want := range []string{"approval_required", "https://studio.example.test/project/st1/deploy-plans/p-9", `call ` + tool + ` again with plan "p-9"`, `"id":"p-9"`} {
+				if !strings.Contains(text, want) {
+					t.Errorf("result lacks %q: %s", want, text)
+				}
+			}
+			out := structured(t, res)
+			if string(out["status"]) != `"approval_required"` || string(out["approvalUrl"]) != `"https://studio.example.test/project/st1/deploy-plans/p-9"` || string(out["planId"]) != `"p-9"` {
+				t.Errorf("structured result %v", out)
+			}
+			if e := r.audit.all(); len(e) != 1 || e[0].Result != mcpserver.ResultOK || e[0].Tool != tool {
+				t.Errorf("audit %+v", e)
+			}
+		})
+	}
+}
+
+func TestEveryRefusalCodeOfTheContractReachesTheAgentWithItsMessage(t *testing.T) {
+	statuses := map[string]int{
+		"deploy_not_granted": 403, "no_deploy_role": 403, "destructive_refused": 422, "config_refused": 422, "compile_failed": 422,
+		"types_version_unavailable": 422, "hooks_refused": 422, "base_moved": 409, "plan_applied": 409, "plan_expired": 410,
+		"too_large": 413, "compile_busy": 429, "rate_limited": 429, "audit_unavailable": 503,
+	}
+	for code, status := range statuses {
+		t.Run(code, func(t *testing.T) {
+			r := newRig(t, 0)
+			r.cp.reply(status, `{"error":"`+code+`","message":"the control plane says so"}`)
+			res := callTool(t, r.connect(t, mint(t, deployClaims())), "apply_schema_plan", map[string]any{"project": "shop", "environment": "staging", "plan": "p-1"})
+			text := textOf(res)
+			if !res.IsError || !strings.Contains(text, code+":") || !strings.Contains(text, "the control plane says so") || !strings.Contains(text, deployAdvice[code]) {
+				t.Errorf("result error=%v %q", res.IsError, text)
+			}
+			wantResult := mcpserver.ResultDenied
+			if status >= 500 {
+				wantResult = mcpserver.ResultError
+			}
+			if e := r.audit.all(); len(e) != 1 || e[0].Result != wantResult {
+				t.Errorf("audit %+v, want %s", e, wantResult)
+			}
+		})
+	}
+}
+
+func TestACompileFailureNamesTheFilesAndLines(t *testing.T) {
+	r := newRig(t, 0)
+	r.cp.reply(422, `{"error":"compile_failed","message":"The schema did not compile","diagnostics":[{"file":"schema/a.ts","line":12,"message":"unknown field kind"},{"file":"schema/b.ts","line":null,"message":"no default export"}]}`)
+	res := callTool(t, r.connect(t, mint(t, deployClaims())), "plan_schema_change", map[string]any{
+		"project": "shop", "environment": "preview", "base": nil, "files": []map[string]any{{"path": "schema/a.ts", "content": "x"}},
+	})
+	text := textOf(res)
+	for _, want := range []string{"[schema/a.ts line 12: unknown field kind]", "[schema/b.ts: no default export]"} {
+		if !res.IsError || !strings.Contains(text, want) {
+			t.Errorf("result lacks %q: %s", want, text)
+		}
+	}
+}
+
+func TestADeployCall401IsTheClientsChallengeAndAFault403IsNotTheTokensFault(t *testing.T) {
+	r := newRig(t, 0)
+	r.cp.reply(401, `{"error":"invalid_token"}`)
+	call := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_schema_source","arguments":{"project":"shop","environment":"staging"}}}`
+	resp := r.post(t, authHeader(mint(t, deployClaims())), call)
+	if resp.StatusCode != 401 || !strings.Contains(resp.Header.Get("WWW-Authenticate"), "resource_metadata=") {
+		t.Errorf("status %d challenge %q", resp.StatusCode, resp.Header.Get("WWW-Authenticate"))
+	}
+	r2 := newRig(t, 0)
+	r2.cp.reply(403, `{"error":"invalid_proof"}`)
+	res := callTool(t, r2.connect(t, mint(t, deployClaims())), "get_schema_source", map[string]any{"project": "shop", "environment": "staging"})
+	if !res.IsError || !strings.Contains(textOf(res), "server fault") {
+		t.Errorf("invalid proof: %q", textOf(res))
+	}
+}
+
+func TestADeployAnswerThatDoesNotNameTheCallerIsNotTrusted(t *testing.T) {
+	r := newRig(t, 0)
+	r.cp.mu.Lock()
+	r.cp.subject = "someone-else"
+	r.cp.mu.Unlock()
+	res := callTool(t, r.connect(t, mint(t, deployClaims())), "get_schema_source", map[string]any{"project": "shop", "environment": "staging"})
+	if !res.IsError {
+		t.Errorf("an answer for another subject was returned: %s", textOf(res))
+	}
+	r.cp.mu.Lock()
+	r.cp.subject, r.cp.noSubject = "", true
+	r.cp.mu.Unlock()
+	if res := callTool(t, r.connect(t, mint(t, deployClaims())), "get_schema_source", map[string]any{"project": "shop", "environment": "staging"}); !res.IsError {
+		t.Errorf("an answer with no verified subject was returned")
+	}
+}
+
+func TestEachDeployCallWritesOneAuditLineWithTheToolName(t *testing.T) {
+	r := newRig(t, 0)
+	r.cp.reply(200, `{"data":[]}`)
+	cs := r.connect(t, mint(t, deployClaims()))
+	for _, tool := range []string{"list_migrations", "get_deploy_plan"} {
+		callTool(t, cs, tool, map[string]any{"project": "shop", "environment": "staging", "plan": "p-1"})
+	}
+	e := r.audit.all()
+	if len(e) != 2 || e[0].Tool != "list_migrations" || e[1].Tool != "get_deploy_plan" {
+		t.Fatalf("audit %+v", e)
+	}
+	for _, line := range e {
+		if line.Sub != testSub || line.ClientID != "client-1" || line.Surface != mcpserver.SurfacePlatform || line.Result != mcpserver.ResultOK {
+			t.Errorf("audit line %+v", line)
+		}
+	}
+}
+
+func TestDeployCallsUseTheInFlightLimit(t *testing.T) {
+	r := newRig(t, 1)
+	gate := make(chan struct{})
+	r.cp.mu.Lock()
+	r.cp.gate = gate
+	r.cp.mu.Unlock()
+	var once sync.Once
+	release := func() { once.Do(func() { close(gate) }) }
+	t.Cleanup(release)
+	cs := r.connect(t, mint(t, deployClaims()))
+	args := map[string]any{"project": "shop", "environment": "staging"}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = cs.CallTool(context.Background(), &sdk.CallToolParams{Name: "get_schema_source", Arguments: args})
+	}()
+	waitForRequests(t, r.cp, 1)
+	busy := callTool(t, cs, "list_migrations", args)
+	if !busy.IsError || !strings.Contains(textOf(busy), "too many tool calls in flight") {
+		t.Errorf("second call: %q", textOf(busy))
+	}
+	release()
+	<-done
+	if n := len(r.cp.requests()); n != 1 {
+		t.Errorf("%d control plane calls, want 1: the throttled call must not reach it", n)
+	}
+}
+
+func bigFile(n int) string { return strings.Repeat("a", n) }
+
+func TestRequestsUpTo4MiBAreSentAndLargerOnesAreRefusedBeforeTheControlPlane(t *testing.T) {
+	r := newRig(t, 0)
+	r.cp.reply(200, `{"data":{"id":"p"}}`)
+	cs := r.connect(t, mint(t, deployClaims()))
+	plan := func(size int) *sdk.CallToolResult {
+		return callTool(t, cs, "plan_schema_change", map[string]any{
+			"project": "shop", "environment": "staging", "base": nil, "files": []map[string]any{{"path": "schema/a.ts", "content": bigFile(size)}},
+		})
+	}
+	if res := plan(3 << 20); res.IsError {
+		t.Fatalf("a 3 MiB call was refused: %.200s", textOf(res))
+	}
+	if got := r.cp.only(t); len(got.body) < 3<<20 {
+		t.Errorf("control plane got %d bytes, want the whole 3 MiB", len(got.body))
+	}
+	res := plan(4<<20 + 10)
+	if !res.IsError || !strings.Contains(textOf(res), "too_large") {
+		t.Errorf("a call over 4 MiB: error=%v %.200s", res.IsError, textOf(res))
+	}
+	if n := len(r.cp.requests()); n != 1 {
+		t.Errorf("%d control plane calls, want 1: the oversized call must not be sent", n)
+	}
+}
+
+func TestDeployAnswersUpTo8MiBAreReturnedAndTheOtherRoutesKeepTheirLimit(t *testing.T) {
+	r := newRig(t, 0)
+	cs := r.connect(t, mint(t, deployClaims()))
+	args := map[string]any{"project": "shop", "environment": "staging"}
+	r.cp.reply(200, `{"data":{"sql":"`+bigFile(5<<20)+`"}}`)
+	if res := callTool(t, cs, "get_schema_source", args); res.IsError || len(textOf(res)) < 5<<20 {
+		t.Errorf("a 5 MiB deploy answer: error=%v %d bytes", res.IsError, len(textOf(res)))
+	}
+	r.cp.reply(200, `{"data":{"sql":"`+bigFile(8<<20)+`"}}`)
+	if res := callTool(t, cs, "get_schema_source", args); !res.IsError || !strings.Contains(textOf(res), "8 MiB") {
+		t.Errorf("a deploy answer over 8 MiB: error=%v %.200s", res.IsError, textOf(res))
+	}
+	r.cp.reply(200, `{"data":[{"id":"o","name":"`+bigFile(2<<20)+`","role":"owner"}]}`)
+	if res := callTool(t, cs, "list_organizations", nil); !res.IsError {
+		t.Errorf("an account answer over 1 MiB was returned")
+	}
+}
+
+func TestAReadOnlyTokensRequestBodyKeepsTheSDKLimit(t *testing.T) {
+	r := newRig(t, 0)
+	cs := r.connect(t, mint(t, claims()))
+	args := map[string]any{"project": "shop", "pad": bigFile(5 << 20)}
+	if res, err := cs.CallTool(context.Background(), &sdk.CallToolParams{Name: "get_project", Arguments: args}); err == nil && !res.IsError {
+		t.Errorf("a 5 MiB request from a read only token was accepted")
+	}
+}

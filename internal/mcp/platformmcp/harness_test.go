@@ -3,6 +3,7 @@ package platformmcp
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -24,7 +25,7 @@ const (
 
 // seen is one request the fake control plane got.
 type seen struct {
-	method, uri, auth, proof, cookie string
+	method, uri, auth, proof, cookie, body, contentType string
 }
 
 // fakeControlPlane answers /internal/mcp/account routes from a table and records every request.
@@ -50,8 +51,9 @@ func newFakeControlPlane(t *testing.T) *fakeControlPlane {
 }
 
 func (f *fakeControlPlane) serve(w http.ResponseWriter, r *http.Request) {
+	sent, _ := io.ReadAll(r.Body)
 	f.mu.Lock()
-	f.seen = append(f.seen, seen{r.Method, r.URL.RequestURI(), r.Header.Get("Authorization"), r.Header.Get("X-Supatype-MCP-Proof"), r.Header.Get("Cookie")})
+	f.seen = append(f.seen, seen{r.Method, r.URL.RequestURI(), r.Header.Get("Authorization"), r.Header.Get("X-Supatype-MCP-Proof"), r.Header.Get("Cookie"), string(sent), r.Header.Get("Content-Type")})
 	status, body, subject, gate, none := f.status, f.body, f.subject, f.gate, f.noSubject
 	f.mu.Unlock()
 	if subject == "" {

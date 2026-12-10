@@ -47,6 +47,10 @@
         "record_id": {
           "description": "the new draft's id, for a model that keeps drafts"
         },
+        "record_key": {
+          "description": "the new draft's key, for a model that keeps drafts and is keyed on several fields",
+          "type": "object"
+        },
         "status": {
           "type": "string"
         }
@@ -423,8 +427,12 @@
           ]
         },
         "id": {
-          "description": "the record's key, the value of the model's primaryKey column (see describe_model)",
+          "description": "the record's key, the value of the model's primaryKey column (see describe_model). For a model keyed on several fields (describe_model lists them as primaryKeys) pass key instead",
           "type": "string"
+        },
+        "key": {
+          "description": "for a model keyed on several fields only: an object of every key field to its value, such as {\"org\":\"acme\",\"seat\":3}. Values are strings or numbers",
+          "type": "object"
         },
         "model": {
           "description": "the model name, as list_models returns it",
@@ -432,8 +440,7 @@
         }
       },
       "required": [
-        "model",
-        "id"
+        "model"
       ],
       "type": "object"
     },
@@ -470,8 +477,12 @@
           ]
         },
         "id": {
-          "description": "the record's key, the value of the model's primaryKey column (see describe_model)",
+          "description": "the record's key, the value of the model's primaryKey column (see describe_model). For a model keyed on several fields (describe_model lists them as primaryKeys) pass key instead",
           "type": "string"
+        },
+        "key": {
+          "description": "for a model keyed on several fields only: an object of every key field to its value, such as {\"org\":\"acme\",\"seat\":3}. Values are strings or numbers",
+          "type": "object"
         },
         "model": {
           "description": "the model name, as list_models returns it",
@@ -483,8 +494,7 @@
         }
       },
       "required": [
-        "model",
-        "id"
+        "model"
       ],
       "type": "object"
     },
@@ -521,8 +531,12 @@
           ]
         },
         "id": {
-          "description": "the record's key, the value of the model's primaryKey column (see describe_model)",
+          "description": "the record's key, the value of the model's primaryKey column (see describe_model). For a model keyed on several fields (describe_model lists them as primaryKeys) pass key instead",
           "type": "string"
+        },
+        "key": {
+          "description": "for a model keyed on several fields only: an object of every key field to its value, such as {\"org\":\"acme\",\"seat\":3}. Values are strings or numbers",
+          "type": "object"
         },
         "locales": {
           "description": "the locales to publish. Default all",
@@ -547,8 +561,7 @@
         }
       },
       "required": [
-        "model",
-        "id"
+        "model"
       ],
       "type": "object"
     },
@@ -590,8 +603,12 @@
           ]
         },
         "id": {
-          "description": "the record's key, the value of the model's primaryKey column (see describe_model)",
+          "description": "the record's key, the value of the model's primaryKey column (see describe_model). For a model keyed on several fields (describe_model lists them as primaryKeys) pass key instead",
           "type": "string"
+        },
+        "key": {
+          "description": "for a model keyed on several fields only: an object of every key field to its value, such as {\"org\":\"acme\",\"seat\":3}. Values are strings or numbers",
+          "type": "object"
         },
         "model": {
           "description": "the model name, as list_models returns it",
@@ -604,7 +621,6 @@
       },
       "required": [
         "model",
-        "id",
         "values"
       ],
       "type": "object"
@@ -629,6 +645,10 @@
         },
         "record_id": {
           "description": "the id of the record the draft was saved for"
+        },
+        "record_key": {
+          "description": "the key of the record the draft was saved for, for a model keyed on several fields",
+          "type": "object"
         },
         "status": {
           "type": "string"
@@ -658,8 +678,12 @@
           ]
         },
         "id": {
-          "description": "the record's key, the value of the model's primaryKey column (see describe_model)",
+          "description": "the record's key, the value of the model's primaryKey column (see describe_model). For a model keyed on several fields (describe_model lists them as primaryKeys) pass key instead",
           "type": "string"
+        },
+        "key": {
+          "description": "for a model keyed on several fields only: an object of every key field to its value, such as {\"org\":\"acme\",\"seat\":3}. Values are strings or numbers",
+          "type": "object"
         },
         "locales": {
           "description": "the locales to unpublish. Default all",
@@ -677,8 +701,7 @@
         }
       },
       "required": [
-        "model",
-        "id"
+        "model"
       ],
       "type": "object"
     },
@@ -755,6 +778,10 @@
         },
         "record_id": {
           "description": "the id of the record a draft was saved for"
+        },
+        "record_key": {
+          "description": "the key of the record a draft was saved for, for a model keyed on several fields",
+          "type": "object"
         },
         "status": {
           "type": "string"

@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"maps"
 	"slices"
+
+	"github.com/supatype/server/internal/recordkey"
 )
 
 // AppMCP is the manifest's `mcp_app` key: what the app MCP exposes of this project, written by
@@ -276,4 +278,26 @@ func cloneChildren(in []AppMCPChild) []AppMCPChild {
 		out[i].Ops = slices.Clone(out[i].Ops)
 	}
 	return out
+}
+
+// NamesRecordBy reports whether args name a record the way this model's key requires: a record_id
+// for a model keyed on one field, and for one keyed on several a record_key holding exactly those
+// fields, each a string or a number. Never both, never neither. A caller that sends the wrong form
+// is refused, so a call that meant one record cannot be read by the database as another.
+func (m AppMCPModel) NamesRecordBy(args map[string]json.RawMessage) bool {
+	rawKey, byKey := args["record_key"]
+	_, byID := args["record_id"]
+	if byKey == byID {
+		return false
+	}
+	if len(m.Key) <= 1 {
+		return byID
+	}
+	return keyObjectNames(rawKey, m.Key)
+}
+
+// keyObjectNames reports whether raw is a key object (recordkey.Parse) holding exactly the columns.
+func keyObjectNames(raw json.RawMessage, columns []string) bool {
+	key, err := recordkey.Parse(raw)
+	return err == nil && recordkey.Names(columns, key)
 }

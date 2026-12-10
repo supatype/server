@@ -38,7 +38,7 @@ func callerRequest() *http.Request {
 func TestDraftsReadsTheNewestSnapshotAsTheCaller(t *testing.T) {
 	loader, seen := draftsAgainst(t, 200, `[{"data":{"title":"Draft"}}]`)
 
-	data, err := loader.Load(callerRequest(), "posts", "p1", nil)
+	data, err := loader.Load(callerRequest(), "posts", RecordRef{ID: "p1"}, nil)
 
 	if err != nil || string(data) != `{"title":"Draft"}` {
 		t.Fatalf("got %s, %v", data, err)
@@ -63,7 +63,7 @@ func TestDraftsReadsTheNamedVersion(t *testing.T) {
 	loader, seen := draftsAgainst(t, 200, `[{"data":{"title":"v2"}}]`)
 	v := 2
 
-	if _, err := loader.Load(callerRequest(), "posts", "p1", &v); err != nil {
+	if _, err := loader.Load(callerRequest(), "posts", RecordRef{ID: "p1"}, &v); err != nil {
 		t.Fatal(err)
 	}
 	if got := seen().URL.Query().Get("version"); got != "eq.2" {
@@ -74,7 +74,7 @@ func TestDraftsReadsTheNamedVersion(t *testing.T) {
 func TestDraftsEscapesWhatTheCallerTyped(t *testing.T) {
 	loader, seen := draftsAgainst(t, 200, `[]`)
 
-	_, _ = loader.Load(callerRequest(), "posts", `a&select=*,b"`, nil)
+	_, _ = loader.Load(callerRequest(), "posts", RecordRef{ID: `a&select=*,b"`}, nil)
 
 	q, err := url.ParseQuery(seen().URL.RawQuery)
 	if err != nil || q.Get("record_id") != `eq.a&select=*,b"` || q.Get("select") != "data" {
@@ -85,7 +85,7 @@ func TestDraftsEscapesWhatTheCallerTyped(t *testing.T) {
 func TestDraftsNoRowsMeansNoDraft(t *testing.T) {
 	loader, _ := draftsAgainst(t, 200, `[]`)
 
-	if _, err := loader.Load(callerRequest(), "posts", "p1", nil); !errors.Is(err, ErrNoDraft) {
+	if _, err := loader.Load(callerRequest(), "posts", RecordRef{ID: "p1"}, nil); !errors.Is(err, ErrNoDraft) {
 		t.Fatalf("err = %v, want ErrNoDraft", err)
 	}
 }
@@ -97,7 +97,7 @@ func TestDraftsAFailedReadIsNotNoDraft(t *testing.T) {
 	}{{"server error", `{"message":"boom"}`, 500}, {"not json", `<html>`, 200}} {
 		t.Run(c.name, func(t *testing.T) {
 			loader, _ := draftsAgainst(t, c.status, c.body)
-			_, err := loader.Load(callerRequest(), "posts", "p1", nil)
+			_, err := loader.Load(callerRequest(), "posts", RecordRef{ID: "p1"}, nil)
 			if err == nil || errors.Is(err, ErrNoDraft) {
 				t.Fatalf("err = %v, want a read failure that is not ErrNoDraft", err)
 			}

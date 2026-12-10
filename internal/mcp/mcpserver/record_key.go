@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/supatype/server/internal/proxy"
+	"github.com/supatype/server/internal/recordkey"
 )
 
 // recordKey is how a data tool names the one record it works on, embedded in the tools' inputs the
@@ -24,30 +25,8 @@ type recordKey struct {
 // would describe as bytes.
 var recordKeyShapes = shapes{"key": objectShape("for a model keyed on several fields only: an object of every key field to its value, such as {\"org\":\"acme\",\"seat\":3}. Values are strings or numbers")}
 
-// errDraftsCompositeKey is what a drafts tool answers for a model keyed on several fields: the
-// drafts functions take one record_id, so they cannot address such a record yet.
-var errDraftsCompositeKey = errors.New("drafts on a model keyed on several fields are not supported by this tool yet")
-
 // composite says a record of the model is addressed by several fields.
 func (m ModelDetail) composite() bool { return len(m.PrimaryKeys) > 1 }
-
-// requireSingleKey refuses a model keyed on several fields, for the drafts tools that address a
-// record by one key.
-func requireSingleKey(m ModelDetail) error {
-	if m.composite() {
-		return fmt.Errorf("model %q: %w", m.Name, errDraftsCompositeKey)
-	}
-	return nil
-}
-
-// requireDraftWrites is requireDrafts for the tools that write or publish a draft: the model must
-// keep drafts and be keyed on one field. It is the one place those tools refuse a composite key.
-func requireDraftWrites(m ModelDetail, tool string) error {
-	if err := requireDrafts(m, tool); err != nil {
-		return err
-	}
-	return requireSingleKey(m)
-}
 
 // keyNames is the model's key columns as the messages name them.
 func (m ModelDetail) keyNames() string {
@@ -84,41 +63,46 @@ func keyQuery(m ModelDetail, k recordKey) (url.Values, error) {
 }
 
 func compositeKeyQuery(m ModelDetail, key json.RawMessage) (url.Values, error) {
-	cols := m.PrimaryKeys
-	var given map[string]json.RawMessage
-	if json.Unmarshal(key, &given) != nil || len(given) != len(cols) {
-		return nil, keyMustName(m, cols)
+	values, err := compositeKeyValues(m, key)
+	if err != nil {
+		return nil, err
 	}
 	q := url.Values{}
-	for _, col := range cols {
-		raw, ok := given[col]
-		if !ok {
-			return nil, keyMustName(m, cols)
-		}
-		v, ok := keyValue(raw)
-		if !ok {
-			return nil, fmt.Errorf("key field %q must be a non-empty string or a number", col)
-		}
+	for col, v := range values {
 		q.Set(col, "eq."+v)
 	}
 	return q, nil
 }
 
-func keyMustName(m ModelDetail, cols []string) error {
-	return fmt.Errorf("key must name %s (the key of %s)", joinAnd(cols), m.Name)
+// compositeKeyValues reads the key object of a model keyed on several fields: exactly its key
+// fields, each a non-blank string or a number, as text.
+func compositeKeyValues(m ModelDetail, key json.RawMessage) (map[string]string, error) {
+	values, err := recordkey.Parse(key)
+	var part *recordkey.PartError
+	switch {
+	case errors.As(err, &part):
+		return nil, fmt.Errorf("key field %q must be a non-empty string or a number", part.Column)
+	case err != nil || !recordkey.Names(m.PrimaryKeys, values):
+		return nil, keyMustName(m, m.PrimaryKeys)
+	}
+	return values, nil
 }
 
-// keyValue reads a key field's value, a non-empty string or a number, as the text of a filter.
-func keyValue(raw json.RawMessage) (string, bool) {
-	var s string
-	if json.Unmarshal(raw, &s) == nil {
-		return s, strings.TrimSpace(s) != ""
+// refOf is the record k names, refused when k gives the key in the wrong form for the model.
+func refOf(m ModelDetail, k recordKey) (recordkey.Ref, error) {
+	id, err := recordID(m, k)
+	if err != nil {
+		return recordkey.Ref{}, err
 	}
-	var n json.Number
-	if json.Unmarshal(raw, &n) == nil && n != "" {
-		return n.String(), true
+	if !m.composite() {
+		return recordkey.Ref{ID: id}, nil
 	}
-	return "", false
+	values, err := compositeKeyValues(m, k.Key)
+	return recordkey.Ref{Key: values}, err
+}
+
+func keyMustName(m ModelDetail, cols []string) error {
+	return fmt.Errorf("key must name %s (the key of %s)", joinAnd(cols), m.Name)
 }
 
 // joinAnd writes names as "a", "a and b" or "a, b and c".

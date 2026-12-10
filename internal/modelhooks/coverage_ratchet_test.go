@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -115,7 +116,7 @@ func TestLifecycleCallsAtTheMaximumHookDepthAreRefused(t *testing.T) {
 	}
 }
 
-func TestKeyColumnIsTheManifestsSingleKeyAndNothingForACompositeOne(t *testing.T) {
+func TestKeyColumnsAreTheManifestsKeyInOrder(t *testing.T) {
 	shapes := func(table string) (TableShape, bool) {
 		switch table {
 		case "posts":
@@ -127,18 +128,19 @@ func TestKeyColumnIsTheManifestsSingleKeyAndNothingForACompositeOne(t *testing.T
 	}
 	h := &hookHandler{opts: Options{AfterRows: &AfterRows{Shapes: func(*http.Request) ShapeFunc { return shapes }}}}
 	r := httptest.NewRequest(http.MethodPost, "/rpc/publish", nil)
-	if got := h.keyColumn(r, "posts"); got != "id" {
-		t.Fatalf("keyColumn(posts) = %q", got)
+	if got := h.keyColumns(r, "posts"); !slices.Equal(got, []string{"id"}) {
+		t.Fatalf("keyColumns(posts) = %q", got)
 	}
-	for _, table := range []string{"links", "unknown"} {
-		if got := h.keyColumn(r, table); got != "" {
-			t.Errorf("keyColumn(%s) = %q, want none", table, got)
-		}
+	if got := h.keyColumns(r, "links"); !slices.Equal(got, []string{"a", "b"}) {
+		t.Errorf("keyColumns(links) = %q", got)
 	}
-	if got := h.publishFilter(r, publishArgs{table: "posts", recordID: "p 1"}); got != "id=eq.p+1" {
+	if got := h.keyColumns(r, "unknown"); len(got) != 0 {
+		t.Errorf("keyColumns(unknown) = %q, want none", got)
+	}
+	if got := publishFilter([]string{"id"}, publishArgs{table: "posts", recordID: "p 1"}); got != "id=eq.p+1" {
 		t.Fatalf("publishFilter = %q", got)
 	}
-	if got := h.publishFilter(r, publishArgs{table: "links", recordID: "x"}); got != "" {
+	if got := publishFilter([]string{"a", "b"}, publishArgs{table: "links", recordID: "x"}); got != "" {
 		t.Fatalf("publishFilter = %q, want none without a single key", got)
 	}
 }
@@ -295,7 +297,7 @@ func TestDraftsRefusesWhatItCannotReadSafely(t *testing.T) {
 		{"the draft is too large", loaderWith("http://rest", respond(200, big)), "larger than a hook can be shown"},
 	}
 	for _, tc := range cases {
-		_, err := tc.loader.Load(callerRequest(), "posts", "p1", nil)
+		_, err := tc.loader.Load(callerRequest(), "posts", RecordRef{ID: "p1"}, nil)
 		if err == nil || errors.Is(err, ErrNoDraft) || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s: err = %v, want a failure naming %q", tc.name, err, tc.want)
 		}
@@ -310,7 +312,7 @@ func TestDraftsWithoutASchemaOrTokenSendsNeitherHeader(t *testing.T) {
 			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`[{"data":{"a":1}}]`))}, nil
 		}))
 	anonymous := httptest.NewRequest(http.MethodPost, "/rpc/publish", nil)
-	if _, err := loader.Load(anonymous, "posts", "p1", nil); err != nil {
+	if _, err := loader.Load(anonymous, "posts", RecordRef{ID: "p1"}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if seen.Header.Get("Authorization") != "" || seen.Header.Get("Accept-Profile") != "" {

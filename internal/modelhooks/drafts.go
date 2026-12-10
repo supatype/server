@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/supatype/server/internal/recordkey"
 )
 
 // versionsSuffix is what the schema engine appends to a model's table for its snapshot table.
@@ -27,8 +29,12 @@ var ErrNoDraft = errors.New("no version to publish")
 // a caller could have a hook shown a draft they are not allowed to see.
 type DraftLoader interface {
 	// Load returns the snapshot's data for recordID: the version named, else the newest.
-	Load(req *http.Request, table, recordID string, version *int) (json.RawMessage, error)
+	Load(req *http.Request, table string, ref RecordRef, version *int) (json.RawMessage, error)
 }
+
+// RecordRef names the record a draft belongs to: ID for a model with a one-field key, Key (by key
+// column) for a model with several.
+type RecordRef = recordkey.Ref
 
 // PostgRESTDrafts is a DraftLoader that reads the model's snapshot table through PostgREST.
 type PostgRESTDrafts struct {
@@ -52,15 +58,17 @@ type snapshotRows []struct {
 
 // Load reads the snapshot as the caller: their bearer token, so the snapshot table's own policy
 // decides what they may see, as it does for the publish function that reads the same row.
-func (d *PostgRESTDrafts) Load(req *http.Request, table, recordID string, version *int) (json.RawMessage, error) {
+func (d *PostgRESTDrafts) Load(req *http.Request, table string, ref RecordRef, version *int) (json.RawMessage, error) {
 	base := strings.TrimRight(d.restBase(req), "/")
 	if base == "" {
 		return nil, errors.New("no PostgREST URL")
 	}
-	q := url.Values{
-		"select":    {"data"},
-		"record_id": {"eq." + recordID},
+	q := ref.SnapshotQuery()
+	if len(q) == 0 {
+		// A key with no column would select every record's draft.
+		return nil, errors.New("no key to read the draft by")
 	}
+	q.Set("select", "data")
 	if version != nil {
 		q.Set("version", "eq."+strconv.Itoa(*version))
 	} else {

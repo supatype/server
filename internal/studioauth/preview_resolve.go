@@ -70,11 +70,12 @@ func PreviewResolveAPI(c Config) http.Handler {
 		}
 
 		token, err := signPreviewToken(c.JWTSecret, previewClaims{
-			Scope:    PreviewScope(link.Scope),
-			Model:    link.Model,
-			RecordID: link.RecordID,
-			Epoch:    epoch,
-			Expires:  expires,
+			Scope:     PreviewScope(link.Scope),
+			Model:     link.Model,
+			RecordID:  link.RecordID,
+			RecordKey: link.RecordKey,
+			Epoch:     epoch,
+			Expires:   expires,
 		})
 		if err != nil {
 			WriteErrorBody(w, http.StatusInternalServerError, "could not sign the token")
@@ -108,14 +109,13 @@ func listPreviewLinksForRecord(w http.ResponseWriter, req *http.Request, c Confi
 	}
 
 	model := strings.TrimSpace(req.URL.Query().Get("model"))
-	recordID := strings.TrimSpace(req.URL.Query().Get("recordId"))
-	if model == "" || recordID == "" {
-		WriteErrorBody(w, http.StatusBadRequest,
-			"a model and a recordId are required")
+	ref, ok := recordOrRefuse(w, model, req.URL.Query().Get("recordId"),
+		json.RawMessage(strings.TrimSpace(req.URL.Query().Get("recordKey"))), "a model and a recordId or recordKey are required")
+	if !ok {
 		return
 	}
 
-	links, err := listPreviewLinks(req.Context(), c, model, recordID)
+	links, err := listPreviewLinks(req.Context(), c, model, ref.stored())
 	if err != nil {
 		WriteErrorBody(w, http.StatusServiceUnavailable,
 			"could not read the preview links")

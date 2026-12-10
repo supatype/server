@@ -34,7 +34,6 @@ func compositeRig(t *testing.T, up *fakeUpstream) *dataRig {
 const (
 	idRefusal      = "membership is keyed on org and seat: pass key, not id"
 	keyRefusal     = "key must name org and seat (the key of membership)"
-	draftsRefusal  = "drafts on a model keyed on several fields are not supported by this tool yet"
 	membershipPath = "/studio/proxy/rest/v1/memberships?org=eq.acme&seat=eq.3"
 )
 
@@ -135,34 +134,137 @@ func TestOneFieldKeyRefusesAKeyObject(t *testing.T) {
 	}
 }
 
-// The drafts tools address a record by one key field, so on a composite model they refuse.
-func TestDraftsToolsRefuseACompositeModel(t *testing.T) {
-	tools := map[string]args{
-		"save_draft":    {"values": args{"role": "x"}},
-		"publish":       {},
-		"unpublish":     {},
-		"preview_link":  {},
-		"list_versions": {},
-		"update_record": {"values": args{"role": "x"}, "key": args{"org": "acme", "seat": 3}},
-		"create_record": {"values": args{"org": "acme", "seat": 3}},
+const (
+	slotIDRefusal  = "slot is keyed on org and seat: pass key, not id"
+	slotKeyRefusal = "key must name org and seat (the key of slot)"
+	rpcPath        = "/studio/proxy/rest/v1/rpc/"
+)
+
+var supatypeProfile = map[string]string{"Content-Profile": "supatype"}
+
+// The drafts tools address a record of a composite model by a key object that names every key field,
+// and send it as record_key beside no record_id.
+func TestDraftsToolsSendRecordKeyForACompositeModel(t *testing.T) {
+	key := args{"org": "acme", "seat": 3}
+	cases := []struct {
+		tool  string
+		extra args
+		path  string
+		body  string
+	}{
+		{"save_draft", args{"values": args{"role": "x"}}, rpcPath + "create_draft", `{"model_table":"slots","record_key":{"org":"acme","seat":"3"},"data":{"role":"x"}}`},
+		{"update_record", args{"values": args{"role": "x"}}, rpcPath + "create_draft", `{"model_table":"slots","record_key":{"org":"acme","seat":"3"},"data":{"role":"x"}}`},
+		{"publish", args{}, rpcPath + "publish", `{"model_table":"slots","record_key":{"org":"acme","seat":"3"}}`},
+		{"publish", args{"version": 3, "locales": []string{"en"}}, rpcPath + "publish", `{"model_table":"slots","record_key":{"org":"acme","seat":"3"},"version":3,"locales":["en"]}`},
+		{"unpublish", args{"locales": []string{"fr"}}, rpcPath + "unpublish", `{"model_table":"slots","record_key":{"org":"acme","seat":"3"},"locales":["fr"]}`},
 	}
-	for tool, extra := range tools {
-		t.Run(tool, func(t *testing.T) {
-			up := &fakeUpstream{}
-			in := args{"model": "slot", "id": "acme"}
-			for k, v := range extra {
+	for _, tc := range cases {
+		t.Run(tc.tool, func(t *testing.T) {
+			up := (&fakeUpstream{}).reply(200, `{}`)
+			in := args{"model": "slot", "key": key}
+			for k, v := range tc.extra {
 				in[k] = v
 			}
-			if tool == "update_record" || tool == "create_record" {
-				delete(in, "id")
-			}
-			if msg := compositeRig(t, up).fails(t, tool, in); !strings.Contains(msg, draftsRefusal) {
-				t.Errorf("message = %q, want it to contain %q", msg, draftsRefusal)
-			}
-			if up.count() != 0 {
-				t.Fatalf("%s sent %d requests on a composite drafts model: %+v", tool, up.count(), up.requests)
-			}
+			compositeRig(t, up).ok(t, tc.tool, in)
+			wantRequest{method: "POST", mode: "studio", path: tc.path, header: supatypeProfile, body: tc.body}.check(t, up.only(t))
 		})
+	}
+}
+
+func TestPreviewLinkSendsRecordKeyForACompositeModel(t *testing.T) {
+	up := (&fakeUpstream{}).reply(200, `{"code":"c"}`)
+	compositeRig(t, up).ok(t, "preview_link", args{"model": "slot", "key": args{"seat": "3", "org": "acme"}, "ttl": 60})
+	wantRequest{
+		method: "POST", path: "/admin/preview-links",
+		body: `{"model":"slots","recordKey":{"org":"acme","seat":"3"},"scope":"record","ttl":60}`,
+	}.check(t, up.only(t))
+}
+
+func TestListVersionsFiltersOnEveryRecordColumnOfACompositeModel(t *testing.T) {
+	up := (&fakeUpstream{}).reply(200, `[{"id":"v1","version":1}]`)
+	out := compositeRig(t, up).ok(t, "list_versions", args{"model": "slot", "key": args{"org": "acme", "seat": 3}})
+	wantRequest{
+		method: "GET", mode: "studio",
+		path: "/studio/proxy/rest/v1/slots_versions?order=version.desc&record_org=eq.acme&record_seat=eq.3" +
+			"&select=id%2Cversion%2Cstatus%2Ccreated_at%2Ccreated_by%2Cpublished_locales%2Cscheduled_locales",
+	}.check(t, up.only(t))
+	if string(out["versions"]) != `[{"id":"v1","version":1}]` {
+		t.Errorf("output = %s", out)
+	}
+}
+
+func TestCreateRecordOnACompositeDraftsModelAnswersItsRecordKey(t *testing.T) {
+	up := (&fakeUpstream{}).reply(200, `{"record_key":{"org":"acme","seat":3},"version":1}`)
+	out := compositeRig(t, up).ok(t, "create_record", args{"model": "slot", "values": args{"org": "acme", "seat": 3}})
+	wantRequest{
+		method: "POST", mode: "studio", path: rpcPath + "create_record", header: supatypeProfile,
+		body: `{"model_table":"slots","data":{"org":"acme","seat":3}}`,
+	}.check(t, up.only(t))
+	if string(out["record_key"]) != `{"org":"acme","seat":3}` || string(out["status"]) != `"draft"` {
+		t.Errorf("output = %s", out)
+	}
+	if _, has := out["record_id"]; has {
+		t.Errorf("a composite create answered a record_id: %s", out)
+	}
+	if !strings.Contains(string(out["note"]), "publish with this record_key") {
+		t.Errorf("note = %s", out["note"])
+	}
+}
+
+func TestSaveDraftOnACompositeModelAnswersTheKeyItWasGiven(t *testing.T) {
+	up := (&fakeUpstream{}).reply(200, `{}`)
+	out := compositeRig(t, up).ok(t, "save_draft", args{"model": "slot", "key": args{"org": "acme", "seat": 3}, "values": args{"role": "x"}})
+	if string(out["record_key"]) != `{"org":"acme","seat":3}` {
+		t.Errorf("output = %s", out)
+	}
+	if _, has := out["record_id"]; has {
+		t.Errorf("a composite save answered a record_id: %s", out)
+	}
+}
+
+func TestACreateAnswerThatNamesNoRecordIsRefused(t *testing.T) {
+	for _, tc := range []struct{ name, model, body string }{{"composite", "slot", `{"version":1}`}, {"one field", "post", `{"version":1}`}} {
+		up := (&fakeUpstream{}).reply(200, tc.body)
+		msg := compositeRig(t, up).fails(t, "create_record", args{"model": tc.model, "values": args{"title": "T", "org": "a", "seat": 1}})
+		if !strings.Contains(msg, "did not say its record_id or record_key") {
+			t.Errorf("%s: message = %q", tc.name, msg)
+		}
+	}
+}
+
+// A key that does not fit the model is refused before anything is sent, in every drafts tool.
+func TestDraftsToolsRefuseARecordNamedTheWrongWay(t *testing.T) {
+	tools := []string{"save_draft", "publish", "unpublish", "preview_link", "list_versions", "update_record"}
+	for _, tool := range tools {
+		for name, tc := range map[string]struct {
+			model string
+			in    args
+			want  string
+		}{
+			"an id on a composite model":   {"slot", args{"id": "acme"}, slotIDRefusal},
+			"a partial key":                {"slot", args{"key": args{"org": "acme"}}, slotKeyRefusal},
+			"an extra key part":            {"slot", args{"key": args{"org": "acme", "seat": 3, "role": "x"}}, slotKeyRefusal},
+			"no key at all":                {"slot", args{}, slotKeyRefusal},
+			"a key on a one-field model":   {"post", args{"key": args{"id": "p1"}}, "post is keyed on id: pass id, not key"},
+			"neither on a one-field model": {"post", args{}, "id is required"},
+		} {
+			t.Run(tool+"/"+name, func(t *testing.T) {
+				up := &fakeUpstream{}
+				in := args{"model": tc.model}
+				if tool == "save_draft" || tool == "update_record" {
+					in["values"] = args{"role": "x", "title": "t"}
+				}
+				for k, v := range tc.in {
+					in[k] = v
+				}
+				if msg := compositeRig(t, up).fails(t, tool, in); !strings.Contains(msg, tc.want) {
+					t.Errorf("message = %q, want it to contain %q", msg, tc.want)
+				}
+				if up.count() != 0 {
+					t.Fatalf("%s sent %d requests: %+v", tool, up.count(), up.requests)
+				}
+			})
+		}
 	}
 }
 

@@ -46,15 +46,14 @@ func TestByKeyToolsFilterOnEveryKeyColumn(t *testing.T) {
 	}
 }
 
-// The publish function takes one record_id, so a model keyed on several columns cannot be
-// published yet. It is refused rather than sent with the first key column.
-func TestPublishRefusesAModelKeyedOnSeveralColumns(t *testing.T) {
+// The publish function names a model keyed on several columns by record_key, so every key column
+// is sent and none is dropped. The first column alone would publish another record.
+func TestPublishSendsEveryKeyColumnOfACompositeModel(t *testing.T) {
 	up, last := rows(200, `{}`)
-	_, err := runTool(t, up, publishSpec, compositePage(t), `{"org":"acme","seat":"3"}`)
-	if err == nil || !strings.Contains(err.Error(), "drafts on a model keyed on several fields are not supported by this tool yet") {
-		t.Fatalf("err = %v, want a refusal naming the composite key", err)
+	if _, err := runTool(t, up, publishSpec, compositePage(t), `{"org":"acme","seat":"3"}`); err != nil {
+		t.Fatal(err)
 	}
-	if last.Path != "" {
-		t.Errorf("publish sent %s for a composite key", last.Path)
+	if want := `{"model_table":"page","record_key":{"org":"acme","seat":"3"}}`; string(last.Body) != want {
+		t.Errorf("body = %s, want %s", last.Body, want)
 	}
 }

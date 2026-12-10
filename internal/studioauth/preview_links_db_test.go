@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"strings"
 	"testing"
@@ -1045,5 +1046,65 @@ func TestListingReportsARowItCannotRead(t *testing.T) {
 	links, err := listPreviewLinks(context.Background(), c, "Post", "r-1")
 	if err == nil {
 		t.Fatalf("listing read an unreadable row and returned %+v", links)
+	}
+}
+
+// A link to a record of a model keyed on several fields, through the API and the store: minted by key,
+// listed by the same key written another way, and resolved to a token whose claim names the key.
+func TestPreviewLinkForACompositeRecordEndToEnd(t *testing.T) {
+	resources := previewResources(t)
+	pool, err := resources.AdminPool()
+	if err != nil {
+		t.Fatalf("admin pool: %v", err)
+	}
+	previewTables(t, pool)
+	c := previewCallerConfig(t, resources, previewConfig(`["admin","editor"]`, true))
+
+	code, body := previewCall(PreviewAPI(c), previewAdminSub, http.MethodPost, "/admin/preview-links",
+		`{"model":"memberships","recordKey":{"seat":3,"org":"acme"}}`)
+	if code != http.StatusOK {
+		t.Fatalf("mint: %d %s", code, body)
+	}
+	var minted previewResponse
+	if err := json.Unmarshal([]byte(body), &minted); err != nil || minted.RecordID != "" ||
+		minted.RecordKey["org"] != "acme" || minted.RecordKey["seat"] != "3" {
+		t.Fatalf("mint response = %s, %v, want recordKey as text and no recordId", body, err)
+	}
+	var stored string
+	if err := pool.QueryRow(context.Background(), `SELECT record_id FROM _supatype.preview_links WHERE id = $1`, minted.ID).Scan(&stored); err != nil ||
+		stored != `{"org":"acme","seat":"3"}` {
+		t.Fatalf("stored record_id = %q, %v, want the canonical key text", stored, err)
+	}
+
+	code, body = previewCall(PreviewAPI(c), previewAdminSub, http.MethodGet,
+		"/admin/preview-links?model=memberships&recordKey="+url.QueryEscape(`{"org":"acme","seat":"3"}`), "")
+	var listed struct {
+		Links []PreviewLink `json:"links"`
+	}
+	if code != http.StatusOK || json.Unmarshal([]byte(body), &listed) != nil || len(listed.Links) != 1 ||
+		listed.Links[0].RecordKey["seat"] != "3" || listed.Links[0].RecordID != "" {
+		t.Fatalf("list: %d %s, want the one link with its recordKey", code, body)
+	}
+
+	code, body = previewCall(PreviewResolveAPI(c), "", http.MethodPost, "/preview-links/resolve",
+		`{"code":"`+minted.Code+`"}`)
+	var resolved struct {
+		Token string `json:"token"`
+	}
+	if code != http.StatusOK || json.Unmarshal([]byte(body), &resolved) != nil {
+		t.Fatalf("resolve: %d %s", code, body)
+	}
+	// Verified against the secret this config signs with: the shared parse helper uses its own literal.
+	verified, err := jwt.Parse(resolved.Token,
+		func(*jwt.Token) (interface{}, error) { return []byte(testSecret), nil },
+		jwt.WithoutClaimsValidation())
+	if err != nil {
+		t.Fatalf("the exchanged token does not verify: %v", err)
+	}
+	claims, _ := verified.Claims.(jwt.MapClaims)
+	preview, _ := claims["preview"].(map[string]interface{})
+	key, _ := preview["record_key"].(map[string]interface{})
+	if _, has := preview["record_id"]; has || key["org"] != "acme" || key["seat"] != "3" {
+		t.Errorf("claim = %v, want record_key and no record_id", preview)
 	}
 }

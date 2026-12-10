@@ -81,9 +81,12 @@ const (
 )
 
 type previewRequest struct {
-	Model    string       `json:"model"`
-	RecordID string       `json:"recordId"`
-	Scope    PreviewScope `json:"scope"`
+	Model    string `json:"model"`
+	RecordID string `json:"recordId"`
+	// RecordKey names a record of a model keyed on several fields, by key field. Sent in place of
+	// recordId, never beside it.
+	RecordKey json.RawMessage `json:"recordKey"`
+	Scope     PreviewScope    `json:"scope"`
 	// TTL in seconds. Zero means the project's default; anything above the
 	// ceiling for this scope is refused rather than quietly clamped, because a
 	// caller who asked for a week and got fifteen minutes should be told.
@@ -99,6 +102,8 @@ type previewResponse struct {
 	Scope     string `json:"scope"`
 	Model     string `json:"model,omitempty"`
 	RecordID  string `json:"recordId,omitempty"`
+	// RecordKey is RecordID for a model keyed on several fields.
+	RecordKey map[string]string `json:"recordKey,omitempty"`
 }
 
 func mintPreviewLink(w http.ResponseWriter, req *http.Request, c Config) {
@@ -130,10 +135,9 @@ func mintPreviewLink(w http.ResponseWriter, req *http.Request, c Config) {
 		return
 	}
 
+	var ref recordRef
 	if scope == PreviewScopeRecord {
-		if strings.TrimSpace(body.Model) == "" || strings.TrimSpace(body.RecordID) == "" {
-			WriteErrorBody(w, http.StatusBadRequest,
-				"a record link needs a model and a recordId")
+		if ref, ok = recordOrRefuse(w, body.Model, body.RecordID, body.RecordKey, "a record link needs a model and a recordId or recordKey"); !ok {
 			return
 		}
 	}
@@ -164,8 +168,7 @@ func mintPreviewLink(w http.ResponseWriter, req *http.Request, c Config) {
 
 	link := PreviewLink{ID: id, Scope: string(scope), CreatedBy: sub}
 	if scope == PreviewScopeRecord {
-		link.Model = body.Model
-		link.RecordID = body.RecordID
+		link.Model, link.RecordID, link.RecordKey = body.Model, ref.ID, ref.Key
 	}
 	if err := storePreviewLink(req.Context(), c, link, hashPreviewSecret(secret), epoch, expires); err != nil {
 		// Fail loudly rather than returning a code nothing can resolve, which would read to its
@@ -181,8 +184,7 @@ func mintPreviewLink(w http.ResponseWriter, req *http.Request, c Config) {
 		Scope:     string(scope),
 	}
 	if scope == PreviewScopeRecord {
-		response.Model = body.Model
-		response.RecordID = body.RecordID
+		response.Model, response.RecordID, response.RecordKey = body.Model, ref.ID, ref.Key
 	}
 	utilities.WriteJSON(w, http.StatusOK, response)
 }
@@ -263,12 +265,13 @@ type previewError struct{ message string }
 func (e *previewError) Error() string { return e.message }
 
 type previewClaims struct {
-	Scope    PreviewScope
-	Model    string
-	RecordID string
-	Epoch    int
-	IssuedBy string
-	Expires  time.Time
+	Scope     PreviewScope
+	Model     string
+	RecordID  string
+	RecordKey map[string]string
+	Epoch     int
+	IssuedBy  string
+	Expires   time.Time
 }
 
 // signPreviewToken builds the JWT the generated policies read.
@@ -283,7 +286,11 @@ func signPreviewToken(secret string, claims previewClaims) (string, error) {
 	}
 	if claims.Scope == PreviewScopeRecord {
 		preview["model"] = claims.Model
-		preview["record_id"] = claims.RecordID
+		if claims.RecordKey != nil {
+			preview["record_key"] = claims.RecordKey
+		} else {
+			preview["record_id"] = claims.RecordID
+		}
 	}
 
 	payload := jwt.MapClaims{

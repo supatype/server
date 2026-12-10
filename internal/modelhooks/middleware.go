@@ -409,9 +409,9 @@ type afterBody struct {
 }
 
 // writeFilter is the PostgREST filter a hook is told the write was aimed at: the request's own, or
-// the one a publish names the record by.
+// the one a managed call names the record by.
 func writeFilter(req *http.Request, target Target) string {
-	if target.publish {
+	if target.named {
 		return target.filter
 	}
 	return req.URL.RawQuery
@@ -433,9 +433,9 @@ func buildPayload(req *http.Request, target Target, body []byte, filter string, 
 	case OpDelete:
 		p.Filter = filter
 	}
-	// A publish whose record cannot be named by key has no filter, and previous() with no filter
+	// A managed call whose record cannot be named by key has no filter, and previous() with no filter
 	// would hand the hook the table rather than the record, so it gets none.
-	if opts.Callback != nil && !(target.publish && filter == "") {
+	if opts.Callback != nil && !(target.named && filter == "") {
 		p.PreviousPath = opts.Callback.Path(req, target.Operation, target.Table, filter)
 	}
 	return p

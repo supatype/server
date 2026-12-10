@@ -567,3 +567,100 @@ func TestTheProxyGuardStaysWithoutTheMarker(t *testing.T) {
 		}
 	}
 }
+
+const incrementPath = "/rest/v1/rpc/increment"
+
+func incrementBody(table, deltas string) string {
+	return `{"model_table":"` + table + `","record_id":"7","deltas":` + deltas + `,"returning":true}`
+}
+
+func TestStudioIncrementOfAProtectedColumnIsRefusedAndNotForwarded(t *testing.T) {
+	for _, column := range []string{"created_by", "id", "created_at", "updated_at"} {
+		up := &guardUpstream{}
+		rec := guardSendWith(t, up, http.MethodPost, incrementPath, incrementBody("todo", `{"`+column+`":1}`), inFunctionSchema)
+		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), column) {
+			t.Errorf("%s: got %d %s, want a 400 naming it", column, rec.Code, rec.Body)
+		}
+		if len(up.calls) != 0 {
+			t.Errorf("%s: the increment was forwarded: %v", column, up.calls)
+		}
+	}
+}
+
+func TestStudioIncrementOfAnUnprotectedColumnPassesWithTheBodyIntact(t *testing.T) {
+	up := &guardUpstream{}
+	body := incrementBody("todo", `{"views": 2,  "likes":-1}`)
+	if rec := guardSendWith(t, up, http.MethodPost, incrementPath, body, inFunctionSchema); rec.Code != http.StatusOK {
+		t.Fatalf("got %d %s", rec.Code, rec.Body)
+	}
+	if len(up.calls) != 1 || up.calls[0].body != body {
+		t.Errorf("want the call forwarded once as sent, got %v", up.calls)
+	}
+	up = &guardUpstream{}
+	other := incrementBody("page", `{"slug":1}`)
+	if rec := guardSendWith(t, up, http.MethodPost, incrementPath, other, inFunctionSchema); rec.Code != http.StatusBadRequest {
+		t.Errorf("a protected key on another table: got %d", rec.Code)
+	}
+	up = &guardUpstream{}
+	unlisted := incrementBody("unlisted", `{"id":1}`)
+	if rec := guardSendWith(t, up, http.MethodPost, incrementPath, unlisted, inFunctionSchema); rec.Code != http.StatusOK || len(up.calls) != 1 || up.calls[0].body != unlisted {
+		t.Errorf("an unprotected table: got %d, calls %v", rec.Code, up.calls)
+	}
+}
+
+func TestStudioIncrementMixingProtectedAndOtherColumnsIsRefusedWhole(t *testing.T) {
+	up := &guardUpstream{}
+	rec := guardSendWith(t, up, http.MethodPost, incrementPath, incrementBody("todo", `{"views":1,"created_by":1}`), inFunctionSchema)
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "created_by") || strings.Contains(rec.Body.String(), "views") {
+		t.Errorf("got %d %s, want a 400 naming only created_by", rec.Code, rec.Body)
+	}
+	if len(up.calls) != 0 {
+		t.Errorf("part of a refused call was forwarded: %v", up.calls)
+	}
+}
+
+func TestStudioIncrementRefusesABodyItCannotRead(t *testing.T) {
+	for _, body := range []string{`views,1`, `[1]`, `{"model_table":"todo","deltas":`} {
+		up := &guardUpstream{}
+		if rec := guardSendWith(t, up, http.MethodPost, incrementPath, body, inFunctionSchema); rec.Code != http.StatusBadRequest {
+			t.Errorf("%q: got %d", body, rec.Code)
+		}
+		if len(up.calls) != 0 {
+			t.Errorf("%q: a body the guard could not read was forwarded: %v", body, up.calls)
+		}
+	}
+}
+
+func TestIncrementIsLeftToTheDatabaseOnceItGuardsWrites(t *testing.T) {
+	up := &guardUpstream{}
+	body := incrementBody("todo", `{"created_by":1}`)
+	rec := guardSendConfig(t, up, databaseGuarded(true, true), "", http.MethodPost, incrementPath, body, inFunctionSchema)
+	if rec.Code != http.StatusOK || len(up.calls) != 1 || up.calls[0].body != body {
+		t.Errorf("got %d, calls %v, want the call forwarded once as sent", rec.Code, up.calls)
+	}
+}
+
+func TestOnlyStudioModeIsGuardedForIncrement(t *testing.T) {
+	up := &guardUpstream{}
+	body := incrementBody("todo", `{"created_by":1}`)
+	if rec := guardSendAs(t, up, "editor", "self", http.MethodPost, incrementPath, body, inFunctionSchema); rec.Code != http.StatusOK || len(up.calls) != 1 {
+		t.Errorf("self mode: got %d, calls %v", rec.Code, up.calls)
+	}
+}
+
+func TestStudioIncrementReadsItsKeysExactly(t *testing.T) {
+	for name, body := range map[string]string{
+		"a later table in another case":    `{"model_table":"todo","MODEL_TABLE":"unlisted","record_id":"7","deltas":{"created_by":1}}`,
+		"an earlier table in another case": `{"MODEL_TABLE":"unlisted","model_table":"todo","record_id":"7","deltas":{"created_by":1}}`,
+		"deltas in another case":           `{"model_table":"todo","record_id":"7","Deltas":{"views":1},"deltas":{"created_by":1}}`,
+	} {
+		up := &guardUpstream{}
+		rec := guardSendWith(t, up, http.MethodPost, incrementPath, body, inFunctionSchema)
+		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "created_by") {
+			t.Errorf("%s: got %d %s, want a 400 naming created_by", name, rec.Code, rec.Body)
+		}
+		if len(up.calls) != 0 {
+			t.Errorf("%s: the increment was forwarded: %v", name, up.calls)
+		}
+	}
+}

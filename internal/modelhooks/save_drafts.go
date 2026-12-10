@@ -2,10 +2,10 @@ package modelhooks
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 
-	"github.com/sirupsen/logrus"
 	"github.com/supatype/server/internal/utilities"
 )
 
@@ -36,20 +36,23 @@ func asksToPublish(raw json.RawMessage) bool {
 // refuseSaveAndPublish reports whether the call was refused: a save_drafts that publishes a model
 // that has a before-change hook or any field validator. The answer has been written when it was.
 func (h *hookHandler) refuseSaveAndPublish(w http.ResponseWriter, req *http.Request) bool {
-	declared, fields := declaredFor(req, h.opts.Hooks, h.opts.Validators)
-	if len(declared) == 0 && len(fields) == 0 {
-		return false
-	}
-	log := logrus.WithFields(logrus.Fields{"component": "model_hook", "operation": string(OpUpdate), "via": "rpc/save_drafts"})
-	body, ok := readBody(w, req, h.maxBody, log)
+	call, ok := h.openManagedCall(w, req, "rpc/save_drafts")
 	if !ok {
 		return true
 	}
-	restore(req, body)
-	var raw map[string]json.RawMessage
-	if err := json.Unmarshal(body, &raw); err != nil || raw == nil {
-		// Unreadable here is unreadable to the function too, which refuses it for its own reasons.
+	if call == nil {
 		return false
+	}
+	declared, fields, log := call.declared, call.fields, call.log
+	// A call this server cannot read is one it cannot check, and a publish inside it must not skip the hooks.
+	err := checkCallEnvelope(req)
+	var raw map[string]json.RawMessage
+	if err == nil && (json.Unmarshal(call.body, &raw) != nil || raw == nil) {
+		err = errors.New("save_drafts arguments must be a JSON object")
+	}
+	if err != nil {
+		refuseUnreadable(w, log, "save_drafts arguments", err)
+		return true
 	}
 	if !asksToPublish(raw["publish"]) {
 		return false

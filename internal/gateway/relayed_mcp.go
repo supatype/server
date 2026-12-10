@@ -35,8 +35,9 @@ import (
 // Everything else about the call is judged as for any user token: signature, expiry, the Studio role.
 //
 // The same admission carries the token the control plane mints for an elevated call made for a person with
-// no linked project user (role service_role, no project user): studioauth.relayedElevatedAccess admits it
-// as an administrator, and only in the elevated acting mode.
+// no linked project user (role supatype_mcp_elevated, which no upstream knows): studioauth.relayedElevatedAccess
+// admits it with the project role its mcp_role claim names, only when that role may elevate, and only in
+// the elevated acting mode.
 
 // markRelayed returns r with the relayed admission recorded when r is a proven relayed call.
 func (g tokenGuard) markRelayed(r *http.Request) *http.Request {
@@ -67,10 +68,10 @@ func (g tokenGuard) relayMarked(token string) bool {
 	if !tokenaud.SignedWith(token, g.secret) {
 		return false
 	}
+	// SignedWith has just parsed and verified this token, so reading its claims cannot fail here; on any
+	// surprise the claims stay empty and the token reads as unmarked.
 	claims := jwt.MapClaims{}
-	if _, _, err := jwt.NewParser().ParseUnverified(token, claims); err != nil {
-		return false
-	}
+	_, _, _ = jwt.NewParser().ParseUnverified(token, claims)
 	marked, _ := claims[mcpproof.RelayClaim].(bool)
 	return marked
 }

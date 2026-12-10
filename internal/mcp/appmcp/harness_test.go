@@ -106,7 +106,7 @@ func (g *fakeGateway) serve(w http.ResponseWriter, r *http.Request) {
 	body, _ := io.ReadAll(r.Body)
 	token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 	proof := mcpproof.Verify(gatewayKey, r.Header.Get(mcpproof.Header),
-		mcpproof.Call{Method: r.Method, Target: r.URL.RequestURI(), Tenant: r.Header.Get(modes.TenantHeader), Token: token}, time.Now())
+		mcpproof.Call{Method: r.Method, Target: r.URL.RequestURI(), Tenant: r.Header.Get(modes.TenantHeader), Token: token, Body: body}, time.Now())
 	g.mu.Lock()
 	g.reqs = append(g.reqs, gwRequest{Method: r.Method, URI: r.URL.RequestURI(), Auth: token, Body: string(body), Header: r.Header.Clone(), Proved: proof})
 	g.mu.Unlock()

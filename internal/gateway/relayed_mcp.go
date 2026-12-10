@@ -20,7 +20,8 @@ import (
 //   - the route is one the Studio MCP makes (isMCPRoute), and its path is already in normal form:
 //     no dot segment, no escape, no backslash, so what is matched is what any hop will resolve;
 //   - the call carries a proof that verifies under this gateway's key for exactly this method,
-//     target, tenant and bearer, which fails for another tenant's key or another tenant header;
+//     target, tenant, bearer and body (read once and put back, so the upstream gets the same bytes),
+//     that has not been used before, which fails for another tenant's key or another tenant header;
 //   - the token's claims carry the marker (checked after the signature, in studioauth).
 //
 // Everything else about the call is judged as for any user token: signature, expiry, the Studio role.
@@ -31,10 +32,7 @@ func (g tokenGuard) markRelayed(r *http.Request) *http.Request {
 	if bearer == "" || !relayableRoute(r) {
 		return r
 	}
-	call := mcpproof.Call{
-		Method: r.Method, Target: r.URL.RequestURI(), Tenant: r.Header.Get(modes.TenantHeader), Token: bearer,
-	}
-	if !mcpproof.Verify(g.mcpKey, r.Header.Get(mcpproof.Header), call, g.now()) {
+	if !mcpproof.VerifyRequest(g.replay, g.mcpKey, r, r.Header.Get(modes.TenantHeader), bearer, g.now()) {
 		return r
 	}
 	return r.WithContext(mcpproof.WithRelayed(r.Context(), bearer))

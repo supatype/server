@@ -4,6 +4,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -40,6 +41,8 @@ type hit struct {
 	header   http.Header
 	// requestURI is the request line's target as the upstream received it, escapes and all.
 	requestURI string
+	// body is the request body as the upstream received it.
+	body string
 }
 
 // rig is the outer mux wired to fake upstreams, one per service.
@@ -90,7 +93,9 @@ func newRigWith(t *testing.T, mode string, manifest *proxy.RouteManifest, depOpt
 
 	fake := func(name string) *httptest.Server {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			body, _ := io.ReadAll(req.Body)
 			r.record(hit{
+				body:       string(body),
 				upstream:   name,
 				method:     req.Method,
 				path:       req.URL.Path,

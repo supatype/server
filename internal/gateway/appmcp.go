@@ -49,6 +49,8 @@ type appMCP struct {
 	issuer   string
 	anonKey  string
 	proofKey string
+	// replay refuses a second use of a proof; it is per process, so per gateway replica.
+	replay *mcpproof.ReplayCache
 	// origins are the project's own origins: the issuer's and each verified custom domain's. An app
 	// audience is accepted only on one of them.
 	origins map[string]struct{}
@@ -81,6 +83,7 @@ func newAppMCP(d *Deps) *appMCP {
 		issuer:      d.MCPIssuer,
 		anonKey:     strings.TrimSpace(d.Config.AnonKey),
 		proofKey:    d.Config.MCPGatewayKey.Reveal(),
+		replay:      mcpproof.NewReplayCache(0),
 		origins:     origins.Set(d.MCPHosts, issuerOrigin(d.MCPIssuer)),
 		appOrigins:  appOriginsOf(d.MCPHosts, issuerOrigin(d.MCPIssuer)),
 		manifestFor: d.ManifestFor,
@@ -277,10 +280,7 @@ func joinQuery(existing, added string) string {
 // proofValid reports whether r carries the MCP's proof for exactly this call, for a route that takes no
 // bearer and so is not judged by the audience guard.
 func (a *appMCP) proofValid(r *http.Request) bool {
-	call := mcpproof.Call{
-		Method: r.Method, Target: r.URL.RequestURI(), Tenant: r.Header.Get(modes.TenantHeader), Token: bearerToken(r),
-	}
-	return mcpproof.Verify(a.proofKey, r.Header.Get(mcpproof.Header), call, a.now())
+	return mcpproof.VerifyRequest(a.replay, a.proofKey, r, r.Header.Get(modes.TenantHeader), bearerToken(r), a.now())
 }
 
 func writeAppOff(w http.ResponseWriter) {

@@ -29,6 +29,16 @@ func VerifyRequest(cache *ReplayCache, key string, r *http.Request, tenant, toke
 	return VerifyOnce(cache, key, header, c, now)
 }
 
+// VerifyRequestV2 is VerifyRequest for a caller that accepts only a v2 proof: one with a nonce and a body
+// hash. A legacy v1 proof is refused before anything is read or remembered. Relayed admission uses it, as a
+// relayed call may carry a body and a write, which v1 does not cover.
+func VerifyRequestV2(cache *ReplayCache, key string, r *http.Request, tenant, token string, now time.Time) bool {
+	if p, ok := parse(r.Header.Get(Header)); !ok || !p.v2 {
+		return false
+	}
+	return VerifyRequest(cache, key, r, tenant, token, now)
+}
+
 // takeBody reads r.Body in full (up to MaxBodyBytes) and replaces it with a reader over the same bytes.
 func takeBody(r *http.Request) ([]byte, bool) {
 	if r.Body == nil || r.Body == http.NoBody {

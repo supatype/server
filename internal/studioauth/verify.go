@@ -129,6 +129,9 @@ func ResolveAccess(req *http.Request, c Config) Result {
 	if refusal := identityRefusal(req, c, res); refusal != nil {
 		return *refusal
 	}
+	if refusal := relayModeRefusal(req, res); refusal != nil {
+		return *refusal
+	}
 	if relayed, ok := relayedElevatedAccess(req, res); ok {
 		return relayed
 	}

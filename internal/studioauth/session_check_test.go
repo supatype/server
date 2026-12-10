@@ -104,11 +104,12 @@ func TestResolveAccessSkipsTheSessionCheckOnlyForAProvenRelayedCall(t *testing.T
 		"marked only":         {true, false, false},
 		"admitted only":       {false, true, false},
 	} {
-		claims := jwt.MapClaims{"sub": "u1"}
+		claims := jwt.MapClaims{"sub": "u1", mcpproof.ModeClaim: "studio"}
 		if c.marked {
 			claims[mcpproof.RelayClaim] = true
 		}
 		req := sessionTestRequest(claims)
+		req.Header.Set(ActingModeHeader, "studio")
 		if c.admitted {
 			req = req.WithContext(mcpproof.WithRelayed(req.Context(), extractBearerToken(req)))
 		}

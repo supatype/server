@@ -160,6 +160,10 @@ func (g tokenGuard) middleware(next http.Handler) http.Handler {
 		stripMCPMarkers(r.Header)
 		if !g.carriesForeignToken(r, "") {
 			r = g.markRelayed(r)
+			if g.refusesUnadmittedRelay(r) {
+				refuseRelayMarker(w)
+				return
+			}
 			dropProofUnlessConsumed(r)
 			next.ServeHTTP(w, r)
 			return

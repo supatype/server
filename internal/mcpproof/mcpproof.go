@@ -237,6 +237,19 @@ const ClientIPHeader = "X-Supatype-Client-Ip"
 // gets nothing on its own.
 const RelayClaim = "mcp_relay"
 
+// ModeClaim is the claim that binds a relayed token to the acting mode the control plane resolved for the
+// call, "studio" or "elevated". The gateway refuses a relayed call whose X-Supatype-Acting-Mode header is not
+// that mode, so a token made for one mode cannot be replayed in another.
+const ModeClaim = "mcp_mode"
+
+// RoleClaim carries the project Studio role the control plane resolved for an elevated call made for a
+// person with no linked project user (admin or developer), which the gateway cannot look up for them.
+const RoleClaim = "mcp_role"
+
+// ElevatedRelayRole is the role of that token. No upstream (PostgREST, storage, the SQL runner, the auth
+// admin API) knows it, so the token is no credential anywhere but on a proven relayed call.
+const ElevatedRelayRole = "supatype_mcp_elevated"
+
 type relayedKey struct{}
 
 // WithRelayed records on ctx that the gateway admitted token as a call relayed by the control plane:

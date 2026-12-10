@@ -266,6 +266,10 @@ func publishSpec(ts toolSet, c mcpserver.Caller, m Model) toolSpec {
 			if err != nil {
 				return nil, err
 			}
+			if len(m.Key) != 1 {
+				// The publish function takes one record_id, so only the first key column could be sent.
+				return nil, fmt.Errorf("model %q: drafts on a model keyed on several fields are not supported by this tool yet", m.Model)
+			}
 			p := publishParams{ModelTable: m.Table, RecordID: key[m.Key[0]]}
 			if err := a.decode("locales", &p.Locales); err != nil {
 				return nil, err

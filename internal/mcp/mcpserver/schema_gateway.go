@@ -104,7 +104,6 @@ func detailOf(name string, meta proxy.ModelMeta) ModelDetail {
 	return ModelDetail{
 		ModelSummary: summaryOf(name, meta),
 		Table:        meta.TableName(name),
-		PrimaryKey:   meta.KeyColumn(),
 		Fields:       fields,
-	}
+	}.withKey(meta.KeyColumns())
 }

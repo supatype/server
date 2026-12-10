@@ -232,15 +232,12 @@ func (g writeGuard) refuse(status int, message string) bool {
 
 // tableUnprotected reports whether nothing on the table is protected.
 func tableUnprotected(p studiobootstrap.TableProtection) bool {
-	return len(p.Owners) == 0 && p.Key == "" && len(p.Managed) == 0
+	return len(p.Owners) == 0 && len(p.Keys) == 0 && len(p.Managed) == 0
 }
 
 // protectedColumns are the columns an update may not change, in a stable order.
 func protectedColumns(p studiobootstrap.TableProtection) []string {
-	cols := slices.Concat(p.Owners, p.Managed)
-	if p.Key != "" {
-		cols = append(cols, p.Key)
-	}
+	cols := slices.Concat(p.Owners, p.Managed, p.Keys)
 	slices.Sort(cols)
 	return slices.Compact(cols)
 }

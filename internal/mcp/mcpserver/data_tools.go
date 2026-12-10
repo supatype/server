@@ -124,8 +124,8 @@ func listRecords(ctx context.Context, ts toolSet, c Caller, mode string, in list
 
 type getRecordInput struct {
 	modelRef
-	ID    string `json:"id" jsonschema:"the record's key, the value of the model's primaryKey column (see describe_model)"`
-	Draft bool   `json:"draft,omitempty" jsonschema:"read the draft view, which shows unpublished edits. Only for a model that keeps drafts"`
+	recordKey
+	Draft bool `json:"draft,omitempty" jsonschema:"read the draft view, which shows unpublished edits. Only for a model that keeps drafts"`
 	elevation
 }
 
@@ -137,10 +137,11 @@ func addGetRecord(r registrar) {
 	register(r, toolDef[getRecordInput, recordOutput]{
 		name:        "get_record",
 		title:       "Get a record",
-		description: "Get one record of a model by its key.",
+		description: "Get one record of a model by its key: id, or key for a model keyed on several fields.",
 		hints:       annotations(true, false),
 		op:          OpRead,
 		elevated:    func(in getRecordInput) *bool { return in.Elevated },
+		in:          recordKeyShapes,
 		out:         shapes{"record": objectShape("the record")},
 		run: func(ctx context.Context, c Caller, in getRecordInput, mode string) (recordOutput, error) {
 			m, g, err := r.ts.open(ctx, c, mode, in.Model)
@@ -152,15 +153,15 @@ func addGetRecord(r registrar) {
 					return recordOutput{}, err
 				}
 			}
-			return fetchOne(ctx, g, m, in.ID, http.MethodGet, nil, readHeaders(in.Draft))
+			return fetchOne(ctx, g, m, in.recordKey, http.MethodGet, nil, readHeaders(in.Draft))
 		},
 	})
 }
 
 // fetchOne runs a request on one record, selected by key, that answers with the
 // rows it matched, and returns the one row or an error saying there was none.
-func fetchOne(ctx context.Context, g gateway, m ModelDetail, id, method string, body []byte, h http.Header) (recordOutput, error) {
-	q, err := keyQuery(m, id)
+func fetchOne(ctx context.Context, g gateway, m ModelDetail, k recordKey, method string, body []byte, h http.Header) (recordOutput, error) {
+	q, err := keyQuery(m, k)
 	if err != nil {
 		return recordOutput{}, err
 	}
@@ -231,6 +232,9 @@ type createRecordParams struct {
 }
 
 func createDraftRecord(ctx context.Context, g gateway, m ModelDetail, values json.RawMessage) (createOutput, error) {
+	if err := requireSingleKey(m); err != nil {
+		return createOutput{}, err
+	}
 	resp, err := g.rpc(ctx, "create_record", createRecordParams{ModelTable: m.Table, Data: values})
 	if err != nil {
 		return createOutput{}, err
@@ -249,7 +253,7 @@ func createDraftRecord(ctx context.Context, g gateway, m ModelDetail, values jso
 
 type updateRecordInput struct {
 	modelRef
-	ID     string          `json:"id" jsonschema:"the record's key, the value of the model's primaryKey column (see describe_model)"`
+	recordKey
 	Values json.RawMessage `json:"values" jsonschema:"the fields to write, as a JSON object of field name to value"`
 	elevation
 }
@@ -258,11 +262,11 @@ func addUpdateRecord(r registrar) {
 	register(r, toolDef[updateRecordInput, createOutput]{
 		name:        "update_record",
 		title:       "Update a record",
-		description: "Update fields of a record. On a model that keeps drafts this saves a new draft and the live record does not change until publish is called.",
+		description: "Update fields of a record, addressed by its key (id, or key for a model keyed on several fields). On a model that keeps drafts this saves a new draft and the live record does not change until publish is called.",
 		hints:       annotations(false, true),
 		op:          OpWrite,
 		elevated:    func(in updateRecordInput) *bool { return in.Elevated },
-		in:          shapes{"values": objectShape(descValues)},
+		in:          recordKeyShapes.with("values", objectShape(descValues)),
 		out: shapes{
 			"record":    objectShape("the updated record, for a model without drafts"),
 			"record_id": anyShape("the id of the record a draft was saved for"),
@@ -276,9 +280,9 @@ func addUpdateRecord(r registrar) {
 				return createOutput{}, err
 			}
 			if m.Drafts {
-				return saveDraft(ctx, g, m, in.ID, in.Values)
+				return saveDraft(ctx, g, m, in.recordKey, in.Values)
 			}
-			rec, err := fetchOne(ctx, g, m, in.ID, http.MethodPatch, in.Values, returnRows())
+			rec, err := fetchOne(ctx, g, m, in.recordKey, http.MethodPatch, in.Values, returnRows())
 			return createOutput{Record: rec.Record}, err
 		},
 	})
@@ -286,7 +290,7 @@ func addUpdateRecord(r registrar) {
 
 type deleteRecordInput struct {
 	modelRef
-	ID string `json:"id" jsonschema:"the record's key, the value of the model's primaryKey column (see describe_model)"`
+	recordKey
 	elevation
 }
 
@@ -294,17 +298,18 @@ func addDeleteRecord(r registrar) {
 	register(r, toolDef[deleteRecordInput, recordOutput]{
 		name:        "delete_record",
 		title:       "Delete a record",
-		description: "Delete a record by its key. This cannot be undone. Returns the record that was deleted.",
+		description: "Delete a record by its key (id, or key for a model keyed on several fields). This cannot be undone. Returns the record that was deleted.",
 		hints:       annotations(false, true),
 		op:          OpWrite,
 		elevated:    func(in deleteRecordInput) *bool { return in.Elevated },
+		in:          recordKeyShapes,
 		out:         shapes{"record": objectShape("the deleted record")},
 		run: func(ctx context.Context, c Caller, in deleteRecordInput, mode string) (recordOutput, error) {
 			m, g, err := r.ts.open(ctx, c, mode, in.Model)
 			if err != nil {
 				return recordOutput{}, err
 			}
-			return fetchOne(ctx, g, m, in.ID, http.MethodDelete, nil, returnRows())
+			return fetchOne(ctx, g, m, in.recordKey, http.MethodDelete, nil, returnRows())
 		},
 	})
 }

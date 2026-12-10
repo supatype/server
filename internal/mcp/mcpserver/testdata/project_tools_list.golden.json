@@ -63,7 +63,7 @@
       "readOnlyHint": false,
       "title": "Delete a record"
     },
-    "description": "Delete a record by its key. This cannot be undone. Returns the record that was deleted.",
+    "description": "Delete a record by its key (id, or key for a model keyed on several fields). This cannot be undone. Returns the record that was deleted.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -75,8 +75,12 @@
           ]
         },
         "id": {
-          "description": "the record's key, the value of the model's primaryKey column (see describe_model)",
+          "description": "the record's key, the value of the model's primaryKey column (see describe_model). For a model keyed on several fields (describe_model lists them as primaryKeys) pass key instead",
           "type": "string"
+        },
+        "key": {
+          "description": "for a model keyed on several fields only: an object of every key field to its value, such as {\"org\":\"acme\",\"seat\":3}. Values are strings or numbers",
+          "type": "object"
         },
         "model": {
           "description": "the model name, as list_models returns it",
@@ -84,8 +88,7 @@
         }
       },
       "required": [
-        "model",
-        "id"
+        "model"
       ],
       "type": "object"
     },
@@ -109,7 +112,7 @@
       "readOnlyHint": true,
       "title": "Describe a model"
     },
-    "description": "Describe one model: its table, key column, fields, and whether it keeps versions and drafts.",
+    "description": "Describe one model: its table, key columns, fields, and whether it keeps versions and drafts.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -172,6 +175,15 @@
         "primaryKey": {
           "type": "string"
         },
+        "primaryKeys": {
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "null",
+            "array"
+          ]
+        },
         "table": {
           "type": "string"
         },
@@ -198,7 +210,7 @@
       "readOnlyHint": true,
       "title": "Get a record"
     },
-    "description": "Get one record of a model by its key.",
+    "description": "Get one record of a model by its key: id, or key for a model keyed on several fields.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -214,8 +226,12 @@
           ]
         },
         "id": {
-          "description": "the record's key, the value of the model's primaryKey column (see describe_model)",
+          "description": "the record's key, the value of the model's primaryKey column (see describe_model). For a model keyed on several fields (describe_model lists them as primaryKeys) pass key instead",
           "type": "string"
+        },
+        "key": {
+          "description": "for a model keyed on several fields only: an object of every key field to its value, such as {\"org\":\"acme\",\"seat\":3}. Values are strings or numbers",
+          "type": "object"
         },
         "model": {
           "description": "the model name, as list_models returns it",
@@ -223,8 +239,7 @@
         }
       },
       "required": [
-        "model",
-        "id"
+        "model"
       ],
       "type": "object"
     },
@@ -693,7 +708,7 @@
       "readOnlyHint": false,
       "title": "Update a record"
     },
-    "description": "Update fields of a record. On a model that keeps drafts this saves a new draft and the live record does not change until publish is called.",
+    "description": "Update fields of a record, addressed by its key (id, or key for a model keyed on several fields). On a model that keeps drafts this saves a new draft and the live record does not change until publish is called.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -705,8 +720,12 @@
           ]
         },
         "id": {
-          "description": "the record's key, the value of the model's primaryKey column (see describe_model)",
+          "description": "the record's key, the value of the model's primaryKey column (see describe_model). For a model keyed on several fields (describe_model lists them as primaryKeys) pass key instead",
           "type": "string"
+        },
+        "key": {
+          "description": "for a model keyed on several fields only: an object of every key field to its value, such as {\"org\":\"acme\",\"seat\":3}. Values are strings or numbers",
+          "type": "object"
         },
         "model": {
           "description": "the model name, as list_models returns it",
@@ -719,7 +738,6 @@
       },
       "required": [
         "model",
-        "id",
         "values"
       ],
       "type": "object"

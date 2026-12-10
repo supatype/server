@@ -26,15 +26,19 @@ func (g writeGuard) draftUnchanged(body []byte) bool {
 	if tableUnprotected(prot) || len(call.Data) == 0 {
 		return true
 	}
-	if prot.Key == "" {
+	keys := prot.Keys
+	if len(keys) == 0 {
 		return g.refuse(http.StatusBadRequest, "cannot check a draft of \""+call.Table+"\": it has no key column")
 	}
+	if len(keys) > 1 {
+		return g.refuse(http.StatusBadRequest, "cannot check a draft of \""+call.Table+"\": it is keyed on several columns, which drafts do not support yet")
+	}
 	ids := recordIDs(call.RecordID, call.RecordIDs)
-	filter := url.Values{prot.Key: {keyFilter(ids)}}
+	filter := url.Values{keys[0]: {keyFilter(ids)}}
 	if !g.unchanged(call.Data, call.Table, prot, filter, "") {
 		return false
 	}
-	return g.draftTargetsExist(call.Table, prot, filter, call.Data, len(ids))
+	return g.draftTargetsExist(call.Table, prot, keys[0], filter, call.Data, len(ids))
 }
 
 // recordIDs are the keys a drafts call names, as text.
@@ -68,12 +72,12 @@ func keyFilter(ids []string) string {
 
 // draftTargetsExist refuses a draft that sends protected columns for a record that is not there:
 // there is no stored value to compare them with.
-func (g writeGuard) draftTargetsExist(table string, prot studiobootstrap.TableProtection, filter url.Values, data json.RawMessage, want int) bool {
+func (g writeGuard) draftTargetsExist(table string, prot studiobootstrap.TableProtection, key string, filter url.Values, data json.RawMessage, want int) bool {
 	var patch map[string]json.RawMessage
 	if json.Unmarshal(data, &patch) != nil || len(presentColumns(protectedColumns(prot), patch)) == 0 {
 		return true
 	}
-	rows, ok := g.storedRows(table, filter, []string{prot.Key}, "")
+	rows, ok := g.storedRows(table, filter, []string{key}, "")
 	if !ok {
 		return false
 	}

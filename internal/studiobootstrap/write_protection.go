@@ -20,9 +20,11 @@ var writeProtection = classification[map[string]TableProtection]{ttl: writeProte
 type TableProtection struct {
 	// Owners are the columns that record who a row belongs to (see ownerColumns).
 	Owners []string
-	// Key is the primary key column, or empty when the model declares none.
-	Key string
-	// KeyGenerated says the database fills the key, so a create never needs one from the caller.
+	// Keys are every primary key column in sorted order (the snapshot lists a model's fields as an
+	// unordered object, so declared order is not recoverable). Empty when the model declares none.
+	Keys []string
+	// KeyGenerated says the database fills the key, so a create never needs one from the caller. For a
+	// model keyed on several fields it says the database fills every one of them.
 	KeyGenerated bool
 	// Managed are the other columns the database fills: generated columns and timestamps that
 	// default to now. The key is not listed here.
@@ -130,15 +132,20 @@ func writeProtectionFromAST(raw []byte) (map[string]TableProtection, error) {
 func protectionOf(fields map[string]protectionField, createRule json.RawMessage) TableProtection {
 	var p TableProtection
 	p.Owners = ownerColumns(createRule, fields)
+	generated := true
 	for name, f := range fields {
 		switch {
 		case f.PrimaryKey:
-			p.Key, p.KeyGenerated = name, databaseFills(f)
+			p.Keys = append(p.Keys, name)
+			generated = generated && databaseFills(f)
 		case databaseFills(f) && (f.Annotations.DB.ServerGenerated || isNowTimestamp(f)):
 			p.Managed = append(p.Managed, name)
 		}
 	}
 	slices.Sort(p.Managed)
+	// Map order is random, so the key is sorted before anything reads it.
+	slices.Sort(p.Keys)
+	p.KeyGenerated = len(p.Keys) > 0 && generated
 	return p
 }
 

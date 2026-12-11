@@ -272,7 +272,7 @@ func TestEveryRefusalCodeOfTheContractReachesTheAgentWithItsMessage(t *testing.T
 	statuses := map[string]int{
 		"deploy_not_granted": 403, "no_deploy_role": 403, "destructive_refused": 422, "config_refused": 422, "compile_failed": 422,
 		"hooks_refused": 422, "base_moved": 409, "plan_applied": 409, "plan_expired": 410,
-		"too_large": 413, "compile_busy": 429, "rate_limited": 429, "audit_unavailable": 503,
+		"too_large": 413, "compile_busy": 429, "rate_limited": 429, "audit_unavailable": 503, "validation_error": 400,
 	}
 	for code, status := range statuses {
 		t.Run(code, func(t *testing.T) {

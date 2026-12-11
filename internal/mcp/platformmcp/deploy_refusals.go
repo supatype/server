@@ -23,6 +23,7 @@ var deployAdvice = map[string]string{
 	"compile_busy":        "A compile is already running for this project. Wait a minute and plan again.",
 	"rate_limited":        "Too many plans or applies in the last hour. Wait before trying again, and tell the user.",
 	"audit_unavailable":   "The change could not be recorded, so it was not made. Try again shortly.",
+	"validation_error":    "A file, path or argument was refused as sent. Correct it as the message says and call again.",
 }
 
 // deployRefusalBody is a deploy route's refusal: a code, a message, and for a failed compile where.

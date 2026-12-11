@@ -78,7 +78,7 @@ func deploySchema[In any]() *jsonschema.Schema {
 func deployTools() []deployTool {
 	return []deployTool{
 		newDeployTool("get_schema_source", "Get schema source",
-			"Get the schema source of the last push to an environment: its files, the entry file, the base migration name to plan from, the hook handlers deployed there, and the @supatype/types version. Call this before plan_schema_change, and again if it answers base_moved.",
+			"Get the schema source of the last push to an environment: its files, the entry file, the base migration name to plan from and the hook handlers deployed there. Call this before plan_schema_change, and again if it answers base_moved.",
 			deployHints(true, false), schemaSourceRequest),
 		newDeployTool("list_migrations", "List migrations",
 			"List an environment's migration history: each migration's name, when it was applied, how (CLI or MCP), by which client and who pushed it.",

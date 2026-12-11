@@ -244,7 +244,7 @@ func TestAnApprovalRequiredAnswerIsANormalResultWithThePlanAndTheLink(t *testing
 	for _, tool := range []string{"apply_schema_plan", "deploy_functions"} {
 		t.Run(tool, func(t *testing.T) {
 			r := newRig(t, 0)
-			r.cp.reply(202, `{"error":"approval_required","data":{"plan":{"id":"p-9","needsApproval":true,"approvalUrl":"https://studio.example.test/project/st1/deploy-plans/p-9","expiresAt":"2026-12-10T12:30:00Z"}}}`)
+			r.cp.reply(202, `{"error":"approval_required","plan":{"id":"p-9","needsApproval":true,"approvalUrl":"https://studio.example.test/project/st1/deploy-plans/p-9","expiresAt":"2026-12-10T12:30:00Z"}}`)
 			args := map[string]any{"project": "shop", "environment": "production", "plan": "p-9"}
 			res := callTool(t, r.connect(t, mint(t, deployClaims())), tool, args)
 			text := textOf(res)
@@ -270,7 +270,7 @@ func TestAnApprovalRequiredAnswerIsANormalResultWithThePlanAndTheLink(t *testing
 func TestEveryRefusalCodeOfTheContractReachesTheAgentWithItsMessage(t *testing.T) {
 	statuses := map[string]int{
 		"deploy_not_granted": 403, "no_deploy_role": 403, "destructive_refused": 422, "config_refused": 422, "compile_failed": 422,
-		"types_version_unavailable": 422, "hooks_refused": 422, "base_moved": 409, "plan_applied": 409, "plan_expired": 410,
+		"hooks_refused": 422, "base_moved": 409, "plan_applied": 409, "plan_expired": 410,
 		"too_large": 413, "compile_busy": 429, "rate_limited": 429, "audit_unavailable": 503,
 	}
 	for code, status := range statuses {

@@ -10,20 +10,19 @@ import (
 // deployAdvice is what the agent is told to do next for each refusal code the deploy routes make (Phase
 // 15.8 contract). The control plane's own message leads; this follows it, or stands alone when there is none.
 var deployAdvice = map[string]string{
-	"deploy_not_granted":        "This connection was not given permission to change schema or code. Ask the user to reconnect and choose the level that allows it.",
-	"no_deploy_role":            "The user's role in this project does not allow this. Ask a project admin to give them access.",
-	"destructive_refused":       "The change drops or rewrites something, which this tool does not do yet. Plan a change that only adds, or ask the user to push this one from the CLI.",
-	"config_refused":            "The change touches supatype.config.ts, which cannot be changed here. Ask the user to push it from the CLI.",
-	"compile_failed":            "The schema did not compile. Fix the files named in the diagnostics and plan again.",
-	"types_version_unavailable": "Supatype cannot compile against this project's @supatype/types version. Tell the user: a push from the CLI records the version first.",
-	"hooks_refused":             "A hook handler was refused. Fix it as the message says and plan again.",
-	"base_moved":                "The environment has changed since this plan was made. Call get_schema_source again, rebuild the change on it and plan again.",
-	"plan_applied":              "This plan was applied already. Call get_deploy_plan to see it.",
-	"plan_expired":              "This plan has expired. Plan again.",
-	"too_large":                 "The call was too large. Send fewer files in one call.",
-	"compile_busy":              "A compile is already running for this project. Wait a minute and plan again.",
-	"rate_limited":              "Too many plans or applies in the last hour. Wait before trying again, and tell the user.",
-	"audit_unavailable":         "The change could not be recorded, so it was not made. Try again shortly.",
+	"deploy_not_granted":  "This connection was not given permission to change schema or code. Ask the user to reconnect and choose the level that allows it.",
+	"no_deploy_role":      "The user's role in this project does not allow this. Ask a project admin to give them access.",
+	"destructive_refused": "The change drops or rewrites something, which this tool does not do yet. Plan a change that only adds, or ask the user to push this one from the CLI.",
+	"config_refused":      "The change touches supatype.config.ts, which cannot be changed here. Ask the user to push it from the CLI.",
+	"compile_failed":      "The schema did not compile. Fix the files named in the diagnostics and plan again.",
+	"hooks_refused":       "A hook handler was refused. Fix it as the message says and plan again.",
+	"base_moved":          "The environment has changed since this plan was made. Call get_schema_source again, rebuild the change on it and plan again.",
+	"plan_applied":        "This plan was applied already. Call get_deploy_plan to see it.",
+	"plan_expired":        "This plan has expired. Plan again.",
+	"too_large":           "The call was too large. Send fewer files in one call.",
+	"compile_busy":        "A compile is already running for this project. Wait a minute and plan again.",
+	"rate_limited":        "Too many plans or applies in the last hour. Wait before trying again, and tell the user.",
+	"audit_unavailable":   "The change could not be recorded, so it was not made. Try again shortly.",
 }
 
 // deployRefusalBody is a deploy route's refusal: a code, a message, and for a failed compile where.

@@ -25,15 +25,7 @@ const (
 // audit line whatever happened, a panic turned into a tool error, and the in-flight limit.
 func (e tools) deployHandler(t deployTool) sdk.ToolHandler {
 	return func(ctx context.Context, req *sdk.CallToolRequest) (*sdk.CallToolResult, error) {
-		id, ok := callerOf(req)
-		if !ok {
-			return mcpserver.ToolError(errors.New("no verified identity on this call")), nil
-		}
-		entry := mcpserver.AuditEntry{
-			Sub: id.Sub, ClientID: id.ClientID, Tenant: proofTenant, Tool: t.name,
-			Surface: mcpserver.SurfacePlatform, Result: mcpserver.ResultOK,
-		}
-		res, _ := mcpserver.Guard(e.frame, id.Key, entry, func(entry *mcpserver.AuditEntry) (*sdk.CallToolResult, struct{}) {
+		res, _ := guarded(e, req, t.name, func(id identity, entry *mcpserver.AuditEntry) (*sdk.CallToolResult, struct{}) {
 			return e.runDeploy(ctx, id, t, req.Params.Arguments, entry), struct{}{}
 		})
 		return res, nil
@@ -49,8 +41,7 @@ func (e tools) runDeploy(ctx context.Context, id identity, t deployTool, raw jso
 	}
 	a, err := e.sendDeploy(ctx, id, req, body)
 	if err != nil {
-		entry.Result = resultOf(err)
-		return mcpserver.ToolError(err)
+		return failed(id, entry, err)
 	}
 	return e.deployOutcome(id, t, a, entry)
 }
@@ -69,7 +60,7 @@ func (e tools) sendDeploy(ctx context.Context, id identity, req deployRequest, b
 		return answer{}, refusal{message: "The answer is larger than 8 MiB, which this tool cannot return. Ask for less, such as one function at a time."}
 	}
 	if err != nil {
-		return answer{}, refusal{message: "The account service could not be reached. Try again shortly."}
+		return answer{}, refusal{message: msgUnreachable}
 	}
 	return a, nil
 }

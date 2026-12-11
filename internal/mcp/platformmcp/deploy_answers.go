@@ -20,23 +20,24 @@ func (e tools) deployOutcome(id identity, t deployTool, a answer, entry *mcpserv
 		entry.Tenant = mcpserver.Tenant(a.tenant)
 	}
 	if a.status == http.StatusUnauthorized {
-		id.state.tokenRefused.Store(true)
-		entry.Result = mcpserver.ResultDenied
-		return mcpserver.ToolError(ErrTokenRefused)
+		return failed(id, entry, ErrTokenRefused)
 	}
 	if a.status >= http.StatusBadRequest {
-		err := deployRefusal(a)
-		entry.Result = resultOf(err)
-		return mcpserver.ToolError(err)
+		return failed(id, entry, deployRefusal(a))
 	}
-	if a.subject == "" || (id.Sub != "" && a.subject != id.Sub) {
-		entry.Result = mcpserver.ResultDenied
-		return mcpserver.ToolError(refusal{denied: true, message: "The account service did not confirm who you are as the signed-in user. Ask the user to reconnect."})
+	if err := confirmSubject(id, a.subject); err != nil {
+		return failed(id, entry, err)
 	}
 	if a.status == http.StatusAccepted {
 		return approvalResult(t, a)
 	}
 	return dataResult(a)
+}
+
+// failed records err on the audit entry and returns it as the tool's error.
+func failed(id identity, entry *mcpserver.AuditEntry, err error) *sdk.CallToolResult {
+	recordFailure(id, entry, err)
+	return mcpserver.ToolError(err)
 }
 
 // dataResult is a successful answer: the control plane's data, as text, and as structured content when it
@@ -46,7 +47,7 @@ func dataResult(a answer) *sdk.CallToolResult {
 		Data json.RawMessage `json:"data"`
 	}
 	if json.Unmarshal(a.body, &env) != nil || len(env.Data) == 0 {
-		return mcpserver.ToolError(refusal{message: "The account service gave an answer this server could not read. Try again shortly."})
+		return mcpserver.ToolError(refusal{message: msgUnreadable})
 	}
 	res := &sdk.CallToolResult{Content: []sdk.Content{&sdk.TextContent{Text: string(env.Data)}}}
 	var object map[string]json.RawMessage
@@ -58,16 +59,13 @@ func dataResult(a answer) *sdk.CallToolResult {
 
 // planSummary is what an approval answer says about the plan, beside the plan itself.
 type planSummary struct {
-	ID          string  `json:"id"`
-	ApprovalURL *string `json:"approvalUrl"`
-	ExpiresAt   string  `json:"expiresAt"`
+	ID          string `json:"id"`
+	ApprovalURL string `json:"approvalUrl"`
+	ExpiresAt   string `json:"expiresAt"`
 }
 
-// approvalAnswer is the 202 body. The plan sits under data, or beside it: either is read.
+// approvalAnswer is the 202 body: the plan sits at the top level, beside the error code.
 type approvalAnswer struct {
-	Data struct {
-		Plan json.RawMessage `json:"plan"`
-	} `json:"data"`
 	Plan json.RawMessage `json:"plan"`
 }
 
@@ -84,18 +82,12 @@ type approvalStructured struct {
 func approvalResult(t deployTool, a answer) *sdk.CallToolResult {
 	var body approvalAnswer
 	_ = json.Unmarshal(a.body, &body)
-	plan := body.Data.Plan
-	if len(plan) == 0 {
-		plan = body.Plan
-	}
+	plan := body.Plan
 	var sum planSummary
 	if json.Unmarshal(plan, &sum) != nil || sum.ID == "" {
 		return mcpserver.ToolError(refusal{message: "The account service asked for approval without a plan this server could read. Try again shortly."})
 	}
-	url := ""
-	if sum.ApprovalURL != nil {
-		url = *sum.ApprovalURL
-	}
+	url := sum.ApprovalURL
 	text := approvalText(t.name, sum, url) + "\n\nplan: " + string(plan)
 	return &sdk.CallToolResult{
 		Content:           []sdk.Content{&sdk.TextContent{Text: text}},

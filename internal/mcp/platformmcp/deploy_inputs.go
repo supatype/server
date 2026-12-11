@@ -81,12 +81,8 @@ type planRef struct {
 	Plan string `json:"plan" jsonschema:"the plan id that plan_schema_change or deploy_functions returned"`
 }
 
-type applyPlanInput struct {
-	onEnvironment
-	planRef
-}
-
-type getPlanInput struct {
+// planInput is what the tools that name a stored plan take.
+type planInput struct {
 	onEnvironment
 	planRef
 }

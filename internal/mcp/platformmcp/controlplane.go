@@ -154,11 +154,35 @@ func refusalFor(a answer) error {
 	}
 }
 
+// The user-facing messages the account and deploy tools share.
+const (
+	msgUnreachable = "The account service could not be reached. Try again shortly."
+	msgUnreadable  = "The account service gave an answer this server could not read. Try again shortly."
+	msgUnconfirmed = "The account service did not confirm who you are as the signed-in user. Ask the user to reconnect."
+)
+
+// confirmSubject is nil when the control plane named the signed-in user as the caller, and the refusal
+// the agent sees when it named no one or someone else.
+func confirmSubject(id identity, subject string) error {
+	if subject == "" || (id.Sub != "" && subject != id.Sub) {
+		return refusal{denied: true, message: msgUnconfirmed}
+	}
+	return nil
+}
+
+// recordFailure notes a failed call on its audit entry, and marks the token refused when the control plane said so.
+func recordFailure(id identity, entry *mcpserver.AuditEntry, err error) {
+	entry.Result = resultOf(err)
+	if errors.Is(err, ErrTokenRefused) {
+		id.state.tokenRefused.Store(true)
+	}
+}
+
 // fetch calls the route and decodes {"data": ...} into out. It returns the verified subject.
 func fetch[T any](ctx context.Context, c controlPlane, token, target string, out *T) (string, error) {
 	a, err := c.get(ctx, token, target)
 	if err != nil {
-		return "", refusal{message: "The account service could not be reached. Try again shortly."}
+		return "", refusal{message: msgUnreachable}
 	}
 	if a.status != http.StatusOK {
 		return a.subject, refusalFor(a)
@@ -167,7 +191,7 @@ func fetch[T any](ctx context.Context, c controlPlane, token, target string, out
 		Data T `json:"data"`
 	}
 	if err := json.Unmarshal(a.body, &env); err != nil {
-		return a.subject, refusal{message: "The account service gave an answer this server could not read. Try again shortly."}
+		return a.subject, refusal{message: msgUnreadable}
 	}
 	*out = env.Data
 	return a.subject, nil

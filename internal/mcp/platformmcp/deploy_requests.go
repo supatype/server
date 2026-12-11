@@ -34,7 +34,7 @@ func planRequest(in planSchemaInput) (deployRequest, error) {
 	return deployRequest{method: http.MethodPost, path: "/schema/plan", body: in.planBody}, nil
 }
 
-func applyRequest(in applyPlanInput) (deployRequest, error) {
+func applyRequest(in planInput) (deployRequest, error) {
 	if err := planIDOf(in.Plan); err != nil {
 		return deployRequest{}, err
 	}
@@ -72,7 +72,7 @@ func deployFunctionsRequest(in deployFunctionsInput) (deployRequest, error) {
 	return deployRequest{method: http.MethodPost, path: "/functions/deploy", body: body}, nil
 }
 
-func getPlanRequest(in getPlanInput) (deployRequest, error) {
+func getPlanRequest(in planInput) (deployRequest, error) {
 	if err := planIDOf(in.Plan); err != nil {
 		return deployRequest{}, err
 	}

@@ -142,3 +142,30 @@ func TestModelKeyRefusesOtherShapes(t *testing.T) {
 		t.Errorf("null = %v, %v", k, err)
 	}
 }
+
+// A model's children are read from the models map, in the shape mcp_app carries them, and a clone of the
+// manifest shares none of their lists.
+func TestTheModelsMapCarriesChildren(t *testing.T) {
+	raw := `{"models":{"Interface":{"table":"interface","children":[{"field":"fields","table":"interface_field","schema":"public",
+		"foreign_key":["interface_id"],"references":["id"],"ops":["create","update","delete"],"max":20}]}}}`
+	m, err := ParseRouteManifestJSON([]byte(raw))
+	if err != nil {
+		t.Fatalf("a models map with children failed to load: %v", err)
+	}
+	meta, _ := m.Model("Interface")
+	child, ok := (AppMCPModel{Children: meta.Children}).Child("fields")
+	if !ok || child.Table != "interface_field" || child.EffectiveMax() != 20 || !slices.Equal(child.ForeignKey, []string{"interface_id"}) ||
+		!slices.Equal(child.Ops, []string{"create", "update", "delete"}) {
+		t.Fatalf("children = %+v", meta.Children)
+	}
+	clone := CloneRouteManifest(m)
+	clone.Models["Interface"].Children[0].Ops[0] = "changed"
+	clone.Models["Interface"].Children[0].ForeignKey[0] = "changed"
+	if again, _ := m.Model("Interface"); again.Children[0].Ops[0] != "create" || again.Children[0].ForeignKey[0] != "interface_id" {
+		t.Errorf("a clone shares the children's lists with the manifest: %+v", again.Children)
+	}
+	out, err := json.Marshal(ModelMeta{Table: "x"})
+	if err != nil || string(out) != `{"table":"x"}` {
+		t.Errorf("a model with no children is written as %s, %v", out, err)
+	}
+}

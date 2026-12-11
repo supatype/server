@@ -37,6 +37,10 @@ type ModelMeta struct {
 
 	// Fields are the model's columns in table order. No access rules and no defaults.
 	Fields []ModelField `json:"fields,omitempty"`
+
+	// Children are the HasMany relations a nested write (POST /nested/v1/{table}) may write through this
+	// model: the same entries mcp_app carries for a model that sets mcp.children. Empty means none.
+	Children []AppMCPChild `json:"children,omitempty"`
 }
 
 // DefaultKeyColumn is the key column a model has when its schema names none.
@@ -116,6 +120,7 @@ func cloneModels(models map[string]ModelMeta) map[string]ModelMeta {
 	for name, meta := range models {
 		meta.Fields = slices.Clone(meta.Fields)
 		meta.PrimaryKey = slices.Clone(meta.PrimaryKey)
+		meta.Children = cloneChildren(meta.Children)
 		out[name] = meta
 	}
 	return out

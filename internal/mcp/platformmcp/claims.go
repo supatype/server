@@ -42,7 +42,8 @@ type identity struct {
 	MayWrite bool
 	// MayDeploy is whether the tools that change schema and code are listed to this caller: the token's
 	// scope names mcp:deploy beside mcp:write. An opaque token never has it, as the control plane never
-	// lets an access token deploy. It only decides what is listed; the control plane judges every call.
+	// lets an access token deploy. It only decides what is listed, and (once the control plane has accepted
+	// the token, see confirmedTokens) the request size limit; the control plane judges every call.
 	MayDeploy bool
 	state     *callState
 }

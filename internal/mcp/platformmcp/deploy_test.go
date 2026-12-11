@@ -3,6 +3,7 @@ package platformmcp
 import (
 	"context"
 	"encoding/json"
+	"net/http"
 	"strings"
 	"sync"
 	"testing"
@@ -436,5 +437,52 @@ func TestAReadOnlyTokensRequestBodyKeepsTheSDKLimit(t *testing.T) {
 	args := map[string]any{"project": "shop", "pad": bigFile(5 << 20)}
 	if res, err := cs.CallTool(context.Background(), &sdk.CallToolParams{Name: "get_project", Arguments: args}); err == nil && !res.IsError {
 		t.Errorf("a 5 MiB request from a read only token was accepted")
+	}
+}
+
+// bigPlanCall is a plan_schema_change request of about 5 MiB: over the SDK's 4 MiB limit and under the
+// deploy limit. A handler with the deploy limit reads it (and the tool refuses it as too_large); one
+// without answers 413.
+func bigPlanCall() string {
+	args, _ := json.Marshal(map[string]any{"project": "shop", "environment": "staging", "files": []map[string]any{{"path": "a.ts", "content": bigFile(5 << 20)}}})
+	return `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"plan_schema_change","arguments":` + string(args) + `}}`
+}
+
+func bearerHeader(token string) http.Header { return http.Header{"Authorization": {"Bearer " + token}} }
+
+func TestATokenClaimingDeployIsGivenTheDeployLimitOnlyOnceTheControlPlaneAcceptedIt(t *testing.T) {
+	r := newRig(t, 0)
+	// The token's signature is never checked here, so mcp:deploy in it is only a claim.
+	forged := mint(t, deployClaims())
+	if got := r.post(t, bearerHeader(forged), bigPlanCall()).StatusCode; got != http.StatusRequestEntityTooLarge {
+		t.Errorf("an unconfirmed token claiming mcp:deploy: status %d, want 413 (the default limit)", got)
+	}
+	if n := len(r.cp.requests()); n != 0 {
+		t.Errorf("%d control plane calls, want 0: an oversized forged request must not reach it", n)
+	}
+	r.post(t, bearerHeader(forged), listOrgsCall)
+	if n := len(r.cp.requests()); n != 1 {
+		t.Fatalf("%d control plane calls, want 1", n)
+	}
+	if got := r.post(t, bearerHeader(forged), bigPlanCall()).StatusCode; got != http.StatusOK {
+		t.Errorf("a token the control plane accepted: status %d, want 200 (the deploy limit)", got)
+	}
+	other := mint(t, with(deployClaims(), "sub", "someone-else"))
+	if got := r.post(t, bearerHeader(other), bigPlanCall()).StatusCode; got != http.StatusRequestEntityTooLarge {
+		t.Errorf("another token, never confirmed: status %d, want 413", got)
+	}
+}
+
+func TestATokenTheControlPlaneRefusedLosesTheDeployLimit(t *testing.T) {
+	r := newRig(t, 0)
+	token := mint(t, deployClaims())
+	r.post(t, bearerHeader(token), listOrgsCall)
+	if got := r.post(t, bearerHeader(token), bigPlanCall()).StatusCode; got != http.StatusOK {
+		t.Fatalf("confirmed token: status %d, want 200", got)
+	}
+	r.cp.reply(http.StatusUnauthorized, `{"error":"invalid_token"}`)
+	r.post(t, bearerHeader(token), listOrgsCall)
+	if got := r.post(t, bearerHeader(token), bigPlanCall()).StatusCode; got != http.StatusRequestEntityTooLarge {
+		t.Errorf("after a 401 from the control plane: status %d, want 413", got)
 	}
 }

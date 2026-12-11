@@ -56,6 +56,8 @@ type controlPlane struct {
 	key   string
 	http  *http.Client
 	clock func() time.Time
+	// confirmed remembers the tokens this control plane accepted. Nil remembers nothing.
+	confirmed *confirmedTokens
 }
 
 // TenantHeader carries the verified tenant on a data answer: the project the call was for, which the
@@ -112,7 +114,20 @@ func (c controlPlane) do(ctx context.Context, o outbound) (answer, error) {
 	if err != nil {
 		return answer{}, err
 	}
-	return answer{status: resp.StatusCode, body: data, subject: resp.Header.Get(SubjectHeader), tenant: resp.Header.Get(TenantHeader), header: resp.Header}, nil
+	out := answer{status: resp.StatusCode, body: data, subject: resp.Header.Get(SubjectHeader), tenant: resp.Header.Get(TenantHeader), header: resp.Header}
+	c.noteToken(o.token, out)
+	return out, nil
+}
+
+// noteToken remembers a token the control plane accepted (it named the signed-in user on a non-error
+// answer) and forgets one it refused. The remembered tokens are the only ones given the deploy body limit.
+func (c controlPlane) noteToken(token string, a answer) {
+	switch {
+	case a.status == http.StatusUnauthorized:
+		c.confirmed.forget(tokenKey(token))
+	case a.status < http.StatusBadRequest && a.subject != "":
+		c.confirmed.confirm(tokenKey(token))
+	}
 }
 
 // refusalBody is the body of a 403, 404 or 409 answer.

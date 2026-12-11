@@ -80,16 +80,16 @@ func metadataOf(d Deps) *oauthex.ProtectedResourceMetadata {
 // session, so none outlives the token that opened it. The server and its tools are built once and
 // hold nothing of a request: each call reads its caller from the request it arrived on. Two servers
 // are built (read, read and write records, and those with the schema and code tools), and a request is
-// given the one its token's scope allows. A token that may deploy is also given the larger request
-// limit those tools need; every other token keeps the SDK's.
+// given the one its token's scope allows. A token that may deploy, and that the control plane has accepted, is also
+// given the larger request limit those tools need; every other token keeps the SDK's.
 func endpoint(d Deps) http.Handler {
-	cp := controlPlane{base: strings.TrimRight(d.ControlPlaneURL, "/"), key: d.ProofKey, http: d.HTTP, clock: d.Clock}
+	cp := controlPlane{base: strings.TrimRight(d.ControlPlaneURL, "/"), key: d.ProofKey, http: d.HTTP, clock: d.Clock, confirmed: newConfirmedTokens(d.Clock)}
 	e := tools{cp: cp, frame: mcpserver.Frame[string]{
 		Audit: d.Audit, Clock: d.Clock, Limit: mcpserver.NewLimiter[string](d.MaxCallsPerAccount), Busy: busyMessage,
 	}}
 	data := newDataTools(d, cp)
 	servers := serversOf{newServer(e, data, accessRead), newServer(e, data, accessWrite), newServer(e, data, accessDeploy)}
-	stream := byDeploy(servers.handler(0), servers.handler(deployRequestLimit))
+	stream := byDeploy(cp.confirmed, servers.handler(0), servers.handler(deployRequestLimit))
 
 	metadataURL := mcpserver.MetadataURLFor(d.Resource)
 	held := holdUntilChecked(stream, mcpserver.Challenge(metadataURL, Scopes()))
@@ -119,10 +119,12 @@ func (s serversOf) handler(maxBody int64) http.Handler {
 	}, &sdk.StreamableHTTPOptions{Stateless: true, MaxRequestBodyBytes: maxBody})
 }
 
-// byDeploy sends a request from a token that may deploy to large, and every other request to normal.
-func byDeploy(normal, large http.Handler) http.Handler {
+// byDeploy sends a request from a token that may deploy to large, and every other request to normal. The
+// scope is an unverified claim, so a token is only given large once the control plane has accepted it
+// (see confirmedTokens). Until then it keeps the normal limit, and a forged token never leaves it.
+func byDeploy(confirmed *confirmedTokens, normal, large http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if id, ok := identityFrom(r.Context()); ok && id.MayDeploy {
+		if id, ok := identityFrom(r.Context()); ok && id.MayDeploy && confirmed.isConfirmed(id.Key) {
 			large.ServeHTTP(w, r)
 			return
 		}

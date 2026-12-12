@@ -16,6 +16,7 @@ import (
 
 	"github.com/lestrrat-go/jwx/v2/jwa"
 	"github.com/lestrrat-go/jwx/v2/jwk"
+	"golang.org/x/sync/singleflight"
 
 	"github.com/supatype/server/internal/utilities"
 )
@@ -63,7 +64,10 @@ func readCapped(resp *http.Response, limit int64) ([]byte, error) {
 	return body, nil
 }
 
+// cachedSet is the state of one address. Its own lock guards the fields, and is never held while
+// the address is being fetched.
 type cachedSet struct {
+	mu        sync.Mutex
 	set       jwk.Set
 	fetchedAt time.Time
 	attempted time.Time
@@ -71,10 +75,11 @@ type cachedSet struct {
 
 // KeyCache holds fetched key sets by address.
 type KeyCache struct {
-	mu      sync.Mutex
+	mu      sync.Mutex // guards entries only, never held across a fetch
 	fetch   Fetcher
 	now     func() time.Time
 	entries map[string]*cachedSet
+	flight  singleflight.Group
 }
 
 // NewKeyCache builds a cache. A nil fetch or now takes the default.
@@ -102,25 +107,65 @@ func (c *KeyCache) Key(ctx context.Context, address, kid, alg string) (any, erro
 	return usable(key, alg)
 }
 
-// keySet returns the cached set, fetching when it is missing, stale, or lacks the key id and the
-// refetch interval allows.
-func (c *KeyCache) keySet(ctx context.Context, address, kid string) (jwk.Set, error) {
+func (c *KeyCache) entry(address string) *cachedSet {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	now := c.now()
 	e := c.entries[address]
-	if e != nil && e.set != nil && now.Sub(e.fetchedAt) < KeyCacheTTL && hasKey(e.set, kid) {
-		return e.set, nil
-	}
-	if e != nil && now.Sub(e.attempted) < MinRefetchInterval {
-		return servable(e, now)
-	}
 	if e == nil {
 		e = &cachedSet{}
 		c.entries[address] = e
 	}
+	return e
+}
+
+// keySet returns the cached set, fetching when it is missing, stale, or lacks the key id and the
+// refetch interval allows. Callers asking for one address at the same time share one fetch, and a
+// slow address never holds up another.
+func (c *KeyCache) keySet(ctx context.Context, address, kid string) (jwk.Set, error) {
+	e := c.entry(address)
+	if set, ok := e.freshSet(c.now(), kid); ok {
+		return set, nil
+	}
+	v, err, _ := c.flight.Do(address, func() (any, error) {
+		return c.refresh(context.WithoutCancel(ctx), e, address, kid)
+	})
+	if err != nil {
+		return nil, err
+	}
+	set, ok := v.(jwk.Set)
+	if !ok {
+		return nil, errors.New("no key set available")
+	}
+	return set, nil
+}
+
+func (e *cachedSet) freshSet(now time.Time, kid string) (jwk.Set, bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.set != nil && now.Sub(e.fetchedAt) < KeyCacheTTL && hasKey(e.set, kid) {
+		return e.set, true
+	}
+	return nil, false
+}
+
+// refresh fetches the address unless the cache can answer or the refetch interval says to wait.
+// The entry's lock is held only to read and write its fields, not across the fetch.
+func (c *KeyCache) refresh(ctx context.Context, e *cachedSet, address, kid string) (jwk.Set, error) {
+	now := c.now()
+	if set, ok := e.freshSet(now, kid); ok {
+		return set, nil
+	}
+	e.mu.Lock()
+	if now.Sub(e.attempted) < MinRefetchInterval {
+		defer e.mu.Unlock()
+		return servable(e, now)
+	}
 	e.attempted = now
+	e.mu.Unlock()
+
 	set, err := c.load(ctx, address)
+	e.mu.Lock()
+	defer e.mu.Unlock()
 	if err != nil {
 		if s, serr := servable(e, now); serr == nil {
 			return s, nil

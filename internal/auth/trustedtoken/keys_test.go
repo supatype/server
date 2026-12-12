@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -258,4 +259,99 @@ func TestVerifyRefusesAnRSAKeyUnder2048Bits(t *testing.T) {
 	tok = signWith(t, jwt.SigningMethodRS256, big, goodClaims(), map[string]any{"kid": "k1"})
 	_, err = verifierWith(keys, &testClock{testNow}).Verify(context.Background(), conf.TrustedTokenIssuers{jwksEntry("RS256")}, tok)
 	require.NoError(t, err, "2048 bits is accepted")
+}
+
+// gatedFetcher serves one body per address. A fetch of a gated address waits until it is released.
+type gatedFetcher struct {
+	bodies  map[string][]byte
+	gates   map[string]chan struct{}
+	entered map[string]chan struct{}
+	calls   map[string]*atomic.Int32
+}
+
+func newGatedFetcher(bodies map[string][]byte, gated ...string) *gatedFetcher {
+	g := &gatedFetcher{
+		bodies:  bodies,
+		gates:   map[string]chan struct{}{},
+		entered: map[string]chan struct{}{},
+		calls:   map[string]*atomic.Int32{},
+	}
+	for address := range bodies {
+		g.calls[address] = &atomic.Int32{}
+		g.entered[address] = make(chan struct{}, 16)
+	}
+	for _, address := range gated {
+		g.gates[address] = make(chan struct{})
+	}
+	return g
+}
+
+func (g *gatedFetcher) fetch(ctx context.Context, address string) ([]byte, error) {
+	g.calls[address].Add(1)
+	g.entered[address] <- struct{}{}
+	if gate, ok := g.gates[address]; ok {
+		select {
+		case <-gate:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	return g.bodies[address], nil
+}
+
+func TestKeyCacheSlowFetchOfOneAddressDoesNotBlockAnother(t *testing.T) {
+	a, b := rsaKey(t), rsaKey(t)
+	slow, quick := "https://slow.example.com/jwks.json", "https://quick.example.com/jwks.json"
+	fetcher := newGatedFetcher(map[string][]byte{
+		slow:  keySetBody(t, publicJWK(t, &a.PublicKey, "a", "RS256")),
+		quick: keySetBody(t, publicJWK(t, &b.PublicKey, "b", "RS256")),
+	}, slow)
+	cache := NewKeyCache(fetcher.fetch, fixedNow)
+
+	slowDone := make(chan error, 1)
+	go func() {
+		_, err := cache.Key(context.Background(), slow, "a", "RS256")
+		slowDone <- err
+	}()
+	<-fetcher.entered[slow]
+
+	quickDone := make(chan error, 1)
+	go func() {
+		_, err := cache.Key(context.Background(), quick, "b", "RS256")
+		quickDone <- err
+	}()
+	select {
+	case err := <-quickDone:
+		require.NoError(t, err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("a fetch of another address was held up by the slow one")
+	}
+
+	close(fetcher.gates[slow])
+	require.NoError(t, <-slowDone)
+}
+
+func TestKeyCacheSharesOneFetchBetweenCallersOfOneAddress(t *testing.T) {
+	a := rsaKey(t)
+	address := "https://keys.example.com/jwks.json"
+	fetcher := newGatedFetcher(map[string][]byte{
+		address: keySetBody(t, publicJWK(t, &a.PublicKey, "a", "RS256")),
+	}, address)
+	cache := NewKeyCache(fetcher.fetch, fixedNow)
+
+	const callers = 8
+	results := make(chan error, callers)
+	for i := 0; i < callers; i++ {
+		go func() {
+			_, err := cache.Key(context.Background(), address, "a", "RS256")
+			results <- err
+		}()
+	}
+	<-fetcher.entered[address]
+	time.Sleep(50 * time.Millisecond)
+	close(fetcher.gates[address])
+	for i := 0; i < callers; i++ {
+		require.NoError(t, <-results)
+	}
+	require.Equal(t, int32(1), fetcher.calls[address].Load(), "concurrent callers share one fetch")
 }

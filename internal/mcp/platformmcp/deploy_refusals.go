@@ -14,6 +14,8 @@ var deployAdvice = map[string]string{
 	"no_deploy_role":       "The user's role in this project does not allow this. Ask a project admin to give them access.",
 	"destructive_refused":  "The change drops or rewrites data and allow_destructive was not set, or the environment's diff turned destructive after the plan was made. Plan again with allow_destructive true only if the person asked for the change; otherwise plan one that only adds.",
 	"nothing_to_roll_back": "The environment has no applied migration to roll back. Call list_migrations to see its history.",
+	"no_rollback_sql":      "This migration was a metadata-only push and has no rollback SQL, so it cannot be rolled back from here. Ask the user to fix it forward or use the CLI.",
+	"engine_too_old":       "The schema engine in use cannot yet check what it changes, so a change that drops or rewrites data, or a rollback, cannot be made here. Tell the user and stop.",
 	"plan_is_rollback":     "This plan is a schema rollback. Call rollback_schema with this plan, not apply_schema_plan.",
 	"plan_not_rollback":    "This plan is a schema change, not a rollback. Call apply_schema_plan with it.",
 	"config_refused":       "The change touches supatype.config.ts, which cannot be changed here. Ask the user to push it from the CLI.",

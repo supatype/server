@@ -19,12 +19,13 @@ import (
 // The scopes the platform MCP names in its metadata and in its 401. They are the ones a client is
 // told to ask for, so a client that asks for exactly what is listed is never refused.
 const (
-	ScopeRead  = "mcp:read"
-	ScopeWrite = "mcp:write"
+	ScopeRead   = "mcp:read"
+	ScopeWrite  = "mcp:write"
+	ScopeDeploy = "mcp:deploy"
 )
 
 // Scopes is the scope list of the metadata and the challenge.
-func Scopes() []string { return []string{ScopeRead, ScopeWrite} }
+func Scopes() []string { return []string{ScopeRead, ScopeWrite, ScopeDeploy} }
 
 // identity is who the pre-check says is calling. Until the control plane answers, it is only what
 // the token claims: nothing about it is verified here. Sub is empty for an opaque token, which
@@ -39,7 +40,12 @@ type identity struct {
 	// mcp:write, or it is an opaque token whose scope the MCP cannot read. It only decides what is listed.
 	// The control plane judges every call from the verified grant.
 	MayWrite bool
-	state    *callState
+	// MayDeploy is whether the tools that change schema and code are listed to this caller: the token's
+	// scope names mcp:deploy beside mcp:write. An opaque token never has it, as the control plane never
+	// lets an access token deploy. It only decides what is listed, and (once the control plane has accepted
+	// the token, see confirmedTokens) the request size limit; the control plane judges every call.
+	MayDeploy bool
+	state     *callState
 }
 
 // opaqueToken is the shape of an access token Cloud issues as an opaque string: spt_ and 40 hex
@@ -75,7 +81,9 @@ func claimsVerifier(resource, issuer string, now func() time.Time) auth.TokenVer
 			return nil, fmt.Errorf("%w: %v", auth.ErrInvalidToken, err)
 		}
 		id.Sub, id.ClientID = claims.Subject, claims.ClientID
-		id.MayWrite = slices.Contains(strings.Fields(claims.Scope), ScopeWrite)
+		scopes := strings.Fields(claims.Scope)
+		id.MayWrite = slices.Contains(scopes, ScopeWrite)
+		id.MayDeploy = id.MayWrite && slices.Contains(scopes, ScopeDeploy)
 		return &auth.TokenInfo{
 			Expiration: claims.ExpiresAt.Time,
 			UserID:     claims.Subject,

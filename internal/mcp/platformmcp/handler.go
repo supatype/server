@@ -79,25 +79,17 @@ func metadataOf(d Deps) *oauthex.ProtectedResourceMetadata {
 // endpoint is the protected endpoint. Stateless: every request is pre-checked and gets its own
 // session, so none outlives the token that opened it. The server and its tools are built once and
 // hold nothing of a request: each call reads its caller from the request it arrived on. Two servers
-// are built, one that lists the tools that change data and one that does not, and a request is given
-// the one its token's scope allows.
+// are built (read, read and write records, and those with the schema and code tools), and a request is
+// given the one its token's scope allows. A token that may deploy, and that the control plane has accepted, is also
+// given the larger request limit those tools need; every other token keeps the SDK's.
 func endpoint(d Deps) http.Handler {
-	cp := controlPlane{base: strings.TrimRight(d.ControlPlaneURL, "/"), key: d.ProofKey, http: d.HTTP, clock: d.Clock}
+	cp := controlPlane{base: strings.TrimRight(d.ControlPlaneURL, "/"), key: d.ProofKey, http: d.HTTP, clock: d.Clock, confirmed: newConfirmedTokens(d.Clock)}
 	e := tools{cp: cp, frame: mcpserver.Frame[string]{
 		Audit: d.Audit, Clock: d.Clock, Limit: mcpserver.NewLimiter[string](d.MaxCallsPerAccount), Busy: busyMessage,
 	}}
 	data := newDataTools(d, cp)
-	full, readOnly := newServer(e, data, false), newServer(e, data, true)
-	stream := sdk.NewStreamableHTTPHandler(func(r *http.Request) *sdk.Server {
-		id, ok := identityFrom(r.Context())
-		switch {
-		case !ok:
-			return nil
-		case id.MayWrite:
-			return full
-		}
-		return readOnly
-	}, &sdk.StreamableHTTPOptions{Stateless: true})
+	servers := serversOf{newServer(e, data, accessRead), newServer(e, data, accessWrite), newServer(e, data, accessDeploy)}
+	stream := byDeploy(cp.confirmed, servers.handler(0), servers.handler(deployRequestLimit))
 
 	metadataURL := mcpserver.MetadataURLFor(d.Resource)
 	held := holdUntilChecked(stream, mcpserver.Challenge(metadataURL, Scopes()))
@@ -105,6 +97,39 @@ func endpoint(d Deps) http.Handler {
 		ResourceMetadataURL: metadataURL, ClockSkew: mcpserver.ClockSkew, AllowMissingExpiration: true,
 	})(held)
 	return mcpserver.NameScopesInChallenge(Scopes(), bearer)
+}
+
+// serversOf are the three servers of the endpoint, by how much a token is shown.
+type serversOf [3]*sdk.Server
+
+// handler is the Streamable HTTP handler that gives a request the server its token's scope allows, with
+// a request body limit (0 keeps the SDK's).
+func (s serversOf) handler(maxBody int64) http.Handler {
+	return sdk.NewStreamableHTTPHandler(func(r *http.Request) *sdk.Server {
+		id, ok := identityFrom(r.Context())
+		switch {
+		case !ok:
+			return nil
+		case id.MayDeploy:
+			return s[accessDeploy]
+		case id.MayWrite:
+			return s[accessWrite]
+		}
+		return s[accessRead]
+	}, &sdk.StreamableHTTPOptions{Stateless: true, MaxRequestBodyBytes: maxBody})
+}
+
+// byDeploy sends a request from a token that may deploy to large, and every other request to normal. The
+// scope is an unverified claim, so a token is only given large once the control plane has accepted it
+// (see confirmedTokens). Until then it keeps the normal limit, and a forged token never leaves it.
+func byDeploy(confirmed *confirmedTokens, normal, large http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if id, ok := identityFrom(r.Context()); ok && id.MayDeploy && confirmed.isConfirmed(id.Key) {
+			large.ServeHTTP(w, r)
+			return
+		}
+		normal.ServeHTTP(w, r)
+	})
 }
 
 // holdUntilChecked runs a POST with its response held back, so that a call the control plane refused

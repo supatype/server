@@ -79,7 +79,16 @@ type getProjectOutput struct {
 
 const accountRoutes = "/internal/mcp/account"
 
-func newServer(e tools, data dataTools, noWrites bool) *sdk.Server {
+// access is how much of the platform MCP a token is shown.
+type access int
+
+const (
+	accessRead access = iota
+	accessWrite
+	accessDeploy
+)
+
+func newServer(e tools, data dataTools, level access) *sdk.Server {
 	s := sdk.NewServer(&sdk.Implementation{Name: "supatype-platform-mcp", Version: "0.1.0"}, nil)
 	readOnly := &sdk.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: new(bool)}
 
@@ -99,7 +108,10 @@ func newServer(e tools, data dataTools, noWrites bool) *sdk.Server {
 		"Get one project by ref or slug: its region, tier, status and environments with their API URLs. It never returns keys or database URLs.", readOnly),
 		account(e, "get_project", projectRoute,
 			func(d projectDetail) getProjectOutput { return getProjectOutput{Project: d} }))
-	data.register(s, noWrites)
+	data.register(s, level == accessRead)
+	if level == accessDeploy {
+		registerDeployTools(s, e)
+	}
 	return s
 }
 
@@ -143,24 +155,33 @@ func projectRoute(in getProjectInput) (string, error) {
 // account tools touch no project. The caller is read from the call's own request.
 func account[In, Out, T any](e tools, tool string, route func(In) (string, error), build func(T) Out) sdk.ToolHandlerFor[In, Out] {
 	return func(ctx context.Context, req *sdk.CallToolRequest, in In) (*sdk.CallToolResult, Out, error) {
-		var zero Out
-		id, ok := callerOf(req)
-		if !ok {
-			return mcpserver.ToolError(errors.New("no verified identity on this call")), zero, nil
-		}
-		entry := mcpserver.AuditEntry{
-			Sub: id.Sub, ClientID: id.ClientID, Tenant: proofTenant, Tool: tool,
-			Surface: mcpserver.SurfacePlatform, Result: mcpserver.ResultOK,
-		}
-		res, out := mcpserver.Guard(e.frame, id.Key, entry, func(entry *mcpserver.AuditEntry) (*sdk.CallToolResult, Out) {
+		res, out := guarded(e, req, tool, func(id identity, entry *mcpserver.AuditEntry) (*sdk.CallToolResult, Out) {
 			data, err := lookup[In, T](ctx, e, id, in, route, entry)
 			if err != nil {
+				var zero Out
 				return mcpserver.ToolError(err), zero
 			}
 			return nil, build(data)
 		})
 		return res, out, nil
 	}
+}
+
+// guarded runs one tool call under the call frame: it reads the caller from the request, opens the audit
+// entry, and runs body with the in-flight limit and the panic guard. A call with no verified caller is refused.
+func guarded[Out any](e tools, req *sdk.CallToolRequest, tool string, body func(identity, *mcpserver.AuditEntry) (*sdk.CallToolResult, Out)) (*sdk.CallToolResult, Out) {
+	id, ok := callerOf(req)
+	if !ok {
+		var zero Out
+		return mcpserver.ToolError(errors.New("no verified identity on this call")), zero
+	}
+	entry := mcpserver.AuditEntry{
+		Sub: id.Sub, ClientID: id.ClientID, Tenant: proofTenant, Tool: tool,
+		Surface: mcpserver.SurfacePlatform, Result: mcpserver.ResultOK,
+	}
+	return mcpserver.Guard(e.frame, id.Key, entry, func(entry *mcpserver.AuditEntry) (*sdk.CallToolResult, Out) {
+		return body(id, entry)
+	})
 }
 
 // callerOf is the identity the bearer check attached to the request a call arrived on.
@@ -183,14 +204,11 @@ func lookup[In, T any](ctx context.Context, e tools, id identity, in In, route f
 	if subject != "" {
 		entry.Sub = subject
 	}
-	if err == nil && (subject == "" || (id.Sub != "" && subject != id.Sub)) {
-		err = refusal{denied: true, message: "The account service did not confirm who you are as the signed-in user. Ask the user to reconnect."}
+	if err == nil {
+		err = confirmSubject(id, subject)
 	}
 	if err != nil {
-		entry.Result = resultOf(err)
-		if errors.Is(err, ErrTokenRefused) {
-			id.state.tokenRefused.Store(true)
-		}
+		recordFailure(id, entry, err)
 	}
 	return data, err
 }

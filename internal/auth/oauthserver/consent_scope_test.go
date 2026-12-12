@@ -191,3 +191,25 @@ func TestTokenResponseCarriesTheGrantedScopeOnlyForAPolicyResource(t *testing.T)
 		require.NotContains(t, without, "scope", resource)
 	}
 }
+
+func TestGrantedScopeKeepsMcpDeployWhenTheChoiceKeepsIt(t *testing.T) {
+	got, err := deployPolicy.grantedScope("mcp:read mcp:write mcp:deploy", strPtr("mcp:read mcp:write mcp:deploy org:"+orgA))
+	require.NoError(t, err)
+	require.Equal(t, "mcp:read mcp:write mcp:deploy org:"+orgA, got)
+}
+
+func TestGrantedScopeLetsThePersonNarrowMcpDeployAway(t *testing.T) {
+	requested := "mcp:read mcp:write mcp:deploy"
+	got, err := deployPolicy.grantedScope(requested, strPtr("mcp:read mcp:write org:"+orgA))
+	require.NoError(t, err)
+	require.Equal(t, "mcp:read mcp:write org:"+orgA, got, "records only")
+
+	got, err = deployPolicy.grantedScope(requested, strPtr("mcp:read org:"+orgA))
+	require.NoError(t, err)
+	require.Equal(t, "mcp:read org:"+orgA, got, "read only")
+}
+
+func TestGrantedScopeCannotAddMcpDeployThatWasNotRequested(t *testing.T) {
+	_, err := deployPolicy.grantedScope("mcp:read mcp:write", strPtr("mcp:read mcp:write mcp:deploy org:"+orgA))
+	require.ErrorContains(t, err, "mcp:deploy")
+}

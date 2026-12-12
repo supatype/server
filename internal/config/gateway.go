@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/supatype/server/internal/envparse"
 	"github.com/supatype/server/internal/utilities"
@@ -24,6 +25,10 @@ const (
 	// DefaultCloudActivityURL is the control plane that receives activity
 	// touches and answers project-to-org lookups.
 	DefaultCloudActivityURL = "http://control-plane:4001"
+	// DefaultIntegrationsEventRetention is how long a handled inbound event is kept.
+	DefaultIntegrationsEventRetention = 7 * 24 * time.Hour
+	// DefaultIntegrationsFailedEventRetention is how long an event that gave up is kept for replay.
+	DefaultIntegrationsFailedEventRetention = 30 * 24 * time.Hour
 )
 
 // Config holds configuration for the supatype-server outer layer.
@@ -421,6 +426,14 @@ type Config struct {
 	// DataPoolMaxConns bounds the transaction path's own pool. 4 by default; a deployment on a tier
 	// with a small connection budget (Cloud Free) sets 2.
 	DataPoolMaxConns int `envconfig:"SUPATYPE_DATA_POOL_MAX_CONNS" default:"4"`
+
+	// IntegrationsEventRetention is how long an inbound event that was handled (state done) is kept
+	// before the leader's retention pass deletes it. A Go duration; 168h (7 days) by default.
+	IntegrationsEventRetention time.Duration `envconfig:"SUPATYPE_INTEGRATIONS_EVENT_RETENTION" default:"168h"`
+
+	// IntegrationsFailedEventRetention is how long an inbound event that gave up (state dead) is kept,
+	// so it can still be replayed. A Go duration; 720h (30 days) by default.
+	IntegrationsFailedEventRetention time.Duration `envconfig:"SUPATYPE_INTEGRATIONS_FAILED_EVENT_RETENTION" default:"720h"`
 
 	// DatabaseURL is the generic DSN fallback. The auth service reads the same
 	// variable through its own configuration, which is one of the connection

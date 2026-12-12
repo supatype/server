@@ -19,6 +19,7 @@ import (
 	"github.com/supatype/server/internal/data/keyspace"
 	"github.com/supatype/server/internal/deno"
 	"github.com/supatype/server/internal/functions"
+	"github.com/supatype/server/internal/integrations"
 	"github.com/supatype/server/internal/modelhooks"
 	"github.com/supatype/server/internal/outerhealth"
 	"github.com/supatype/server/internal/proxy"
@@ -83,6 +84,9 @@ type Deps struct {
 	// AfterHookListener delivers after hooks from the change log, or is nil where it cannot run.
 	// Set by WithAfterHookListener.
 	AfterHookListener *changelog.Listener
+	// Integrations serves the events, connection-key and erasure routes, or is nil where the bootstrap
+	// built none (a test mux). Set by WithIntegrations.
+	Integrations *integrations.Service
 	// Baseline is the manifest with no request in hand, used by the mounts whose
 	// existence is decided once at startup rather than per tenant.
 	Baseline *proxy.RouteManifest

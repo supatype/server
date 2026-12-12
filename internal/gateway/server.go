@@ -266,6 +266,15 @@ func NewWithApp(ctx context.Context) (http.Handler, http.Handler, func(), error)
 		}()
 	}
 
+	// Integrations: migrates its tables and then serves. A check that fails turns it off and answers
+	// 503 on its routes; it never stops the server. Stops with ctx; drain waits for it.
+	integ := newIntegrationsService(srvCfg, live.Served, perTenantManifest)
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		integ.Run(ctx)
+	}()
+
 	healthProbes := func() outerhealth.ProbeConfig {
 		pc := outerhealth.ProbeConfigFrom(srvCfg, live.File(), denoBaseStr)
 		pc.SelfBaseURL = outerhealth.SelfBaseURLForRealtimeProbe(
@@ -292,7 +301,7 @@ func NewWithApp(ctx context.Context) (http.Handler, http.Handler, func(), error)
 	// same one.
 	corsPolicy := DefaultCORSPolicy(srvCfg, corsorigins.DBStore{DB: db}, authCfg.SiteURL)
 	outerMux := buildOuterMux(srvCfg, live.For, healthProbes, ah, dm, utilities.Version, resources, sendEmailHook,
-		WithCORSPolicy(corsPolicy), WithAfterHookListener(afterHooks), WithAPIExternalURL(authCfg.API.ExternalURL), WithSiteURL(authCfg.SiteURL),
+		WithCORSPolicy(corsPolicy), WithAfterHookListener(afterHooks), WithIntegrations(integ), WithAPIExternalURL(authCfg.API.ExternalURL), WithSiteURL(authCfg.SiteURL),
 		WithSessionCheck(sessioncheck.New(sessioncheck.DBStore{DB: db}, authCfg.Sessions, time.Now)),
 		WithAppMCP(DBMCPKeyStore{DB: db}, authCfg.JWT.Issuer), WithAppMCPHosts(authCfg.OAuthServer.AllowedResources),
 		WithConsentCaptcha(func() *conf.CaptchaConfiguration { return &authCfg.Security.Captcha }))

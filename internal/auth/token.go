@@ -14,6 +14,7 @@ import (
 	"github.com/supatype/server/internal/auth/storage"
 	"github.com/supatype/server/internal/auth/tokens"
 	"github.com/supatype/server/internal/observability"
+	"github.com/supatype/server/internal/utilities"
 )
 
 // Aliases for backward compatibility
@@ -39,7 +40,7 @@ const InvalidLoginMessage = "Invalid login credentials"
 // Token is the endpoint for OAuth access token requests
 func (a *API) Token(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
-	grantType := r.FormValue("grant_type")
+	grantType := utilities.GrantType(r)
 
 	handler := a.ResourceOwnerPasswordGrant
 	limiter := a.limiterOpts.Token

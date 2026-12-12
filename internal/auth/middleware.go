@@ -220,7 +220,7 @@ func isIgnoreCaptchaRoute(req *http.Request) bool {
 		return false
 	}
 
-	switch req.FormValue("grant_type") {
+	switch utilities.GrantType(req) {
 	case "pkce":
 		return true
 

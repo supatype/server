@@ -25,6 +25,8 @@ func TestEligible(t *testing.T) {
 		{http.MethodPost, "/auth/v1/token", "id_token", true},
 		{http.MethodPost, "/auth/v1/token", "pkce", true},
 		{http.MethodPost, "/auth/v1/token", "token_exchange", true},
+		{http.MethodPost, "/auth/v1/token", "urn:ietf:params:oauth:grant-type:token-exchange", true},
+		{http.MethodGet, "/auth/v1/token", "urn:ietf:params:oauth:grant-type:token-exchange", false},
 
 		{http.MethodPost, "/auth/v1/token", "refresh_token", false},
 		{http.MethodPost, "/auth/v1/token", "", false},

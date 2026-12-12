@@ -7,6 +7,7 @@ import (
 	"reflect"
 
 	"github.com/supatype/server/internal/auth/apierrors"
+	"github.com/supatype/server/internal/auth/grants"
 	"github.com/supatype/server/internal/auth/metering"
 	"github.com/supatype/server/internal/auth/models"
 	"github.com/supatype/server/internal/auth/provider"
@@ -20,12 +21,10 @@ import (
 // from another entry, from a password, or from an OAuth provider.
 const TokenExchangeProviderPrefix = "token_exchange:"
 
-// tokenExchangeGrantType is the RFC 8693 name of the grant, also accepted.
-const tokenExchangeGrantType = "urn:ietf:params:oauth:grant-type:token-exchange"
-
 // isTokenExchangeGrant reports whether a grant_type names the token exchange grant, by either name.
+// The names live in the grants package so the sign-in tally uses the same list.
 func isTokenExchangeGrant(grant string) bool {
-	return grant == "token_exchange" || grant == tokenExchangeGrantType
+	return grants.IsTokenExchange(grant)
 }
 
 // TokenExchangeGrantParams are the parameters the TokenExchangeGrant method accepts. The tenant

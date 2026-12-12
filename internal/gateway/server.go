@@ -269,7 +269,7 @@ func NewWithApp(ctx context.Context) (http.Handler, http.Handler, func(), error)
 	// Integrations: migrates its tables and then serves. A check that fails turns it off and answers
 	// 503 on its routes; only a database encryption setting it cannot use stops the server, as one the
 	// auth side cannot use does. Stops with ctx; drain waits for it.
-	integ, err := newIntegrationsService(srvCfg, authCfg.Security.DBEncryption, live.Served, perTenantManifest)
+	integ, err := newIntegrationsService(srvCfg, authCfg.Security.DBEncryption, live.Served, dm != nil, perTenantManifest)
 	if err != nil {
 		return fail(fmt.Errorf("serve: %w", err))
 	}

@@ -21,8 +21,8 @@ const slack = 30 * time.Second
 // MintToken is the internal token a timed job's call carries: HS256, signed with the project's JWT
 // secret as the server signs its other internal tokens (studioauth.MintAppMCPToolToken), with the
 // job's name, and valid for the call's timeout and a little more. It carries no role and no user, so it
-// grants nothing to the data API. It is "" when there is no secret to sign with, as a call to a hook
-// is unsigned then.
+// grants nothing to the data API. It rides as the call's bearer, where an internal call to /functions/v1
+// carries its token. It is "" when there is no secret to sign with.
 func MintToken(secret, job string, now time.Time, timeout time.Duration) (string, error) {
 	if secret == "" {
 		return "", nil

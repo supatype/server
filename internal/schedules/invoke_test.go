@@ -36,7 +36,7 @@ func (s *seen) record(r *http.Request) {
 	s.started++
 }
 
-// function serves the hooks namespace with a handler that answers status, and records the request.
+// function serves the edge functions route with a handler that answers status, and records the request.
 func function(t *testing.T, status int, got *seen) *httptest.Server {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -50,7 +50,7 @@ func function(t *testing.T, status int, got *seen) *httptest.Server {
 
 func invokerFor(srv *httptest.Server, signed string) *FunctionInvoker {
 	return &FunctionInvoker{
-		Resolve: func(fn string) (string, error) { return srv.URL + "/hooks/" + fn, nil },
+		Resolve: func(fn string) (string, error) { return srv.URL + "/functions/v1/" + fn, nil },
 		Secret:  signed,
 		Now:     func() time.Time { return time.Date(2026, 12, 12, 10, 1, 0, 0, time.UTC) },
 	}
@@ -65,7 +65,7 @@ func jobOf(t *testing.T, s spec.Schedule) *spec.Job {
 	return job
 }
 
-func TestACallGoesToTheHooksNamespaceWithTheInternalTokenAndTheJobsName(t *testing.T) {
+func TestACallGoesToTheEdgeFunctionWithTheInternalTokenAsItsBearerAndTheJobsName(t *testing.T) {
 	var got seen
 	srv := function(t, http.StatusNoContent, &got)
 	job := jobOf(t, spec.Schedule{Function: "poll-stock", Timeout: 4000, Every: 900})
@@ -76,14 +76,14 @@ func TestACallGoesToTheHooksNamespaceWithTheInternalTokenAndTheJobsName(t *testi
 	if res.Outcome != OutcomeOK || res.Status != 0 || res.Reason != "" {
 		t.Fatalf("result = %+v", res)
 	}
-	if got.method != http.MethodPost || got.path != "/hooks/poll-stock" {
+	if got.method != http.MethodPost || got.path != "/functions/v1/poll-stock" {
 		t.Errorf("request = %s %s", got.method, got.path)
 	}
-	if got.header.Get("X-Supatype-Hook") != Event || got.header.Get("X-Supatype-Hook-Depth") != "0" {
-		t.Errorf("hook headers = %v", got.header)
+	if got.header.Get(ScheduleHeader) != "poll" || got.header.Get("Content-Type") != "application/json" {
+		t.Errorf("headers = %v", got.header)
 	}
-	if got.header.Get("webhook-signature") == "" {
-		t.Error("the call is not signed with the JWT secret, as a hook call is")
+	if got.header.Get("X-Supatype-Hook") != "" || got.header.Get("webhook-signature") != "" {
+		t.Errorf("a timed job's call carries hook headers: %v", got.header)
 	}
 	if want := `{"schedule":"poll","scheduledFor":"2026-12-12T10:00:00Z"}`; got.body != want {
 		t.Errorf("body = %s, want %s", got.body, want)
@@ -106,7 +106,7 @@ func TestACallGoesToTheHooksNamespaceWithTheInternalTokenAndTheJobsName(t *testi
 	}
 }
 
-func TestACallWithNoSecretIsUnsignedAndHasNoToken(t *testing.T) {
+func TestACallWithNoSecretHasNoToken(t *testing.T) {
 	var got seen
 	srv := function(t, http.StatusOK, &got)
 	inv := invokerFor(srv, "")
@@ -115,8 +115,8 @@ func TestACallWithNoSecretIsUnsignedAndHasNoToken(t *testing.T) {
 	if res.Outcome != OutcomeOK {
 		t.Fatalf("result = %+v", res)
 	}
-	if got.header.Get("Authorization") != "" || got.header.Get("webhook-signature") != "" {
-		t.Errorf("an unsigned call carried %v", got.header)
+	if got.header.Get("Authorization") != "" {
+		t.Errorf("a call with no secret carried %v", got.header)
 	}
 }
 
@@ -127,7 +127,8 @@ func TestAFunctionThatAnswers4xxHasRejectedTheRunAnd5xxIsUnavailable(t *testing.
 		want   Result
 	}{
 		{http.StatusUnprocessableEntity, Result{Outcome: OutcomeRejected, Status: 422}},
-		{http.StatusInternalServerError, Result{Outcome: OutcomeUnavailable, Reason: "hook answered 500"}},
+		{http.StatusInternalServerError, Result{Outcome: OutcomeUnavailable, Reason: "function answered 500"}},
+		{http.StatusFound, Result{Outcome: OutcomeOK}},
 	} {
 		srv := function(t, c.status, &got)
 		res := invokerFor(srv, secret).Invoke(t.Context(), jobOf(t, spec.Schedule{Function: "f", Every: 60}), time.Now())
@@ -142,7 +143,7 @@ func TestAFunctionThatIsDownIsUnavailable(t *testing.T) {
 	srv := function(t, http.StatusOK, &got)
 	srv.Close()
 	res := invokerFor(srv, secret).Invoke(t.Context(), jobOf(t, spec.Schedule{Function: "f", Every: 60}), time.Now())
-	if res.Outcome != OutcomeUnavailable || !strings.Contains(res.Reason, "calling hook") {
+	if res.Outcome != OutcomeUnavailable || !strings.Contains(res.Reason, "calling the function") {
 		t.Errorf("result = %+v", res)
 	}
 }
@@ -179,6 +180,14 @@ func TestAFunctionThatCannotBeResolvedIsAnErrorAndMakesNoRequest(t *testing.T) {
 	}
 }
 
+func TestAFunctionAddressThatIsNotAURLIsAnErrorAndMakesNoRequest(t *testing.T) {
+	inv := &FunctionInvoker{Resolve: func(string) (string, error) { return "http://[::1", nil }}
+	res := inv.Invoke(t.Context(), jobOf(t, spec.Schedule{Function: "f", Every: 60}), time.Now())
+	if res.Outcome != OutcomeError || !strings.Contains(res.Reason, "building the request") {
+		t.Errorf("result = %+v", res)
+	}
+}
+
 type doerFunc func(*http.Request) (*http.Response, error)
 
 func (f doerFunc) Do(r *http.Request) (*http.Response, error) { return f(r) }
@@ -186,7 +195,7 @@ func (f doerFunc) Do(r *http.Request) (*http.Response, error) { return f(r) }
 func TestTheClientIsTheOneGiven(t *testing.T) {
 	var used bool
 	inv := &FunctionInvoker{
-		Resolve: func(string) (string, error) { return "http://worker.invalid/hooks/f", nil },
+		Resolve: func(string) (string, error) { return "http://worker.invalid/functions/v1/f", nil },
 		Client: doerFunc(func(*http.Request) (*http.Response, error) {
 			used = true
 			return nil, errors.New("no route")

@@ -29,7 +29,7 @@ const DefaultTimeoutMs = 10_000
 // Schedule is one entry of the manifest's `schedules` map: the function to call and when. Exactly one
 // of Every (whole seconds, at least MinEverySeconds) and Cron (five fields, UTC) is set.
 type Schedule struct {
-	// Function is the name of a function served under the hooks namespace.
+	// Function is the name of an edge function, as /functions/v1/<name> serves it.
 	Function string `json:"function"`
 	// Timeout is how long the call may take, in milliseconds. Zero means DefaultTimeoutMs.
 	Timeout int    `json:"timeout,omitempty"`

@@ -415,7 +415,7 @@ func TestEachRunLogsItsNameOutcomeAndDuration(t *testing.T) {
 	}{
 		{Result{Outcome: OutcomeOK}, logrus.InfoLevel, "", nil},
 		{Result{Outcome: OutcomeRejected, Status: 422}, logrus.WarnLevel, "status", 422},
-		{Result{Outcome: OutcomeUnavailable, Reason: "hook answered 502"}, logrus.WarnLevel, "reason", "hook answered 502"},
+		{Result{Outcome: OutcomeUnavailable, Reason: "function answered 502"}, logrus.WarnLevel, "reason", "function answered 502"},
 	} {
 		r := newRig(t, everyMinute)
 		r.invoker.result = c.result

@@ -4,7 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"time"
+
+	"github.com/sirupsen/logrus"
 
 	"github.com/supatype/server/internal/integrations/spec"
 	"github.com/supatype/server/internal/integrations/store"
@@ -35,20 +38,47 @@ type Store interface {
 	GetConnection(ctx context.Context, integration, tenant string) (*store.Connection, error)
 	HasConnection(ctx context.Context, integration, tenant string) (bool, error)
 	PutConnection(ctx context.Context, in store.PutConnection) (*store.Connection, error)
+	DueConnections(ctx context.Context, q store.DueQuery) ([]store.ConnectionRef, error)
+	LockConnection(ctx context.Context, integration, tenant string, wait bool) (store.ConnectionLock, error)
 }
 
 // Manager hands out keys: stored ones, opened from the connection table, and static ones, read from
-// the integration's own secret setting.
+// the integration's own secret setting. It also obtains, renews, swaps and removes stored ones.
 type Manager struct {
 	store   Store
 	cipher  *Cipher
 	set     func() *spec.Set
 	secrets spec.Secrets
+
+	client  *http.Client
+	now     func() time.Time
+	log     *logrus.Entry
+	backoff backoffTable
 }
 
 // NewManager wires a manager. set is read on every call, never held, so a reloaded manifest is seen.
 func NewManager(st Store, cipher *Cipher, set func() *spec.Set, secrets spec.Secrets) *Manager {
-	return &Manager{store: st, cipher: cipher, set: set, secrets: secrets}
+	return &Manager{
+		store: st, cipher: cipher, set: set, secrets: secrets,
+		client:  newHTTPClient(),
+		now:     time.Now,
+		log:     logrus.WithField("component", "integrations"),
+		backoff: backoffTable{next: map[string]retryState{}},
+	}
+}
+
+// WithHTTPClient replaces the client used to call the outside service. Redirects are never followed
+// by the default client, so a form carrying a secret cannot be forwarded; a replacement should keep
+// that. Meant for tests and for a proxy-aware deployment.
+func (m *Manager) WithHTTPClient(c *http.Client) *Manager {
+	m.client = c
+	return m
+}
+
+// WithClock replaces the clock. Meant for tests.
+func (m *Manager) WithClock(now func() time.Time) *Manager {
+	m.now = now
+	return m
 }
 
 // Current returns the key to use now for an integration and tenant.

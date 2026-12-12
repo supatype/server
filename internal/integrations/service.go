@@ -18,6 +18,7 @@ import (
 	"github.com/sirupsen/logrus"
 
 	"github.com/supatype/server/internal/config"
+	"github.com/supatype/server/internal/integrations/connections"
 	"github.com/supatype/server/internal/integrations/spec"
 	"github.com/supatype/server/internal/integrations/store"
 	"github.com/supatype/server/internal/modes"
@@ -44,6 +45,20 @@ type Deps struct {
 	Secrets spec.Secrets
 	// Now is the clock the retry pacing reads. Nil means time.Now; tests move it.
 	Now func() time.Time
+	// Cipher seals connection keys with the database encryption settings. Nil means encryption off,
+	// and then a key can be read but never stored.
+	Cipher *connections.Cipher
+	// RenewEvery is how often stored keys are checked for renewal. Zero means DefaultRenewEvery.
+	RenewEvery time.Duration
+}
+
+// DefaultRenewEvery is how often the renewal pass runs. A key is renewed ten minutes or more before
+// it expires, so a minute is fine grained enough and light: one indexed query per integration.
+const DefaultRenewEvery = time.Minute
+
+// renewer is what the renewal ticker calls. connections.Manager is the real one.
+type renewer interface {
+	RenewDue(ctx context.Context) (connections.RenewReport, error)
 }
 
 // Availability says whether the routes can answer. Only Ready lets a request through to a handler.
@@ -68,6 +83,8 @@ type Service struct {
 	reason     string
 	loggedHash string
 	store      *store.Store
+	manager    *connections.Manager
+	renewer    renewer
 
 	// Retry bookkeeping, see retry.go. All of it is guarded by mu.
 	ctx         context.Context
@@ -86,6 +103,7 @@ func New(deps Deps) *Service {
 	if deps.Secrets == nil {
 		deps.Secrets = spec.EnvSecrets()
 	}
+	deps.RenewEvery = orDefault(deps.RenewEvery, DefaultRenewEvery)
 	deps.EventRetention = orDefault(deps.EventRetention, config.DefaultIntegrationsEventRetention)
 	deps.FailedEventRetention = orDefault(deps.FailedEventRetention, config.DefaultIntegrationsFailedEventRetention)
 	if deps.Now == nil {
@@ -120,6 +138,10 @@ func (s *Service) setState(a Availability, reason string) {
 // Run checks the database, migrates the tables and then serves until ctx ends. A failure of any
 // check turns the feature off and logs it; it never stops the server. Later items add their
 // tickers here.
+//
+// The renewal ticker runs for the life of ctx whether or not the feature came up. While it is off
+// (schema missing, database down) a tick does nothing; when a request brings the feature up later
+// (see retry.go) the next tick starts renewing.
 func (s *Service) Run(ctx context.Context) {
 	s.mu.Lock()
 	s.ctx = ctx
@@ -128,7 +150,7 @@ func (s *Service) Run(ctx context.Context) {
 	if s.attempt(ctx) {
 		s.Set()
 	}
-	<-ctx.Done()
+	s.renewLoop(ctx)
 	s.mu.Lock()
 	st := s.store
 	s.mu.Unlock()
@@ -155,12 +177,61 @@ func (s *Service) prepare(ctx context.Context) bool {
 		s.disableForMigration(err)
 		return false
 	}
+	mgr := s.buildManager(st)
 	s.mu.Lock()
 	s.store = st
+	s.manager = mgr
+	s.renewer = mgr
 	s.mu.Unlock()
 	s.setState(Ready, "")
 	s.log.Info("integrations ready")
 	return true
+}
+
+// buildManager makes the connection manager over a store. Without a configured cipher encryption is
+// off: keys already stored can be read, and none can be written.
+func (s *Service) buildManager(st connections.Store) *connections.Manager {
+	cipher := s.deps.Cipher
+	if cipher == nil {
+		cipher, _ = connections.NewCipher("", "", nil) // an empty id and key never fail
+	}
+	return connections.NewManager(st, cipher, s.Set, s.deps.Secrets)
+}
+
+// Connections is the connection manager, nil until the feature is ready. Other parts take it once
+// they are ready to serve (the key hand-out, the sign-in's first sight of a tenant).
+func (s *Service) Connections() *connections.Manager {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.manager
+}
+
+// renewLoop runs the renewal pass on a ticker until ctx ends.
+func (s *Service) renewLoop(ctx context.Context) {
+	t := time.NewTicker(s.deps.RenewEvery)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			s.renewTick(ctx)
+		}
+	}
+}
+
+// renewTick is one renewal pass. It does nothing while the feature is not ready. Failures are logged
+// as a fact only: the cause can name an integration and a status but never a key.
+func (s *Service) renewTick(ctx context.Context) {
+	s.mu.Lock()
+	r, state := s.renewer, s.state
+	s.mu.Unlock()
+	if state != Ready || r == nil {
+		return
+	}
+	if _, err := r.RenewDue(ctx); err != nil && ctx.Err() == nil {
+		s.log.WithError(err).Error("connection renewal pass failed")
+	}
 }
 
 func (s *Service) disableForMigration(err error) {

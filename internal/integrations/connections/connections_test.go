@@ -186,9 +186,18 @@ type fakeStore struct {
 	mu    sync.Mutex
 	rows  map[string]*store.Connection
 	calls int
+
+	// Row locking and injected failures, used by the renewal tests (see renew_test.go).
+	held map[string]bool
+	cond *sync.Cond
+	inj  injected
 }
 
-func newFakeStore() *fakeStore { return &fakeStore{rows: map[string]*store.Connection{}} }
+func newFakeStore() *fakeStore {
+	f := &fakeStore{rows: map[string]*store.Connection{}, held: map[string]bool{}}
+	f.cond = sync.NewCond(&f.mu)
+	return f
+}
 
 func (f *fakeStore) GetConnection(_ context.Context, integration, tenant string) (*store.Connection, error) {
 	f.mu.Lock()

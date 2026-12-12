@@ -4,11 +4,9 @@ import (
 	"context"
 	"errors"
 	"io"
-	"net"
 	"net/http"
-	"net/netip"
-	"syscall"
 
+	"github.com/supatype/server/internal/cimd"
 	"github.com/supatype/server/internal/utilities"
 )
 
@@ -20,60 +18,14 @@ const maxRedirects = 3
 // fetch cannot be used to map a private network.
 var errFetchFailed = errors.New("key set could not be fetched")
 
-// blockedPrefixes are address ranges a key set is never fetched from, beyond what net/netip
-// classifies: carrier-grade NAT, the NAT64 ranges, the "this network" block and the reserved block.
-var blockedPrefixes = []netip.Prefix{
-	netip.MustParsePrefix("100.64.0.0/10"),
-	netip.MustParsePrefix("64:ff9b::/96"),
-	netip.MustParsePrefix("64:ff9b:1::/48"),
-	netip.MustParsePrefix("0.0.0.0/8"),
-	netip.MustParsePrefix("240.0.0.0/4"),
-}
-
-// blockedAddress reports whether a connection to ip must be refused.
-func blockedAddress(ip netip.Addr) bool {
-	ip = ip.Unmap()
-	if !ip.IsValid() || ip.IsLoopback() || ip.IsPrivate() || ip.IsUnspecified() ||
-		ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsInterfaceLocalMulticast() || ip.IsMulticast() {
-		return true
-	}
-	for _, p := range blockedPrefixes {
-		if p.Contains(ip) {
-			return true
-		}
-	}
-	return false
-}
-
-// refuseInternalAddress is the dialer's Control function. It runs on the address the connection
-// is really about to use, after name resolution, so a name that resolves to a public address when
-// checked and to a private one when connected (DNS rebinding) is still refused.
-func refuseInternalAddress(_, address string, _ syscall.RawConn) error {
-	host, _, err := net.SplitHostPort(address)
-	if err != nil {
-		return errFetchFailed
-	}
-	ip, err := netip.ParseAddr(host)
-	if err != nil || blockedAddress(ip) {
-		return errFetchFailed
-	}
-	return nil
-}
-
-// newFetchClient builds the client for one key set fetch. It ignores proxy settings in the
-// environment, refuses internal addresses at connect time, and re-checks every redirect.
+// newFetchClient builds the client for one key set fetch. Its transport is cimd's guarded one, the
+// server's single address policy: it connects only to public addresses, judged at connect time on
+// the address actually used (so DNS rebinding is still refused), never uses a proxy, and keeps no
+// connection open between requests. Every redirect is re-checked here.
 func newFetchClient() *http.Client {
-	dialer := &net.Dialer{Timeout: FetchTimeout, Control: refuseInternalAddress}
-	transport := &http.Transport{
-		Proxy:                 nil,
-		DialContext:           dialer.DialContext,
-		TLSHandshakeTimeout:   FetchTimeout,
-		ResponseHeaderTimeout: FetchTimeout,
-		DisableKeepAlives:     true,
-	}
 	return &http.Client{
 		Timeout:       FetchTimeout,
-		Transport:     transport,
+		Transport:     cimd.NewGuardedTransport(FetchTimeout),
 		CheckRedirect: checkRedirect,
 	}
 }
@@ -102,9 +54,8 @@ func FetchKeySet(ctx context.Context, address string) ([]byte, error) {
 	req.Header.Set("User-Agent", "Supatype-Server/1.0")
 	req.Header.Set("Accept", "application/json")
 
-	client := newFetchClient()
-	defer client.CloseIdleConnections()
-	resp, err := client.Do(req)
+	// Keep-alives are off, so there are no idle connections to close afterwards.
+	resp, err := newFetchClient().Do(req)
 	if err != nil {
 		return nil, errFetchFailed
 	}

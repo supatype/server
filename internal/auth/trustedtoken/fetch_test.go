@@ -8,9 +8,11 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/supatype/server/internal/cimd"
 )
 
-func TestBlockedAddress(t *testing.T) {
+func TestTheSharedAddressPolicyBlocksEveryRangeAKeySetMustNotReach(t *testing.T) {
 	cases := []struct {
 		ip      string
 		blocked bool
@@ -54,16 +56,17 @@ func TestBlockedAddress(t *testing.T) {
 	for _, tc := range cases {
 		ip, err := netip.ParseAddr(tc.ip)
 		require.NoError(t, err, tc.ip)
-		require.Equal(t, tc.blocked, blockedAddress(ip), tc.ip)
+		require.Equal(t, tc.blocked, !cimd.PublicIP(ip), tc.ip)
 	}
 }
 
-func TestRefuseInternalAddressJudgesTheConnectedAddress(t *testing.T) {
-	for _, address := range []string{"127.0.0.1:443", "[::1]:443", "100.64.0.9:443", "[64:ff9b::808:808]:443", "not-an-ip:443", "no-port"} {
-		require.ErrorIs(t, refuseInternalAddress("tcp", address, nil), errFetchFailed, address)
+func TestFetchClientRefusesToDialABlockedAddress(t *testing.T) {
+	transport, ok := newFetchClient().Transport.(*http.Transport)
+	require.True(t, ok)
+	for _, address := range []string{"127.0.0.1:443", "[::1]:443", "100.64.0.9:443", "[64:ff9b::808:808]:443"} {
+		_, err := transport.DialContext(context.Background(), "tcp", address)
+		require.ErrorIs(t, err, cimd.ErrBlockedAddress, address)
 	}
-	require.NoError(t, refuseInternalAddress("tcp", "8.8.8.8:443", nil))
-	require.NoError(t, refuseInternalAddress("tcp6", "[2606:4700:4700::1111]:443", nil))
 }
 
 func TestFetchClientIgnoresProxySettings(t *testing.T) {
@@ -85,9 +88,7 @@ func TestFetchClientRefusesToConnectToALoopbackServer(t *testing.T) {
 
 	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, server.URL, nil)
 	require.NoError(t, err)
-	client := newFetchClient()
-	defer client.CloseIdleConnections()
-	_, err = client.Do(req)
+	_, err = newFetchClient().Do(req)
 	require.Error(t, err, "the dial itself is refused, whatever the address check said earlier")
 }
 

@@ -114,7 +114,7 @@ func TestAStatusNotListedIsNeverFinalAndRetriesWithBackoff(t *testing.T) {
 			t.Fatalf("status %d: report = %+v state = %s", status, rep, h.row().State)
 		}
 		if h.current() != oldKey {
-			t.Errorf("status %d: the shop was cut off from its key", status)
+			t.Errorf("status %d: the tenant was cut off from its key", status)
 		}
 		// Inside the backoff nothing is sent.
 		h.clock = h.clock.Add(30 * time.Second)

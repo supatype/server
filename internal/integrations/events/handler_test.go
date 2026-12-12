@@ -92,7 +92,7 @@ func (g *rig) serve(name string, body string, mutate func(*http.Request)) (int, 
 	req.Header.Set(sigHeader, sign(testSecret, body))
 	req.Header.Set("X-Event-Id", "evt-1")
 	req.Header.Set("X-Event-Topic", "things/update")
-	req.Header.Set("X-Event-Tenant", "shop-one.example.test")
+	req.Header.Set("X-Event-Tenant", "account-one.example.test")
 	req.Header.Set("X-Event-Api-Version", "2026-10")
 	if mutate != nil {
 		mutate(req)
@@ -124,7 +124,7 @@ func TestAGoodSignatureStoresThePendingRowWithItsParts(t *testing.T) {
 		t.Fatalf("stored %d rows, want 1", len(g.store.rows))
 	}
 	row := g.store.rows[0]
-	if row.EventID != "evt-1" || row.Topic != "things/update" || row.Tenant != "shop-one.example.test" {
+	if row.EventID != "evt-1" || row.Topic != "things/update" || row.Tenant != "account-one.example.test" {
 		t.Errorf("row = %+v", row)
 	}
 	if string(row.Body) != goodBody {
@@ -242,10 +242,10 @@ func TestATenantHeaderIsNeverReadWhenTheDefinitionNamesNone(t *testing.T) {
 
 func TestTheConnectionIsNotAskedForATenantFromTheSignedBody(t *testing.T) {
 	g := newRig(t)
-	g.it.Events.Tenant = &spec.Locator{Body: "shop"}
+	g.it.Events.Tenant = &spec.Locator{Body: "account"}
 	g.known = fakeConnected{err: errors.New("must not be called")}
-	code, _ := g.serve("acme", `{"shop": "shop-one.example.test"}`, nil)
-	if code != 200 || len(g.store.rows) != 1 || g.store.rows[0].Tenant != "shop-one.example.test" {
+	code, _ := g.serve("acme", `{"account": "account-one.example.test"}`, nil)
+	if code != 200 || len(g.store.rows) != 1 || g.store.rows[0].Tenant != "account-one.example.test" {
 		t.Errorf("answer %d rows %+v", code, g.store.rows)
 	}
 }
@@ -293,7 +293,7 @@ func TestTheStubConnectionStoreRefusesEveryUnsignedTenant(t *testing.T) {
 	req.Header.Set(sigHeader, sign(testSecret, goodBody))
 	req.Header.Set("X-Event-Id", "e")
 	req.Header.Set("X-Event-Topic", "t")
-	req.Header.Set("X-Event-Tenant", "shop-one.example.test")
+	req.Header.Set("X-Event-Tenant", "account-one.example.test")
 	rec := httptest.NewRecorder()
 	mux.ServeHTTP(rec, req)
 	if rec.Code != 400 {
@@ -343,7 +343,7 @@ func TestThePreviousSecretStillVerifiesDuringARotation(t *testing.T) {
 	req.Header.Set(sigHeader, sign(testSecret, goodBody))
 	req.Header.Set("X-Event-Id", "e")
 	req.Header.Set("X-Event-Topic", "t")
-	req.Header.Set("X-Event-Tenant", "shop-one.example.test")
+	req.Header.Set("X-Event-Tenant", "account-one.example.test")
 	rec := httptest.NewRecorder()
 	mux.ServeHTTP(rec, req)
 	if rec.Code != 200 {

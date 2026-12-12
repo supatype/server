@@ -37,8 +37,8 @@ func tenantDB() *fakeDB {
 
 func tenantRules() map[string]spec.Erasure {
 	return map[string]spec.Erasure{
-		"customers": {Tenant: "shop_domain", Subject: "customer_id", Personal: []string{"email"}},
-		"orders":    {Tenant: "shop_domain"},
+		"customers": {Tenant: "account_ref", Subject: "customer_id", Personal: []string{"email"}},
+		"orders":    {Tenant: "account_ref"},
 		"audit":     {Subject: "actor", Personal: []string{"note"}},
 	}
 }
@@ -55,8 +55,8 @@ func TestTenantDeletesChildrenBeforeParents(t *testing.T) {
 		t.Errorf("tables = %+v, want %+v (orders reference customers, so orders go first)", rep.Tables, want)
 	}
 	writes := db.writes()
-	if len(writes) != 2 || writes[0].sql != `DELETE FROM "shop"."orders" WHERE "shop_domain" = $1` ||
-		writes[1].sql != `DELETE FROM "shop"."customers" WHERE "shop_domain" = $1` ||
+	if len(writes) != 2 || writes[0].sql != `DELETE FROM "workspace"."orders" WHERE "account_ref" = $1` ||
+		writes[1].sql != `DELETE FROM "workspace"."customers" WHERE "account_ref" = $1` ||
 		!reflect.DeepEqual(writes[0].args, []any{tenantValue}) {
 		t.Errorf("writes = %+v", writes)
 	}
@@ -78,7 +78,7 @@ func TestTenantReadsTheForeignKeysOfOnlyTheTablesItErases(t *testing.T) {
 	}
 	for _, s := range db.statements() {
 		if strings.Contains(s.sql, "pg_constraint") {
-			if !reflect.DeepEqual(s.args, []any{"shop", []string{"customers", "orders"}}) {
+			if !reflect.DeepEqual(s.args, []any{"workspace", []string{"customers", "orders"}}) {
 				t.Errorf("foreign key read args = %v", s.args)
 			}
 			return
@@ -89,7 +89,7 @@ func TestTenantReadsTheForeignKeysOfOnlyTheTablesItErases(t *testing.T) {
 
 func TestTenantWithOneTableNeedsNoForeignKeyRead(t *testing.T) {
 	db := tenantDB()
-	e, _ := newTestEraser(db, map[string]spec.Erasure{"shops": {Tenant: "domain"}})
+	e, _ := newTestEraser(db, map[string]spec.Erasure{"workspaces": {Tenant: "domain"}})
 	rep, err := e.Tenant(context.Background(), tenantValue, "")
 	if err != nil || len(rep.Tables) != 1 {
 		t.Fatalf("rep=%+v err=%v", rep, err)

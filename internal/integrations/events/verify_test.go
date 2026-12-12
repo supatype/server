@@ -198,7 +198,7 @@ func TestTheHandlerClockDecidesTheWindow(t *testing.T) {
 	req.Header.Set(sigHeader, stampHeader(testSecret, verifyNow, goodBody))
 	req.Header.Set("X-Event-Id", "e")
 	req.Header.Set("X-Event-Topic", "t")
-	req.Header.Set("X-Event-Tenant", "shop-one.example.test")
+	req.Header.Set("X-Event-Tenant", "account-one.example.test")
 	rec := httptest.NewRecorder()
 	mux.ServeHTTP(rec, req)
 	if rec.Code != 200 {

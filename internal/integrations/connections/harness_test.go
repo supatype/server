@@ -224,7 +224,7 @@ func newHarness(t *testing.T, tweak func(*spec.Integration)) *harness {
 			Exchange: &spec.Form{Form: map[string]spec.Value{
 				"grant_type":    {Literal: "exchange"},
 				"subject_token": {Literal: "{subjectToken}"},
-				"shop":          {Literal: "{tenant}"},
+				"account":       {Literal: "{tenant}"},
 				"client_secret": {Secret: &spec.SecretRef{Env: []string{"CLIENT_SECRET"}}},
 			}},
 			Renew: &spec.Renew{

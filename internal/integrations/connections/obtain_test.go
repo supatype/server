@@ -14,15 +14,15 @@ import (
 
 func TestObtainStoresTheKeySealed(t *testing.T) {
 	h := newHarness(t, nil)
-	if err := h.m.ObtainOnSignIn(context.Background(), "stored", "shop1", exchangeIn); err != nil {
+	if err := h.m.ObtainOnSignIn(context.Background(), "stored", "account1", exchangeIn); err != nil {
 		t.Fatal(err)
 	}
 	form := h.lastForm()
 	if form.Get("grant_type") != "exchange" || form.Get("subject_token") != exchangeIn ||
-		form.Get("shop") != "shop1" || form.Get("client_secret") != clientVal {
+		form.Get("account") != "account1" || form.Get("client_secret") != clientVal {
 		t.Fatalf("the exchange form was not filled from the sign-in: %v", form)
 	}
-	row := h.st.rows["stored|shop1"]
+	row := h.st.rows["stored|account1"]
 	if row == nil || row.KeySealed == nil || row.RenewalSealed == nil {
 		t.Fatalf("nothing was stored: %+v", row)
 	}
@@ -41,7 +41,7 @@ func TestObtainStoresTheKeySealed(t *testing.T) {
 	if row.RenewalExpiresAt == nil || !row.RenewalExpiresAt.Equal(h.clock.Add(90*24*time.Hour)) {
 		t.Errorf("renewal expiry = %v", row.RenewalExpiresAt)
 	}
-	got, err := h.m.Current(context.Background(), "stored", "shop1")
+	got, err := h.m.Current(context.Background(), "stored", "account1")
 	if err != nil || got.Value != newKey || len(got.Scopes) != 2 || got.Kind != "token-exchange" {
 		t.Fatalf("current = %+v, %v", got, err)
 	}
@@ -55,10 +55,10 @@ func TestObtainReadsTheFieldNamesTheDefinitionGives(t *testing.T) {
 		}
 	})
 	h.answer(200, `{"data":{"key":"`+newKey+`","ttl":"60","again":"`+newRenewal+`","again_ttl":120,"can":["a","b",7,""]}}`)
-	if err := h.m.ObtainOnSignIn(context.Background(), "stored", "shop1", exchangeIn); err != nil {
+	if err := h.m.ObtainOnSignIn(context.Background(), "stored", "account1", exchangeIn); err != nil {
 		t.Fatal(err)
 	}
-	row := h.st.rows["stored|shop1"]
+	row := h.st.rows["stored|account1"]
 	if !row.KeyExpiresAt.Equal(h.clock.Add(time.Minute)) || !row.RenewalExpiresAt.Equal(h.clock.Add(2*time.Minute)) {
 		t.Errorf("expiries = %v, %v", row.KeyExpiresAt, row.RenewalExpiresAt)
 	}
@@ -70,10 +70,10 @@ func TestObtainReadsTheFieldNamesTheDefinitionGives(t *testing.T) {
 func TestObtainWithOnlyAKeyStoresNoRenewalAndNoExpiry(t *testing.T) {
 	h := newHarness(t, nil)
 	h.answer(200, `{"access_token":"`+newKey+`","expires_in":"soon"}`)
-	if err := h.m.ObtainOnSignIn(context.Background(), "stored", "shop1", exchangeIn); err != nil {
+	if err := h.m.ObtainOnSignIn(context.Background(), "stored", "account1", exchangeIn); err != nil {
 		t.Fatal(err)
 	}
-	row := h.st.rows["stored|shop1"]
+	row := h.st.rows["stored|account1"]
 	if row.RenewalSealed != nil || row.KeyExpiresAt != nil || row.RenewalExpiresAt != nil {
 		t.Errorf("unexpected renewal or expiry: %+v", row)
 	}
@@ -84,7 +84,7 @@ func TestObtainRefusals(t *testing.T) {
 	t.Run("a refusal by the outside service stores nothing", func(t *testing.T) {
 		h := newHarness(t, nil)
 		h.answer(403, `{"error":"`+newKey+`"}`)
-		err := h.m.ObtainOnSignIn(ctx, "stored", "shop1", exchangeIn)
+		err := h.m.ObtainOnSignIn(ctx, "stored", "account1", exchangeIn)
 		var se *StatusError
 		if !errors.As(err, &se) || se.Status != 403 || len(h.st.rows) != 0 {
 			t.Fatalf("err = %v rows = %v", err, h.st.rows)
@@ -101,7 +101,7 @@ func TestObtainRefusals(t *testing.T) {
 		h.handle = func(w http.ResponseWriter, r *http.Request) {
 			http.Redirect(w, r, other.URL, http.StatusTemporaryRedirect)
 		}
-		err := h.m.ObtainOnSignIn(ctx, "stored", "shop1", exchangeIn)
+		err := h.m.ObtainOnSignIn(ctx, "stored", "account1", exchangeIn)
 		var se *StatusError
 		if !errors.As(err, &se) || se.Status != http.StatusTemporaryRedirect {
 			t.Fatalf("err = %v", err)
@@ -110,7 +110,7 @@ func TestObtainRefusals(t *testing.T) {
 	t.Run("an unreachable service", func(t *testing.T) {
 		h := newHarness(t, nil)
 		h.srv.Close()
-		if err := h.m.ObtainOnSignIn(ctx, "stored", "shop1", exchangeIn); !errors.Is(err, ErrUnreachable) {
+		if err := h.m.ObtainOnSignIn(ctx, "stored", "account1", exchangeIn); !errors.Is(err, ErrUnreachable) {
 			t.Fatalf("err = %v", err)
 		}
 	})
@@ -118,7 +118,7 @@ func TestObtainRefusals(t *testing.T) {
 		for _, body := range []string{"nope", `{}`, `{"access_token":5}`, `{"access_token":""}`} {
 			h := newHarness(t, nil)
 			h.answer(200, body)
-			if err := h.m.ObtainOnSignIn(ctx, "stored", "shop1", exchangeIn); !errors.Is(err, ErrBadKeyResponse) {
+			if err := h.m.ObtainOnSignIn(ctx, "stored", "account1", exchangeIn); !errors.Is(err, ErrBadKeyResponse) {
 				t.Errorf("body %q: err = %v", body, err)
 			}
 		}
@@ -126,7 +126,7 @@ func TestObtainRefusals(t *testing.T) {
 	t.Run("encryption off refuses to store", func(t *testing.T) {
 		h := newHarness(t, nil)
 		h.m.cipher = mustCipher(t, "", "", nil)
-		err := h.m.ObtainOnSignIn(ctx, "stored", "shop1", exchangeIn)
+		err := h.m.ObtainOnSignIn(ctx, "stored", "account1", exchangeIn)
 		if !errors.Is(err, ErrEncryptionKeyMissing) || len(h.st.rows) != 0 {
 			t.Fatalf("err = %v rows = %v", err, h.st.rows)
 		}
@@ -134,7 +134,7 @@ func TestObtainRefusals(t *testing.T) {
 	})
 	t.Run("a tenant outside the pattern never reaches a URL", func(t *testing.T) {
 		h := newHarness(t, nil)
-		for _, tenant := range []string{"Shop.example.com/x", "", "a b", "shop1/../x"} {
+		for _, tenant := range []string{"Account.example.com/x", "", "a b", "account1/../x"} {
 			if err := h.m.ObtainOnSignIn(ctx, "stored", tenant, exchangeIn); !errors.Is(err, ErrBadTenant) {
 				t.Errorf("tenant %q: err = %v", tenant, err)
 			}
@@ -155,16 +155,16 @@ func TestObtainNeedsAnExchangeDefinition(t *testing.T) {
 	}
 	for name, tweak := range cases {
 		h := newHarness(t, tweak)
-		if err := h.m.ObtainOnSignIn(ctx, "stored", "shop1", exchangeIn); !errors.Is(err, ErrNotConfigured) {
+		if err := h.m.ObtainOnSignIn(ctx, "stored", "account1", exchangeIn); !errors.Is(err, ErrNotConfigured) {
 			t.Errorf("%s: err = %v", name, err)
 		}
 	}
 	h := newHarness(t, nil)
-	if err := h.m.ObtainOnSignIn(ctx, "ghost", "shop1", exchangeIn); !errors.Is(err, ErrNotConfigured) {
+	if err := h.m.ObtainOnSignIn(ctx, "ghost", "account1", exchangeIn); !errors.Is(err, ErrNotConfigured) {
 		t.Errorf("unknown integration: err = %v", err)
 	}
 	h.m.set = func() *spec.Set { return nil }
-	if err := h.m.ObtainOnSignIn(ctx, "stored", "shop1", exchangeIn); !errors.Is(err, ErrNotConfigured) {
+	if err := h.m.ObtainOnSignIn(ctx, "stored", "account1", exchangeIn); !errors.Is(err, ErrNotConfigured) {
 		t.Errorf("no manifest: err = %v", err)
 	}
 }
@@ -173,7 +173,7 @@ func TestObtainFailsClearlyOnABadDefinition(t *testing.T) {
 	ctx := context.Background()
 	t.Run("an unknown placeholder in keyUrl", func(t *testing.T) {
 		h := newHarness(t, func(it *spec.Integration) { it.Connection.KeyURL = "http://x/{nope}" })
-		if err := h.m.ObtainOnSignIn(ctx, "stored", "shop1", exchangeIn); err == nil || !strings.Contains(err.Error(), "keyUrl") {
+		if err := h.m.ObtainOnSignIn(ctx, "stored", "account1", exchangeIn); err == nil || !strings.Contains(err.Error(), "keyUrl") {
 			t.Fatalf("err = %v", err)
 		}
 	})
@@ -181,26 +181,26 @@ func TestObtainFailsClearlyOnABadDefinition(t *testing.T) {
 		h := newHarness(t, func(it *spec.Integration) {
 			it.Connection.Exchange.Form["x"] = spec.Value{Literal: "{nope}"}
 		})
-		if err := h.m.ObtainOnSignIn(ctx, "stored", "shop1", exchangeIn); err == nil || !strings.Contains(err.Error(), "exchange form") {
+		if err := h.m.ObtainOnSignIn(ctx, "stored", "account1", exchangeIn); err == nil || !strings.Contains(err.Error(), "exchange form") {
 			t.Fatalf("err = %v", err)
 		}
 	})
 	t.Run("a secret that is not set", func(t *testing.T) {
 		h := newHarness(t, nil)
 		h.m.secrets = mapSecrets{}
-		if err := h.m.ObtainOnSignIn(ctx, "stored", "shop1", exchangeIn); !errors.Is(err, spec.ErrSecretMissing) {
+		if err := h.m.ObtainOnSignIn(ctx, "stored", "account1", exchangeIn); !errors.Is(err, spec.ErrSecretMissing) {
 			t.Fatalf("err = %v", err)
 		}
 	})
 	t.Run("a tenantPattern that does not compile", func(t *testing.T) {
 		h := newHarness(t, func(it *spec.Integration) { it.TenantPattern = "(" })
-		if err := h.m.ObtainOnSignIn(ctx, "stored", "shop1", exchangeIn); err == nil || !strings.Contains(err.Error(), "tenantPattern") {
+		if err := h.m.ObtainOnSignIn(ctx, "stored", "account1", exchangeIn); err == nil || !strings.Contains(err.Error(), "tenantPattern") {
 			t.Fatalf("err = %v", err)
 		}
 	})
 	t.Run("an address that is not a URL", func(t *testing.T) {
 		h := newHarness(t, func(it *spec.Integration) { it.Connection.KeyURL = "http://bad host/" })
-		if err := h.m.ObtainOnSignIn(ctx, "stored", "shop1", exchangeIn); !errors.Is(err, ErrUnreachable) {
+		if err := h.m.ObtainOnSignIn(ctx, "stored", "account1", exchangeIn); !errors.Is(err, ErrUnreachable) {
 			t.Fatalf("err = %v", err)
 		}
 	})
@@ -242,7 +242,7 @@ func TestTheNetworkErrorOfASlowServerIsUnreachable(t *testing.T) {
 	h := newHarness(t, nil)
 	h.m.WithHTTPClient(&http.Client{Timeout: 20 * time.Millisecond})
 	h.handle = func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() }
-	if err := h.m.ObtainOnSignIn(context.Background(), "stored", "shop1", exchangeIn); !errors.Is(err, ErrUnreachable) {
+	if err := h.m.ObtainOnSignIn(context.Background(), "stored", "account1", exchangeIn); !errors.Is(err, ErrUnreachable) {
 		t.Fatalf("err = %v", err)
 	}
 }
@@ -253,7 +253,7 @@ func TestABodyCutShortIsUnreachableNotAHalfKey(t *testing.T) {
 		w.Header().Set("Content-Length", "500")
 		_, _ = w.Write([]byte(`{"access_token":"` + newKey))
 	}
-	if err := h.m.ObtainOnSignIn(context.Background(), "stored", "shop1", exchangeIn); !errors.Is(err, ErrUnreachable) || len(h.st.rows) != 0 {
+	if err := h.m.ObtainOnSignIn(context.Background(), "stored", "account1", exchangeIn); !errors.Is(err, ErrUnreachable) || len(h.st.rows) != 0 {
 		t.Fatalf("err = %v rows = %v", err, h.st.rows)
 	}
 }

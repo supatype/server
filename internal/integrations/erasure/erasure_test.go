@@ -13,18 +13,18 @@ import (
 const subjectValue = "subject-value-9f3a"
 const tenantValue = "tenant-value-77c1"
 
-// shopRules is a manifest with the four shapes of entry: tenant and subject, subject only,
+// accountRules is a manifest with the four shapes of entry: tenant and subject, subject only,
 // a subject with nothing personal, and a tenant with no subject.
-func shopRules() map[string]spec.Erasure {
+func accountRules() map[string]spec.Erasure {
 	return map[string]spec.Erasure{
-		"customers": {Tenant: "shop_domain", Subject: "customer_id", Personal: []string{"email", "phone"}},
-		"orders":    {Subject: "customer_id", Personal: []string{"note"}},
-		"audit":     {Subject: "actor"},
-		"shops":     {Tenant: "domain"},
+		"customers":  {Tenant: "account_ref", Subject: "customer_id", Personal: []string{"email", "phone"}},
+		"orders":     {Subject: "customer_id", Personal: []string{"note"}},
+		"audit":      {Subject: "actor"},
+		"workspaces": {Tenant: "domain"},
 	}
 }
 
-func shopColumns(s stmt) [][]any {
+func accountColumns(s stmt) [][]any {
 	switch s.args[1] {
 	case "customers":
 		return columnsFor(map[string]column{
@@ -49,14 +49,14 @@ func countByTable(s stmt) int64 {
 
 func subjectDB() *fakeDB {
 	return &fakeDB{script: script{
-		query: func(s stmt) ([][]any, error) { return shopColumns(s), nil },
+		query: func(s stmt) ([][]any, error) { return accountColumns(s), nil },
 		exec:  func(s stmt) (int64, error) { return countByTable(s), nil },
 	}}
 }
 
 func TestSubjectBlanksEachModelInItsOwnTransaction(t *testing.T) {
 	db := subjectDB()
-	e, _ := newTestEraser(db, shopRules())
+	e, _ := newTestEraser(db, accountRules())
 	rep, err := e.Subject(context.Background(), tenantValue, subjectValue)
 	if err != nil {
 		t.Fatalf("Subject: %v", err)
@@ -77,7 +77,7 @@ func TestSubjectBlanksEachModelInItsOwnTransaction(t *testing.T) {
 
 func TestSubjectUpdatesOnlyTheNamedColumnsOfTheSubjectAndTenant(t *testing.T) {
 	db := subjectDB()
-	e, _ := newTestEraser(db, shopRules())
+	e, _ := newTestEraser(db, accountRules())
 	if _, err := e.Subject(context.Background(), tenantValue, subjectValue); err != nil {
 		t.Fatalf("Subject: %v", err)
 	}
@@ -85,19 +85,19 @@ func TestSubjectUpdatesOnlyTheNamedColumnsOfTheSubjectAndTenant(t *testing.T) {
 	if len(writes) != 2 {
 		t.Fatalf("writes = %d, want 2 (a table with nothing personal, or with no subject, is left alone): %+v", len(writes), writes)
 	}
-	wantCustomers := `UPDATE "shop"."customers" SET "email" = NULL, "phone" = '' ` +
-		`WHERE "customer_id"::text = $1 AND "shop_domain" = $2 AND ("email" IS NOT NULL OR "phone" <> '')`
+	wantCustomers := `UPDATE "workspace"."customers" SET "email" = NULL, "phone" = '' ` +
+		`WHERE "customer_id"::text = $1 AND "account_ref" = $2 AND ("email" IS NOT NULL OR "phone" <> '')`
 	if writes[0].sql != wantCustomers || !reflect.DeepEqual(writes[0].args, []any{subjectValue, tenantValue}) {
 		t.Errorf("customers write = %q %v", writes[0].sql, writes[0].args)
 	}
-	wantOrders := `UPDATE "shop"."orders" SET "note" = NULL WHERE "customer_id"::text = $1 AND ("note" IS NOT NULL)`
+	wantOrders := `UPDATE "workspace"."orders" SET "note" = NULL WHERE "customer_id"::text = $1 AND ("note" IS NOT NULL)`
 	if writes[1].sql != wantOrders || !reflect.DeepEqual(writes[1].args, []any{subjectValue}) {
 		t.Errorf("orders write = %q %v: a table with no tenant column must not be filtered by tenant", writes[1].sql, writes[1].args)
 	}
 }
 
 func TestSubjectNeverLogsAValue(t *testing.T) {
-	e, hook := newTestEraser(subjectDB(), shopRules())
+	e, hook := newTestEraser(subjectDB(), accountRules())
 	if _, err := e.Subject(context.Background(), tenantValue, subjectValue); err != nil {
 		t.Fatalf("Subject: %v", err)
 	}
@@ -132,7 +132,7 @@ func TestSubjectRollsBackTheModelThatFailsAndKeepsTheOnesDone(t *testing.T) {
 		}
 		return 3, nil
 	}
-	e, _ := newTestEraser(db, shopRules())
+	e, _ := newTestEraser(db, accountRules())
 	rep, err := e.Subject(context.Background(), tenantValue, subjectValue)
 	if err == nil || !strings.Contains(err.Error(), "table orders") {
 		t.Fatalf("err = %v, want one naming table orders", err)
@@ -164,7 +164,7 @@ func TestSubjectRefusesAColumnTheTableLacksBeforeWritingAnything(t *testing.T) {
 }
 
 func TestSubjectFailsEarlyOnTheDatabaseAndTheArguments(t *testing.T) {
-	e, _ := newTestEraser(subjectDB(), shopRules())
+	e, _ := newTestEraser(subjectDB(), accountRules())
 	if _, err := e.Subject(context.Background(), "t", ""); !errors.Is(err, ErrInvalid) {
 		t.Errorf("empty subject: err = %v, want ErrInvalid", err)
 	}
@@ -181,9 +181,9 @@ func TestSubjectReportsTheTransactionStepsThatFail(t *testing.T) {
 	for name, s := range map[string]script{
 		"begin":   {beginErr: errors.New("no connection")},
 		"columns": {query: func(stmt) ([][]any, error) { return nil, errors.New("permission denied") }},
-		"commit":  {query: func(s stmt) ([][]any, error) { return shopColumns(s), nil }, commitErr: errors.New("connection lost")},
+		"commit":  {query: func(s stmt) ([][]any, error) { return accountColumns(s), nil }, commitErr: errors.New("connection lost")},
 	} {
-		e, _ := newTestEraser(&fakeDB{script: s}, shopRules())
+		e, _ := newTestEraser(&fakeDB{script: s}, accountRules())
 		if _, err := e.Subject(context.Background(), "t", "s"); err == nil || !strings.Contains(err.Error(), "table customers") {
 			t.Errorf("%s: err = %v, want one naming table customers", name, err)
 		}

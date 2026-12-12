@@ -55,7 +55,7 @@ func TestTheErasureRoutesAnswer503WithoutADatabaseOnceTheBodyIsValid(t *testing.
 
 func TestTheServiceHandsTheEventProcessorAnEraserOnTheCurrentManifest(t *testing.T) {
 	manifest := &proxy.RouteManifest{Erasure: map[string]spec.Erasure{"customers": {Subject: "id", Personal: []string{"email"}}}}
-	s := newTestService(t, Deps{Manifest: func() *proxy.RouteManifest { return manifest }, Schema: "shop"})
+	s := newTestService(t, Deps{Manifest: func() *proxy.RouteManifest { return manifest }, Schema: "workspace"})
 	// No store yet: every call says so, which the processor retries.
 	if _, err := s.Eraser().Subject(context.Background(), "t", "s"); !errors.Is(err, erasure.ErrUnavailable) {
 		t.Errorf("err = %v, want erasure.ErrUnavailable", err)

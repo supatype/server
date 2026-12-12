@@ -203,17 +203,17 @@ func TestDoSendsTheKeyAndReadsTheAnswer(t *testing.T) {
 	defer srv.Close()
 	keys := &fakeKeys{key: connections.Key{Value: keyValue}}
 	c := NewClient(keys, setFor(srv.URL+"/{tenant}/", nil, spec.Apply{Header: "X-Acme-Token", Format: "{key}"}), srv.Client())
-	res, err := c.Do(context.Background(), "acme", "shop", get("/items/{id}"), map[string]string{"id": "9"})
+	res, err := c.Do(context.Background(), "acme", "account1", get("/items/{id}"), map[string]string{"id": "9"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if res.Status != 200 || string(res.Body) != `{"ok":true}` || res.Waited != 0 {
 		t.Errorf("response = %+v", res)
 	}
-	if gotAuth != keyValue || gotPath != "/shop/items/9" || gotMethod != "GET" {
+	if gotAuth != keyValue || gotPath != "/account1/items/9" || gotMethod != "GET" {
 		t.Errorf("sent auth=%q path=%q method=%q", gotAuth, gotPath, gotMethod)
 	}
-	if len(keys.asked) != 1 || keys.asked[0] != [2]string{"acme", "shop"} {
+	if len(keys.asked) != 1 || keys.asked[0] != [2]string{"acme", "account1"} {
 		t.Errorf("key asked for %v", keys.asked)
 	}
 }
@@ -263,7 +263,7 @@ func TestDoRefusesWhatItCannotBuild(t *testing.T) {
 		"bad variables":       {Method: "POST", Path: "/x", GraphQL: "q", Variables: map[string]json.RawMessage{"a": json.RawMessage("{")}},
 	}
 	for name, req := range cases {
-		if _, err := c.Do(context.Background(), "acme", "shop", req, nil); err == nil {
+		if _, err := c.Do(context.Background(), "acme", "account1", req, nil); err == nil {
 			t.Errorf("%s: no error", name)
 		}
 	}
@@ -298,11 +298,11 @@ func TestATransportErrorNamesNeitherTheKeyNorTheAddress(t *testing.T) {
 	addr := srv.URL
 	srv.Close()
 	c := NewClient(&fakeKeys{key: connections.Key{Value: keyValue}}, setFor(addr+"/{tenant}", nil, spec.Apply{}), nil)
-	_, err := c.Do(context.Background(), "acme", "secret-shop-name", get("/x"), nil)
+	_, err := c.Do(context.Background(), "acme", "secret-account-name", get("/x"), nil)
 	if err == nil {
 		t.Fatal("no error from a closed server")
 	}
-	if strings.Contains(err.Error(), keyValue) || strings.Contains(err.Error(), "secret-shop-name") {
+	if strings.Contains(err.Error(), keyValue) || strings.Contains(err.Error(), "secret-account-name") {
 		t.Errorf("error leaks: %v", err)
 	}
 }

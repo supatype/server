@@ -125,9 +125,9 @@ func wantError(t *testing.T, rec *httptest.ResponseRecorder, status int, code st
 
 func TestHandoutRefusesAnyoneButTheServiceRole(t *testing.T) {
 	rig := newHandoutRig(t, mapSecrets{})
-	rig.save("acme", "shop.example.test", nil)
+	rig.save("acme", "account.example.test", nil)
 	for name, bearer := range map[string]string{"none": "", "wrong": "not-the-key"} {
-		rec := rig.post("acme", bearer, `{"tenant":"shop.example.test"}`)
+		rec := rig.post("acme", bearer, `{"tenant":"account.example.test"}`)
 		wantError(t, rec, http.StatusUnauthorized, "service_role_required")
 		if t.Failed() {
 			t.Fatalf("caller %q got through", name)
@@ -151,8 +151,8 @@ func TestHandoutRefusesWhenNoServiceKeyIsConfigured(t *testing.T) {
 func TestHandoutReturnsTheKeyForATenant(t *testing.T) {
 	rig := newHandoutRig(t, mapSecrets{})
 	exp := time.Now().Add(time.Hour).UTC().Truncate(time.Second)
-	rig.save("acme", "shop.example.test", &exp)
-	rec := rig.ok("acme", `{"tenant":"shop.example.test"}`)
+	rig.save("acme", "account.example.test", &exp)
+	rec := rig.ok("acme", `{"tenant":"account.example.test"}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d: %s", rec.Code, rec.Body.String())
 	}
@@ -172,7 +172,7 @@ func TestHandoutReturnsTheKeyForATenant(t *testing.T) {
 	if got.Key != plainKey || got.Header.Name != "X-Acme-Token" || got.Header.Value != plainKey {
 		t.Errorf("key or header wrong: %+v", got)
 	}
-	if got.BaseURL != "https://shop.example.test/api/v1" {
+	if got.BaseURL != "https://account.example.test/api/v1" {
 		t.Errorf("baseUrl = %q", got.BaseURL)
 	}
 	if got.ExpiresAt == nil || *got.ExpiresAt != exp.Format(time.RFC3339) {
@@ -215,8 +215,8 @@ func TestHandoutCarriesTheBudgetReading(t *testing.T) {
 		asked = [2]string{integration, tenant}
 		return BudgetReading{Remaining: 980, UpdatedAt: at}, true
 	}))
-	rig.save("acme", "shop.example.test", nil)
-	rec := rig.ok("acme", `{"tenant":"shop.example.test"}`)
+	rig.save("acme", "account.example.test", nil)
+	rec := rig.ok("acme", `{"tenant":"account.example.test"}`)
 	var got struct {
 		Budget struct {
 			Remaining float64 `json:"remaining"`
@@ -227,15 +227,15 @@ func TestHandoutCarriesTheBudgetReading(t *testing.T) {
 	if got.Budget.Remaining != 980 || got.Budget.UpdatedAt != "2026-12-12T09:00:00Z" {
 		t.Errorf("budget = %+v", got.Budget)
 	}
-	if asked != [2]string{"acme", "shop.example.test"} {
+	if asked != [2]string{"acme", "account.example.test"} {
 		t.Errorf("budget asked for %v", asked)
 	}
 }
 
 func TestHandoutBudgetIsNullWhenThereIsNoReading(t *testing.T) {
 	rig := newHandoutRig(t, mapSecrets{}, WithBudget(func(string, string) (BudgetReading, bool) { return BudgetReading{}, false }))
-	rig.save("acme", "shop.example.test", nil)
-	rec := rig.ok("acme", `{"tenant":"shop.example.test"}`)
+	rig.save("acme", "account.example.test", nil)
+	rec := rig.ok("acme", `{"tenant":"account.example.test"}`)
 	if !strings.Contains(rec.Body.String(), `"budget":null`) {
 		t.Errorf("body = %s", rec.Body.String())
 	}
@@ -243,9 +243,9 @@ func TestHandoutBudgetIsNullWhenThereIsNoReading(t *testing.T) {
 
 func TestHandoutUnknownConnectionsAre404(t *testing.T) {
 	rig := newHandoutRig(t, mapSecrets{})
-	rig.save("acme", "shop.example.test", nil)
+	rig.save("acme", "account.example.test", nil)
 	cases := map[string][2]string{
-		"unknown integration":    {"ghost", `{"tenant":"shop.example.test"}`},
+		"unknown integration":    {"ghost", `{"tenant":"account.example.test"}`},
 		"integration w/o block":  {"nokey", `{}`},
 		"known, other tenant":    {"acme", `{"tenant":"other.example.test"}`},
 		"stored kind, no tenant": {"plainfmt", `{}`},
@@ -260,7 +260,7 @@ func TestHandoutUnknownConnectionsAre404(t *testing.T) {
 
 func TestHandoutRefusesATenantOutsideThePattern(t *testing.T) {
 	rig := newHandoutRig(t, mapSecrets{})
-	for _, tenant := range []string{"evil.test", "shop.example.test.evil.test", "x/../y"} {
+	for _, tenant := range []string{"evil.test", "account.example.test.evil.test", "x/../y"} {
 		rec := rig.ok("acme", `{"tenant":"`+tenant+`"}`)
 		wantError(t, rec, http.StatusBadRequest, "bad_tenant")
 	}
@@ -275,24 +275,24 @@ func TestHandoutRejectsABodyThatIsNotJSON(t *testing.T) {
 
 func TestHandoutStateErrors(t *testing.T) {
 	rig := newHandoutRig(t, mapSecrets{})
-	rig.save("acme", "shop.example.test", nil)
-	row := rig.st.rows["acme|shop.example.test"]
+	rig.save("acme", "account.example.test", nil)
+	row := rig.st.rows["acme|account.example.test"]
 
 	row.State = store.ConnectionNeedsReauth
-	wantError(t, rig.ok("acme", `{"tenant":"shop.example.test"}`), http.StatusConflict, "needs_reauth")
+	wantError(t, rig.ok("acme", `{"tenant":"account.example.test"}`), http.StatusConflict, "needs_reauth")
 
 	row.State = store.ConnectionRemoved
-	wantError(t, rig.ok("acme", `{"tenant":"shop.example.test"}`), http.StatusGone, "removed")
+	wantError(t, rig.ok("acme", `{"tenant":"account.example.test"}`), http.StatusGone, "removed")
 }
 
 func TestHandoutAnswers503WhenTheWrappingKeyIsGone(t *testing.T) {
 	rig := newHandoutRig(t, mapSecrets{})
 	other := map[string]string{"k2": testKey(2)}
 	writer := NewManager(rig.st, mustCipher(t, "k2", other["k2"], other), handoutSet, mapSecrets{})
-	if _, err := writer.Save(context.Background(), SaveRequest{Integration: "acme", Tenant: "shop.example.test", KeyKind: "token-exchange", Key: plainKey}); err != nil {
+	if _, err := writer.Save(context.Background(), SaveRequest{Integration: "acme", Tenant: "account.example.test", KeyKind: "token-exchange", Key: plainKey}); err != nil {
 		t.Fatal(err)
 	}
-	rec := rig.ok("acme", `{"tenant":"shop.example.test"}`)
+	rec := rig.ok("acme", `{"tenant":"account.example.test"}`)
 	wantError(t, rec, http.StatusServiceUnavailable, "encryption_key_missing")
 	if strings.Contains(rec.Body.String(), testKey(2)) || strings.Contains(rec.Body.String(), "k2") {
 		t.Errorf("the answer names key material: %s", rec.Body.String())
@@ -314,7 +314,7 @@ func TestHandoutAnswers500ForAnUnexpectedStoreError(t *testing.T) {
 	boom := &errStore{err: errors.New("connection refused to " + plainKey)}
 	m := NewManager(boom, onCipher(t), handoutSet, mapSecrets{})
 	h := HandoutHandler(m, func() string { return serviceKey })
-	req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"tenant":"shop.example.test"}`))
+	req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"tenant":"account.example.test"}`))
 	req.SetPathValue("integration", "acme")
 	req.Header.Set("Authorization", "Bearer "+serviceKey)
 	rec := httptest.NewRecorder()
@@ -350,8 +350,8 @@ func TestHandoutRenewsAKeyAboutToExpire(t *testing.T) {
 		return err
 	}))
 	soon := time.Now().Add(30 * time.Second)
-	rig.save("acme", "shop.example.test", &soon)
-	rec := rig.ok("acme", `{"tenant":"shop.example.test"}`)
+	rig.save("acme", "account.example.test", &soon)
+	rec := rig.ok("acme", `{"tenant":"account.example.test"}`)
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "renewed_example_value") || renewed != 1 {
 		t.Fatalf("renewed = %d, answer = %d %s", renewed, rec.Code, rec.Body.String())
 	}
@@ -361,8 +361,8 @@ func TestHandoutDoesNotRenewAKeyWithTimeLeft(t *testing.T) {
 	renewed := false
 	rig := newHandoutRig(t, mapSecrets{}, WithRenewer(func(context.Context, string, string) error { renewed = true; return nil }))
 	later := time.Now().Add(10 * time.Minute)
-	rig.save("acme", "shop.example.test", &later)
-	if rec := rig.ok("acme", `{"tenant":"shop.example.test"}`); rec.Code != http.StatusOK {
+	rig.save("acme", "account.example.test", &later)
+	if rec := rig.ok("acme", `{"tenant":"account.example.test"}`); rec.Code != http.StatusOK {
 		t.Fatalf("status = %d", rec.Code)
 	}
 	if renewed {
@@ -373,8 +373,8 @@ func TestHandoutDoesNotRenewAKeyWithTimeLeft(t *testing.T) {
 func TestHandoutReturnsAStoredKeyWhenNoRenewerIsWired(t *testing.T) {
 	rig := newHandoutRig(t, mapSecrets{})
 	soon := time.Now().Add(5 * time.Second)
-	rig.save("acme", "shop.example.test", &soon)
-	if rec := rig.ok("acme", `{"tenant":"shop.example.test"}`); rec.Code != http.StatusOK {
+	rig.save("acme", "account.example.test", &soon)
+	if rec := rig.ok("acme", `{"tenant":"account.example.test"}`); rec.Code != http.StatusOK {
 		t.Fatalf("status = %d", rec.Code)
 	}
 }
@@ -391,8 +391,8 @@ func TestHandoutRenewalFailures(t *testing.T) {
 	for name, c := range cases {
 		rig := newHandoutRig(t, mapSecrets{}, WithRenewer(func(context.Context, string, string) error { return c.err }))
 		soon := time.Now().Add(time.Second)
-		rig.save("acme", "shop.example.test", &soon)
-		rec := rig.ok("acme", `{"tenant":"shop.example.test"}`)
+		rig.save("acme", "account.example.test", &soon)
+		rec := rig.ok("acme", `{"tenant":"account.example.test"}`)
 		if rec.Code != c.status || errCode(t, rec).Code != c.code {
 			t.Errorf("%s: %d %s, want %d %s", name, rec.Code, rec.Body.String(), c.status, c.code)
 		}
@@ -404,8 +404,8 @@ func TestHandoutRenewalFailures(t *testing.T) {
 
 func TestHandoutLogsCarryIntegrationTenantAndStatusButNeverTheKey(t *testing.T) {
 	rig := newHandoutRig(t, mapSecrets{})
-	rig.save("acme", "shop.example.test", nil)
-	rig.ok("acme", `{"tenant":"shop.example.test"}`)
+	rig.save("acme", "account.example.test", nil)
+	rig.ok("acme", `{"tenant":"account.example.test"}`)
 	rig.ok("ghost", `{"tenant":"x"}`)
 	rig.m500()
 	entries := rig.logs.AllEntries()

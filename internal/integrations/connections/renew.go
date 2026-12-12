@@ -126,7 +126,7 @@ func renewMargin(r *spec.Renew) time.Duration {
 //
 // A status listed in the definition's finalStatus marks the connection needs_reauth. Any other
 // failure (5xx, 429, a network error, an answer with no key) is retried after a backoff and never
-// changes the connection: the shop keeps working on its old key until that key really expires. Only a
+// changes the connection: the tenant keeps working on its old key until that key really expires. Only a
 // failure to list the due connections is returned; per-connection outcomes are logged as counts.
 func (m *Manager) RenewDue(ctx context.Context) (RenewReport, error) {
 	var report RenewReport

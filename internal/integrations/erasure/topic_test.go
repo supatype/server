@@ -13,15 +13,15 @@ import (
 
 func TestHandleTopicEraseSubjectReadsTheSubjectFromTheBody(t *testing.T) {
 	db := subjectDB()
-	e, _ := newTestEraser(db, shopRules())
+	e, _ := newTestEraser(db, accountRules())
 	body := map[string]any{"customer": map[string]any{"id": "1234"}}
-	err := e.HandleTopic(context.Background(), "acme", spec.ErasureRule{EraseSubject: "customer.id"}, "shop.test", body)
+	err := e.HandleTopic(context.Background(), "acme", spec.ErasureRule{EraseSubject: "customer.id"}, "account.test", body)
 	if err != nil {
 		t.Fatalf("HandleTopic: %v", err)
 	}
 	writes := db.writes()
-	if len(writes) != 2 || !reflect.DeepEqual(writes[0].args, []any{"1234", "shop.test"}) {
-		t.Errorf("writes = %+v, want the customers update for subject 1234 in tenant shop.test", writes)
+	if len(writes) != 2 || !reflect.DeepEqual(writes[0].args, []any{"1234", "account.test"}) {
+		t.Errorf("writes = %+v, want the customers update for subject 1234 in tenant account.test", writes)
 	}
 }
 
@@ -34,7 +34,7 @@ func TestHandleTopicReadsASubjectWrittenAsANumber(t *testing.T) {
 		"string":      "1234",
 	} {
 		db := subjectDB()
-		e, _ := newTestEraser(db, shopRules())
+		e, _ := newTestEraser(db, accountRules())
 		err := e.HandleTopic(context.Background(), "acme", spec.ErasureRule{EraseSubject: "id"}, "t", map[string]any{"id": v})
 		if err != nil || db.writes()[0].args[0] != "1234" {
 			t.Errorf("%s: err=%v writes=%+v", name, err, db.writes())
@@ -52,7 +52,7 @@ func TestHandleTopicRefusesASubjectItCannotUse(t *testing.T) {
 		"not an event": "just text",
 	} {
 		db := subjectDB()
-		e, _ := newTestEraser(db, shopRules())
+		e, _ := newTestEraser(db, accountRules())
 		err := e.HandleTopic(context.Background(), "acme", spec.ErasureRule{EraseSubject: "id"}, "t", body)
 		if !errors.Is(err, ErrInvalid) || len(db.txs) != 0 {
 			t.Errorf("%s: err=%v txs=%d, want ErrInvalid and no database work", name, err, len(db.txs))
@@ -63,12 +63,12 @@ func TestHandleTopicRefusesASubjectItCannotUse(t *testing.T) {
 func TestHandleTopicEraseTenantDeletesTheTenantAndItsIntegrationRows(t *testing.T) {
 	db := tenantDB()
 	e, _ := newTestEraser(db, tenantRules())
-	if err := e.HandleTopic(context.Background(), "acme", spec.ErasureRule{EraseTenant: true}, "shop.test", nil); err != nil {
+	if err := e.HandleTopic(context.Background(), "acme", spec.ErasureRule{EraseTenant: true}, "account.test", nil); err != nil {
 		t.Fatalf("HandleTopic: %v", err)
 	}
 	var sawEvents bool
 	for _, w := range db.writes() {
-		if strings.Contains(w.sql, `"integrations"."events"`) && reflect.DeepEqual(w.args, []any{"acme", "shop.test"}) {
+		if strings.Contains(w.sql, `"integrations"."events"`) && reflect.DeepEqual(w.args, []any{"acme", "account.test"}) {
 			sawEvents = true
 		}
 	}
@@ -87,11 +87,11 @@ func TestHandleTopicEraseTenantRefusesAnEmptyTenant(t *testing.T) {
 func TestHandleTopicRemoveConnectionMarksItRemovedAndClearsBothSecrets(t *testing.T) {
 	db := &fakeDB{script: script{exec: func(stmt) (int64, error) { return 1, nil }}}
 	e, hook := newTestEraser(db, nil)
-	if err := e.HandleTopic(context.Background(), "acme", spec.ErasureRule{RemoveConnection: true}, "shop.test", nil); err != nil {
+	if err := e.HandleTopic(context.Background(), "acme", spec.ErasureRule{RemoveConnection: true}, "account.test", nil); err != nil {
 		t.Fatalf("HandleTopic: %v", err)
 	}
 	writes := db.writes()
-	if len(writes) != 1 || !reflect.DeepEqual(writes[0].args, []any{"acme", "shop.test"}) {
+	if len(writes) != 1 || !reflect.DeepEqual(writes[0].args, []any{"acme", "account.test"}) {
 		t.Fatalf("writes = %+v", writes)
 	}
 	for _, part := range []string{
@@ -127,7 +127,7 @@ func TestHandleTopicRemoveConnectionToleratesAMissingTableAndReportsFailures(t *
 }
 
 func TestHandleTopicWithNoOperationIsInvalid(t *testing.T) {
-	e, _ := newTestEraser(subjectDB(), shopRules())
+	e, _ := newTestEraser(subjectDB(), accountRules())
 	if err := e.HandleTopic(context.Background(), "acme", spec.ErasureRule{}, "t", nil); !errors.Is(err, ErrInvalid) {
 		t.Errorf("err = %v, want ErrInvalid", err)
 	}
@@ -136,7 +136,7 @@ func TestHandleTopicWithNoOperationIsInvalid(t *testing.T) {
 func TestHandleTopicPassesADatabaseFailureThrough(t *testing.T) {
 	db := subjectDB()
 	db.script.beginErr = errors.New("no connection")
-	e, _ := newTestEraser(db, shopRules())
+	e, _ := newTestEraser(db, accountRules())
 	err := e.HandleTopic(context.Background(), "acme", spec.ErasureRule{EraseSubject: "id"}, "t", map[string]any{"id": "1"})
 	if err == nil || errors.Is(err, ErrInvalid) {
 		t.Errorf("err = %v, want a failure that is not ErrInvalid, so the processor retries it", err)

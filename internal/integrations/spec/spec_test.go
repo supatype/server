@@ -36,7 +36,7 @@ const sampleIntegration = `{
     "baseUrl": "https://{tenant}/api",
     "apply": {"header": "Authorization", "format": "Bearer {key}"}
   },
-  "erasure": {"customers/redact": {"eraseSubject": "customer.id"}, "app/uninstalled": {"removeConnection": true}}
+  "erasure": {"people/erase": {"eraseSubject": "customer.id"}, "install/removed": {"removeConnection": true}}
 }`
 
 func mustIntegration(t *testing.T, raw string) Integration {
@@ -94,7 +94,7 @@ func TestValidateNamesWhatIsWrong(t *testing.T) {
 	cases := map[string]func(*Integration){
 		"name does not match":   func(it *Integration) { it.Name = "Bad Name" },
 		"no tenantPattern":      func(it *Integration) { it.TenantPattern = "" },
-		"unknown placeholder":   func(it *Integration) { it.Connection.BaseURL = "https://{shop}/api" },
+		"unknown placeholder":   func(it *Integration) { it.Connection.BaseURL = "https://{account}/api" },
 		"HS256 needs a secret":  func(it *Integration) { it.SignIn.Verify.Secret = nil },
 		"unknown style":         func(it *Integration) { it.Events.Signature.Style = "rot13" },
 		"exactly one of header": func(it *Integration) { it.Events.ID = Locator{Header: "a", Body: "b"} },
@@ -119,7 +119,7 @@ func TestValidateNamesWhatIsWrong(t *testing.T) {
 
 func TestATenantFromTheBodyOrAFlaggedHeaderValidates(t *testing.T) {
 	for name, loc := range map[string]*Locator{
-		"body path":      {Body: "shop.domain"},
+		"body path":      {Body: "account.domain"},
 		"flagged header": {Header: "X-Tenant", Unsigned: true},
 		"none":           nil,
 	} {
@@ -202,12 +202,12 @@ func TestCloneSharesNothingWithTheOriginal(t *testing.T) {
 	cp.Events.Tenant.Header = "changed"
 	cp.Connection.Exchange.Form["client_id"] = Value{Literal: "changed"}
 	cp.Connection.Exchange.Form["client_secret"].Secret.Env[0] = "CHANGED"
-	cp.Erasure["customers/redact"] = ErasureRule{EraseTenant: true}
+	cp.Erasure["people/erase"] = ErasureRule{EraseTenant: true}
 	if it.SignIn.Verify.Secret.Env[0] != "ACME_SECRET" || it.SignIn.Subject[0] != "sub" ||
 		it.SignIn.Claims["app_metadata.role"] != "role" || it.Events.Tenant.Header != "X-Tenant" ||
 		it.Connection.Exchange.Form["client_id"].Literal != "abc" ||
 		it.Connection.Exchange.Form["client_secret"].Secret.Env[0] != "ACME_SECRET" ||
-		it.Erasure["customers/redact"].EraseSubject != "customer.id" {
+		it.Erasure["people/erase"].EraseSubject != "customer.id" {
 		t.Errorf("a change to the clone reached the original: %+v", it)
 	}
 }
@@ -283,7 +283,7 @@ func TestExpandFillsKnownPlaceholdersOnly(t *testing.T) {
 	if _, err = Expand("{renewalKey}", map[string]string{"key": "access"}); err == nil {
 		t.Error("renewalKey was filled from key")
 	}
-	if _, err = Expand("{shop}", map[string]string{"shop": "x"}); err == nil {
+	if _, err = Expand("{account}", map[string]string{"account": "x"}); err == nil {
 		t.Error("an unknown placeholder was expanded")
 	}
 	if _, err = Expand("{tenant}", nil); err == nil {
@@ -296,14 +296,14 @@ func TestExpandFillsKnownPlaceholdersOnly(t *testing.T) {
 
 func TestGetReadsPathsIndexesAndFilters(t *testing.T) {
 	var doc any
-	raw := `{"dest":"https://Shop.Example.com/admin","items":[{"id":"a"},{"id":"b"}],"n":4}`
+	raw := `{"dest":"https://Account.Example.com/admin","items":[{"id":"a"},{"id":"b"}],"n":4}`
 	if err := json.Unmarshal([]byte(raw), &doc); err != nil {
 		t.Fatal(err)
 	}
 	cases := map[string]any{
 		"items.1.id":       "b",
-		"dest|host":        "Shop.Example.com",
-		"dest|lower":       "https://shop.example.com/admin",
+		"dest|host":        "Account.Example.com",
+		"dest|lower":       "https://account.example.com/admin",
 		"n":                float64(4),
 		"items.0":          map[string]any{"id": "a"},
 		"items.0.id|lower": "a",

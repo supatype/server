@@ -33,13 +33,13 @@ func decodeMap(t *testing.T, rec *httptest.ResponseRecorder) map[string]any {
 
 func subjectHandler() (http.Handler, *fakeDB) {
 	db := subjectDB()
-	e, _ := newTestEraser(db, shopRules())
+	e, _ := newTestEraser(db, accountRules())
 	return Handler(e, func() string { return handlerKey }), db
 }
 
 func TestTheSubjectRouteAnswersCountsPerTable(t *testing.T) {
 	h, _ := subjectHandler()
-	rec := serve(t, h, "/erasure/v1/subject", `{"tenant":"shop.test","subject":"1234"}`, true)
+	rec := serve(t, h, "/erasure/v1/subject", `{"tenant":"account.test","subject":"1234"}`, true)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d: %s", rec.Code, rec.Body)
 	}
@@ -63,7 +63,7 @@ func TestTheSubjectRouteAnswersCountsPerTable(t *testing.T) {
 func TestTheTenantRouteAnswersTablesEventsAndConnection(t *testing.T) {
 	e, _ := newTestEraser(tenantDB(), tenantRules())
 	h := Handler(e, func() string { return handlerKey })
-	rec := serve(t, h, "/erasure/v1/tenant", `{"tenant":"shop.test","integration":"acme"}`, true)
+	rec := serve(t, h, "/erasure/v1/tenant", `{"tenant":"account.test","integration":"acme"}`, true)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d: %s", rec.Code, rec.Body)
 	}
@@ -79,7 +79,7 @@ func TestTheTenantRouteAnswersTablesEventsAndConnection(t *testing.T) {
 func TestTheTenantRouteWithNothingToEraseAnswersAnEmptyListNotNull(t *testing.T) {
 	e, _ := newTestEraser(tenantDB(), nil)
 	h := Handler(e, func() string { return handlerKey })
-	rec := serve(t, h, "/erasure/v1/tenant", `{"tenant":"shop.test"}`, true)
+	rec := serve(t, h, "/erasure/v1/tenant", `{"tenant":"account.test"}`, true)
 	if !strings.Contains(rec.Body.String(), `"tables":[]`) {
 		t.Errorf("body = %s, want an empty list", rec.Body)
 	}
@@ -97,7 +97,7 @@ func TestTheRoutesNeedTheServiceRoleKey(t *testing.T) {
 	if len(db.txs) != 0 {
 		t.Error("an unauthorised call reached the database")
 	}
-	e, _ := newTestEraser(db, shopRules())
+	e, _ := newTestEraser(db, accountRules())
 	for _, key := range []func() string{nil, func() string { return "" }} {
 		rec := serve(t, Handler(e, key), "/erasure/v1/subject", `{"subject":"s"}`, true)
 		if rec.Code != http.StatusUnauthorized {
@@ -144,7 +144,7 @@ func TestAMissingDatabaseAnswers503(t *testing.T) {
 func TestAFailureAnswers500WithoutTheCauseAndLogsIt(t *testing.T) {
 	db := subjectDB()
 	db.script.exec = func(stmt) (int64, error) { return 0, errors.New("secret-detail from the database") }
-	e, hook := newTestEraser(db, shopRules())
+	e, hook := newTestEraser(db, accountRules())
 	h := Handler(e, func() string { return handlerKey })
 	rec := serve(t, h, "/erasure/v1/subject", `{"tenant":"t","subject":"s"}`, true)
 	got := decodeMap(t, rec)

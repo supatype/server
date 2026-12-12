@@ -163,7 +163,7 @@ func (m *Manager) finishSwap(ctx context.Context, integration, tenant, state str
 	return cause
 }
 
-// Remove marks a tenant's connection removed and clears both sealed columns, as an uninstall topic
+// Remove marks a tenant's connection removed and clears both sealed columns, as a removal topic
 // asks. The row stays, so the tenant's data can still be erased by its own request. A tenant with no
 // connection is already as removed as it can be, and is not an error. It does not read the
 // integration's definition, so it still works for an integration that left the manifest.

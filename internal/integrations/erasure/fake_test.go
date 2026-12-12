@@ -175,7 +175,7 @@ func assign(dest []any, values []any) error {
 // newTestEraser builds an Eraser on a fake database with a manifest of the given entries, and the
 // log lines it writes captured.
 func newTestEraser(db *fakeDB, rules map[string]spec.Erasure) (*Eraser, *logtest.Hook) {
-	e := New(db, func() *spec.Set { return &spec.Set{Erasure: rules} }, "shop")
+	e := New(db, func() *spec.Set { return &spec.Set{Erasure: rules} }, "workspace")
 	logger, hook := logtest.NewNullLogger()
 	e.log = logrus.NewEntry(logger)
 	return e, hook

@@ -54,8 +54,11 @@ func (d *DeadLetters) List(ctx context.Context, f ListFilter) ([]DeadLetter, err
 }
 
 // Discard removes the selected dead letters and returns how many there were. The selector is
-// validated at the boundary that read it, and again by the store before it deletes.
+// validated here, whatever store sits underneath, and again by the store before it deletes.
 func (d *DeadLetters) Discard(ctx context.Context, sel Selector) (int64, error) {
+	if err := sel.Validate(); err != nil {
+		return 0, err
+	}
 	return d.store.Delete(ctx, sel)
 }
 

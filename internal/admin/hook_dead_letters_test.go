@@ -9,7 +9,9 @@ import (
 
 	"github.com/supatype/server/internal/changelog"
 	"github.com/supatype/server/internal/config"
+	"github.com/supatype/server/internal/data/keyspace/keyspacetest"
 	"github.com/supatype/server/internal/modelhooks"
+	"github.com/supatype/server/internal/restcache"
 )
 
 // letterStore is a store holding a fixed list, which it never changes except to delete.
@@ -49,7 +51,14 @@ func (answeringHook) Call(context.Context, string, string, modelhooks.HookConfig
 
 func deadLetterHandler(cfg *config.Config, store *letterStore) http.Handler {
 	svc := changelog.NewDeadLetters(store, answeringHook{}, func(f string) (string, error) { return f, nil }, nil)
-	return Handler(Deps{Config: cfg, HookDeadLetters: func() *changelog.DeadLetters { return svc }})
+	return fullHandler(cfg, func() *changelog.DeadLetters { return svc })
+}
+
+// fullHandler mounts the admin API the way the package's other tests do, with keyspace clients and
+// a counter, because the cache routes dereference them whether or not a test is about the cache.
+func fullHandler(cfg *config.Config, deadLetters func() *changelog.DeadLetters) http.Handler {
+	ks := keyspacetest.New()
+	return Handler(Deps{Config: cfg, Cache: ks, Platform: ks, Stats: restcache.NewCounter(), HookDeadLetters: deadLetters})
 }
 
 func sampleLetters(n int) []changelog.DeadLetter {
@@ -73,7 +82,7 @@ func TestDeadLetterRoutesNeedTheServiceRoleKey(t *testing.T) {
 }
 
 func TestDeadLetterRoutesAnswer503WhereNoneAreKept(t *testing.T) {
-	h := Handler(Deps{Config: &config.Config{Mode: "dev"}})
+	h := fullHandler(&config.Config{Mode: "dev"}, nil)
 	if rec := call(t, h, http.MethodGet, "/hooks/dead-letters", "", ""); rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("want 503, got %d", rec.Code)
 	}

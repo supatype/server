@@ -1,0 +1,59 @@
+package gateway
+
+import (
+	"errors"
+
+	"github.com/supatype/server/internal/config"
+	"github.com/supatype/server/internal/proxy"
+	"github.com/supatype/server/internal/schedules"
+	"github.com/supatype/server/internal/serviceswitch"
+)
+
+// newSchedulesService builds the timed jobs for this process. It always exists, so server.go has no
+// branch to take: where the feature cannot run (a server answering for many tenants from one process,
+// whose databases one leader cannot follow, or no database to elect a leader in) the service says why
+// and waits for shutdown.
+func newSchedulesService(cfg *config.Config, manifest func() *proxy.RouteManifest, inProcessDeno, perTenant bool) *schedules.Service {
+	held := orEmptyManifest(manifest)
+	deps := schedules.Deps{Manifest: held, Invoker: scheduleInvoker(cfg, held, inProcessDeno)}
+	switch {
+	case perTenant:
+		deps.Off = "per-tenant manifests: one leader cannot follow many project databases"
+	case cfg.SQLDSN() == "":
+		deps.Off = "no database DSN to elect a leader in"
+	default:
+		leader, err := schedules.NewPgLeader(cfg.SQLDSN())
+		if err != nil {
+			deps.Off = "cannot open the database: " + err.Error()
+			break
+		}
+		deps.Leader = leader
+	}
+	return schedules.New(deps)
+}
+
+// errFunctionsOff is why a job's function cannot be called while the project's functions service is off.
+var errFunctionsOff = errors.New("the functions service is off")
+
+// scheduleInvoker calls a job's function as the /functions/v1 proxy reaches it: the same upstream, and the
+// same route on it. The internal token is minted with the project's JWT secret.
+func scheduleInvoker(cfg *config.Config, manifest func() *proxy.RouteManifest, inProcessDeno bool) *schedules.FunctionInvoker {
+	return &schedules.FunctionInvoker{
+		Resolve: func(function string) (string, error) {
+			return scheduleFunctionURL(cfg, manifest(), function, inProcessDeno)
+		},
+		Secret: cfg.JWTSecret,
+	}
+}
+
+// scheduleFunctionURL is the address of a job's edge function, or why there is none.
+func scheduleFunctionURL(cfg *config.Config, m *proxy.RouteManifest, function string, inProcessDeno bool) (string, error) {
+	if !serviceswitch.On(m, cfg, proxy.ServiceFunctions) {
+		return "", errFunctionsOff
+	}
+	base, err := resolveFunctionsUpstreamURL(cfg, m, function, inProcessDeno)
+	if err != nil {
+		return "", err
+	}
+	return functionInvokeURL(base, function), nil
+}

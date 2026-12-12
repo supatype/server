@@ -279,6 +279,15 @@ func NewWithApp(ctx context.Context) (http.Handler, http.Handler, func(), error)
 		integ.Run(ctx)
 	}()
 
+	// Timed jobs: the leader replica calls each due job's function. Where they cannot run the service
+	// says why and only waits. Stops with ctx; drain waits for it.
+	sched := newSchedulesService(srvCfg, live.Served, dm != nil, perTenantManifest)
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		sched.Run(ctx)
+	}()
+
 	healthProbes := func() outerhealth.ProbeConfig {
 		pc := outerhealth.ProbeConfigFrom(srvCfg, live.File(), denoBaseStr)
 		pc.SelfBaseURL = outerhealth.SelfBaseURLForRealtimeProbe(

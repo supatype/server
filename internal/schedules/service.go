@@ -1,0 +1,311 @@
+// Package schedules runs the manifest's timed jobs. The server keeps the clock: one replica at a time
+// is the leader (a Postgres advisory lock, as the change-log listener picks its reader), and on a
+// short tick it works out which jobs are due and calls each one's edge function (the one the app
+// reaches at /functions/v1/<name>), with an internal token as the bearer.
+//
+// Behaviour, all of it the conservative choice and none of it stored:
+//   - A run missed because nothing was leading (a restart, a failover, a long pause) is not made up.
+//     A job that is due runs once, however many ticks it missed.
+//   - A job is skipped while its previous run is still going, so a slow function never piles up calls.
+//   - Times are UTC; a cron expression has five fields; an `every` interval is measured from the Unix
+//     epoch, so every replica agrees on when it is due and a failover keeps the cadence.
+//   - A run that fails is logged and not retried. The next one is made when it comes due.
+//   - There is no run history. Each run logs its name, outcome and duration, and never what it sent or
+//     what the function answered.
+package schedules
+
+import (
+	"context"
+	"errors"
+	"maps"
+	"slices"
+	"sync"
+	"time"
+
+	"github.com/sirupsen/logrus"
+
+	"github.com/supatype/server/internal/proxy"
+	"github.com/supatype/server/internal/schedules/spec"
+)
+
+// DefaultTick is how often the leader looks for due jobs. A job is never more than this late.
+const DefaultTick = 5 * time.Second
+
+// releaseTimeout bounds giving the leadership back at shutdown.
+const releaseTimeout = 5 * time.Second
+
+// What a run came to.
+const (
+	OutcomeOK          = "ok"
+	OutcomeRejected    = "rejected"
+	OutcomeUnavailable = "unavailable"
+	OutcomeError       = "error"
+)
+
+// Result is what one call came to: the outcome, the status when the function refused, and a reason
+// for the log when the call did not get an answer. It never carries a payload.
+type Result struct {
+	Outcome string
+	Status  int
+	Reason  string
+}
+
+// Invoker calls a job's function. due is the moment the job was scheduled for.
+type Invoker interface {
+	Invoke(ctx context.Context, job *spec.Job, due time.Time) Result
+}
+
+// Lease is the leadership one replica holds.
+type Lease interface {
+	// Alive reports whether the lease is still held.
+	Alive(ctx context.Context) bool
+	// Release gives the leadership back.
+	Release(ctx context.Context)
+}
+
+// Leader elects the one replica that keeps the clock.
+type Leader interface {
+	// TryAcquire takes the leadership if no other replica holds it. A nil Lease with a nil error means
+	// another replica leads.
+	TryAcquire(ctx context.Context) (Lease, error)
+}
+
+// Deps is everything the service needs from the gateway.
+type Deps struct {
+	// Manifest returns the manifest being served right now. It is read on every tick and never held,
+	// so a job added or removed by a push is followed without a restart.
+	Manifest func() *proxy.RouteManifest
+	Leader   Leader
+	Invoker  Invoker
+	// Off, when set, says why timed jobs are not running on this server (one process answering for
+	// many projects, or no database to elect a leader in). The service then only waits for shutdown.
+	Off string
+	// Now is the clock. Nil means time.Now; tests move it.
+	Now func() time.Time
+	// Tick is how often due jobs are looked for. Zero means DefaultTick.
+	Tick time.Duration
+}
+
+// state is the clock's view of one job while this replica leads.
+type state struct {
+	job         *spec.Job
+	fingerprint string
+	next        time.Time
+}
+
+// Service is the timed jobs of one server process.
+type Service struct {
+	deps Deps
+	log  *logrus.Entry
+
+	// Used by one goroutine, the one running Step.
+	lease    Lease
+	states   map[string]*state
+	reported string
+
+	mu      sync.Mutex
+	running map[string]bool
+	wg      sync.WaitGroup
+}
+
+// New builds the service. It does nothing until Run.
+func New(deps Deps) *Service {
+	if deps.Manifest == nil {
+		deps.Manifest = func() *proxy.RouteManifest { return nil }
+	}
+	if deps.Now == nil {
+		deps.Now = time.Now
+	}
+	if deps.Tick <= 0 {
+		deps.Tick = DefaultTick
+	}
+	if deps.Off == "" && (deps.Leader == nil || deps.Invoker == nil) {
+		deps.Off = "no leader election or no way to call functions"
+	}
+	return &Service{
+		deps:    deps,
+		log:     logrus.WithField("component", "schedules"),
+		states:  map[string]*state{},
+		running: map[string]bool{},
+	}
+}
+
+// Off is why timed jobs are not running on this server, or "" when they are.
+func (s *Service) Off() string { return s.deps.Off }
+
+// Run keeps the clock until ctx ends, then waits for the runs in flight (which ctx has cancelled) and
+// gives the leadership back.
+func (s *Service) Run(ctx context.Context) {
+	if s.deps.Off != "" {
+		s.log.Info("timed jobs are off: " + s.deps.Off)
+		<-ctx.Done()
+		return
+	}
+	tick := time.NewTicker(s.deps.Tick)
+	defer tick.Stop()
+	for {
+		s.Step(ctx)
+		select {
+		case <-ctx.Done():
+			s.stop()
+			return
+		case <-tick.C:
+		}
+	}
+}
+
+// stop waits for the runs in flight and gives the leadership back.
+func (s *Service) stop() {
+	s.wg.Wait()
+	if s.lease == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), releaseTimeout)
+	defer cancel()
+	s.lease.Release(ctx)
+	s.lease = nil
+}
+
+// Step is one pass of the clock: take or keep the leadership, follow the manifest, and start each job
+// that is due. It is what Run does every tick.
+func (s *Service) Step(ctx context.Context) {
+	if !s.lead(ctx) {
+		return
+	}
+	now := s.deps.Now()
+	s.follow(s.currentJobs(), now)
+	for _, name := range slices.Sorted(maps.Keys(s.states)) {
+		st := s.states[name]
+		if st.next.IsZero() || now.Before(st.next) {
+			continue
+		}
+		due := st.next
+		// From now, not from the run that was due: a run missed while a tick was late is not made up.
+		st.next = st.job.Next(now)
+		s.launch(ctx, st.job, due)
+	}
+}
+
+// lead reports whether this replica is the leader, taking the leadership when it is free and dropping
+// its view of the jobs when it loses it, so the next leader's clock starts from its own now.
+func (s *Service) lead(ctx context.Context) bool {
+	if s.lease != nil {
+		if s.lease.Alive(ctx) {
+			return true
+		}
+		s.log.Warn("timed jobs: lost the leadership; another replica may take over")
+		s.lease.Release(ctx)
+		s.lease = nil
+		s.states = map[string]*state{}
+	}
+	lease, err := s.deps.Leader.TryAcquire(ctx)
+	if err != nil {
+		s.reportOnce("could not ask for the leadership: " + err.Error())
+		return false
+	}
+	if lease == nil {
+		return false
+	}
+	s.lease = lease
+	s.log.Info("timed jobs: this replica keeps the clock")
+	return true
+}
+
+// currentJobs compiles the manifest's schedules, reporting each entry that is left out once.
+func (s *Service) currentJobs() []*spec.Job {
+	m := s.deps.Manifest()
+	if m == nil {
+		return nil
+	}
+	jobs, errs := spec.Jobs(m.Schedules)
+	if joined := errors.Join(errs...); joined != nil {
+		s.reportOnce("schedules left out: " + joined.Error())
+	}
+	return jobs
+}
+
+// reportOnce logs a problem when it differs from the last one logged, so a tick that meets the same
+// problem again stays quiet.
+func (s *Service) reportOnce(problem string) {
+	if problem == s.reported {
+		return
+	}
+	s.reported = problem
+	s.log.Error("timed jobs: " + problem)
+}
+
+// follow makes the clock's states match the jobs the manifest names now: a new or changed job's next
+// run is worked out from now, an unchanged one keeps its own, and a removed one stops.
+func (s *Service) follow(jobs []*spec.Job, now time.Time) {
+	seen := make(map[string]bool, len(jobs))
+	for _, job := range jobs {
+		seen[job.Name] = true
+		fingerprint := job.Fingerprint()
+		if st := s.states[job.Name]; st != nil && st.fingerprint == fingerprint {
+			continue
+		}
+		next := job.Next(now)
+		if next.IsZero() {
+			s.log.WithField("schedule", job.Name).Warn("timed jobs: this schedule never comes due, so it will not run")
+		}
+		s.states[job.Name] = &state{job: job, fingerprint: fingerprint, next: next}
+	}
+	for name := range s.states {
+		if !seen[name] {
+			delete(s.states, name)
+		}
+	}
+}
+
+// launch starts one run unless the job's previous run is still going.
+func (s *Service) launch(ctx context.Context, job *spec.Job, due time.Time) {
+	if !s.begin(job.Name) {
+		s.log.WithField("schedule", job.Name).Warn("timed jobs: run skipped, the previous run is still going")
+		return
+	}
+	s.wg.Add(1)
+	go s.execute(ctx, job, due)
+}
+
+// begin marks the job as running, or reports false when it already is.
+func (s *Service) begin(name string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.running[name] {
+		return false
+	}
+	s.running[name] = true
+	return true
+}
+
+func (s *Service) finish(name string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.running, name)
+}
+
+// execute makes the call and logs its outcome with the job's name and how long it took.
+func (s *Service) execute(ctx context.Context, job *spec.Job, due time.Time) {
+	defer s.wg.Done()
+	defer s.finish(job.Name)
+	start := s.deps.Now()
+	res := s.deps.Invoker.Invoke(ctx, job, due)
+	fields := logrus.Fields{
+		"schedule":    job.Name,
+		"function":    job.Schedule.Function,
+		"outcome":     res.Outcome,
+		"duration_ms": s.deps.Now().Sub(start).Milliseconds(),
+	}
+	if res.Status != 0 {
+		fields["status"] = res.Status
+	}
+	if res.Reason != "" {
+		fields["reason"] = res.Reason
+	}
+	entry := s.log.WithFields(fields)
+	if res.Outcome == OutcomeOK {
+		entry.Info("timed job ran")
+		return
+	}
+	entry.Warn("timed job did not complete")
+}

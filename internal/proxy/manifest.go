@@ -14,6 +14,7 @@ import (
 	"github.com/sirupsen/logrus"
 
 	"github.com/supatype/server/internal/filestamp"
+	"github.com/supatype/server/internal/integrations/spec"
 )
 
 // RouteManifest describes the active upstream services for this project.
@@ -125,6 +126,21 @@ type RouteManifest struct {
 	// Limits are the plan limits the control plane writes, read on every request so a plan change
 	// takes effect without a restart. Nil means none, which is today's behaviour. See RouteLimits.
 	Limits *RouteLimits `json:"limits,omitempty"`
+
+	// Integrations maps integration name → its compiled definition (how an outside service signs
+	// users in, sends events and is called), written by `supatype push`. Secrets are only ever named
+	// here, as environment variable names; a value never travels in a manifest.
+	//
+	// The three integration maps travel beside the schema for the reason Hooks does: the schema engine
+	// drops annotations it does not know. A server from before them ignores the unknown keys.
+	Integrations map[string]spec.Integration `json:"integrations,omitempty"`
+
+	// Sources maps table name → the model's link to an integration (how events and listings become
+	// rows), written by `supatype push`.
+	Sources map[string]spec.Source `json:"sources,omitempty"`
+
+	// Erasure maps table name → the columns holding personal data, written by `supatype push`.
+	Erasure map[string]spec.Erasure `json:"erasure,omitempty"`
 }
 
 // SiteRef names the deployment a project's site is served from. Token is the bearer the gateway
@@ -315,6 +331,9 @@ func CloneRouteManifest(m *RouteManifest) *RouteManifest {
 	cm.Models = cloneModels(m.Models)
 	cm.MCPApp = cloneAppMCP(m.MCPApp)
 	cm.Limits = cloneLimits(m.Limits)
+	cm.Integrations = spec.CloneIntegrations(m.Integrations)
+	cm.Sources = spec.CloneSources(m.Sources)
+	cm.Erasure = spec.CloneErasures(m.Erasure)
 	// A copy, so one tenant's reload cannot write into another's.
 	cm.Services = maps.Clone(m.Services)
 	return &cm
@@ -414,6 +433,7 @@ func MergeRouteManifest(base, overlay *RouteManifest) {
 	mergeTables(base, overlay)
 	mergeModels(base, overlay)
 	mergeAppMCP(base, overlay)
+	mergeIntegrations(base, overlay)
 	// Wholesale: a limit the control plane dropped has to stop applying, which a per-field merge
 	// would not do.
 	if overlay.Limits != nil {

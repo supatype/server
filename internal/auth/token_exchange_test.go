@@ -532,6 +532,8 @@ func (ts *TokenExchangeTestSuite) TestSessionValuesAreInTheIssuedToken() {
 	w, _ := ts.signInOnce()
 	require.Equal(ts.T(), http.StatusOK, w.Code)
 	resp := ts.decode(w)
+	require.Equal(ts.T(), 1, f.lookedUp)
+	require.Empty(ts.T(), f.lookupHeld, "the lookup ran before the user existed, so before the sign-in transaction")
 	require.Equal(ts.T(), "1234", resp.User.AppMetaData["account_id"])
 
 	claims := jwt.MapClaims{}

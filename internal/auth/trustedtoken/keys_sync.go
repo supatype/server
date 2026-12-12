@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"io"
+	"strconv"
 
 	"github.com/sirupsen/logrus"
 
@@ -50,7 +51,7 @@ func fingerprint(entries conf.TrustedTokenIssuers) string {
 // writeField writes a length-prefixed field, so two lists cannot hash alike by shifting bytes
 // between neighbouring fields.
 func writeField(w io.Writer, b []byte) {
-	n := len(b)
-	_, _ = w.Write([]byte{byte(n >> 24), byte(n >> 16), byte(n >> 8), byte(n)})
+	_, _ = w.Write(strconv.AppendInt(nil, int64(len(b)), 10))
+	_, _ = w.Write([]byte{':'})
 	_, _ = w.Write(b)
 }

@@ -8,7 +8,7 @@ package grants
 const TokenExchange = "token_exchange"
 
 // TokenExchangeURN is the RFC 8693 name of the same grant.
-const TokenExchangeURN = "urn:ietf:params:oauth:grant-type:token-exchange"
+const TokenExchangeURN = "urn:ietf:params:oauth:grant-type:token-exchange" // #nosec G101 -- a grant type name, not a credential
 
 // IsTokenExchange reports whether a grant_type names the token exchange grant, by either name.
 func IsTokenExchange(grant string) bool {

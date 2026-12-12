@@ -598,3 +598,27 @@ func TestADestructiveToolSaysWhatItDestroysAndTheOthersDoNotPromiseSafety(t *tes
 		t.Errorf("rollback_schema input schema: %s", raw)
 	}
 }
+
+// base_moved and not_found come from the schema, function and site routes alike, so their advice must
+// name the path of the tool that was called, not only the schema's.
+func TestSharedRefusalAdviceNamesNoOneToolsNextStep(t *testing.T) {
+	cases := []struct{ tool, code, want string }{
+		{"publish_site", "base_moved", "stage_site_files"},
+		{"deploy_functions", "base_moved", "get_function_source"},
+		{"apply_schema_plan", "not_found", "plan"},
+	}
+	for _, c := range cases {
+		t.Run(c.tool+"/"+c.code, func(t *testing.T) {
+			r := newRig(t, 0)
+			r.cp.reply(409, `{"error":"`+c.code+`"}`)
+			in := map[string]any{"project": "shop", "environment": "staging", "plan": "p-1"}
+			if c.tool == "publish_site" {
+				in = map[string]any{"project": "shop", "environment": "staging", "draft": "d-1"}
+			}
+			text := textOf(callTool(t, r.connect(t, mint(t, deployClaims())), c.tool, in))
+			if !strings.Contains(text, c.want) {
+				t.Errorf("%s advice for %s does not say %q: %q", c.code, c.tool, c.want, text)
+			}
+		})
+	}
+}

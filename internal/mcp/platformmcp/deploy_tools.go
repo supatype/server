@@ -113,7 +113,7 @@ func schemaAndFunctionTools() []deployTool {
 			"Put a kept version of one function back in one environment: name the function and the version list_function_versions returned, or a plan id to apply once a person approved it. This replaces the code that is live with that version's files, as a new version. Preview and staging roll back at once; production answers approval_required until a person approves it in Studio. It refuses when the function was deployed since the plan was made."+deployRules,
 			deployHints(false, true), rollbackFunctionsRequest),
 		newDeployTool("get_deploy_plan", "Get a deploy plan",
-			"Get a stored plan by id, schema or functions: its status (pending, approved, applied, expired or failed), operations, SQL and source diffs. Use it to check whether a person has approved a production plan.",
+			"Get a stored plan by id, schema, functions or site: its status (pending, approved, applied, expired or failed), operations, SQL and source diffs. Use it to check whether a person has approved a production plan.",
 			deployHints(true, false), getPlanRequest),
 	}
 }

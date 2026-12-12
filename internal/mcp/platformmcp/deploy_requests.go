@@ -42,9 +42,9 @@ func applyRequest(in planInput) (deployRequest, error) {
 	return deployRequest{method: http.MethodPost, path: "/schema/apply", body: in.planRef}, nil
 }
 
-// rollbackBody is what rollback_schema sends: the choice to plan one, or the plan to apply, never both.
-type rollbackBody struct {
-	AllowDestructive *bool  `json:"allow_destructive,omitempty"`
+// schemaRollbackBody is what rollback_schema sends: the choice to plan one, or the plan to apply, never both.
+type schemaRollbackBody struct {
+	AllowDestructive bool   `json:"allow_destructive,omitempty"`
 	Plan             string `json:"plan,omitempty"`
 }
 
@@ -56,10 +56,9 @@ func rollbackSchemaRequest(in rollbackSchemaInput) (deployRequest, error) {
 		if err := planIDOf(in.Plan); err != nil {
 			return deployRequest{}, err
 		}
-		return deployRequest{method: http.MethodPost, path: "/schema/rollback", body: rollbackBody{Plan: in.Plan}}, nil
+		return deployRequest{method: http.MethodPost, path: "/schema/rollback", body: schemaRollbackBody{Plan: in.Plan}}, nil
 	}
-	yes := true
-	return deployRequest{method: http.MethodPost, path: "/schema/rollback", body: rollbackBody{AllowDestructive: &yes}}, nil
+	return deployRequest{method: http.MethodPost, path: "/schema/rollback", body: schemaRollbackBody{AllowDestructive: true}}, nil
 }
 
 func functionSourceRequest(in functionSourceInput) (deployRequest, error) {

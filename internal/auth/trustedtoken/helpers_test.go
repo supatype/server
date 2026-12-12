@@ -38,7 +38,9 @@ func secretEntry() conf.TrustedTokenIssuer {
 		Audience: testAud,
 		Subject:  []string{"dest.host", "sub"},
 		Tenant:   "dest.host",
-		Claims:   map[string]string{"app_metadata.shop": "dest.host", "user_metadata.nick": "nick"},
+		// TenantPattern is a host name under example.com.
+		TenantPattern: `[a-z0-9-]+\.example\.com`,
+		Claims:        map[string]string{"app_metadata.shop": "dest.host", "user_metadata.nick": "nick"},
 	}
 }
 

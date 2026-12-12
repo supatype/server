@@ -20,7 +20,9 @@ func validEntry() TrustedTokenIssuer {
 		Audience: "client-1",
 		Subject:  []string{"dest.host", "sub"},
 		Tenant:   "dest.host",
-		Claims:   map[string]string{"app_metadata.shop": "dest.host"},
+		// TenantPattern is a host name under example.com.
+		TenantPattern: `[a-z0-9-]+\.example\.com`,
+		Claims:        map[string]string{"app_metadata.shop": "dest.host"},
 	}
 }
 
@@ -95,6 +97,10 @@ func TestTrustedTokenIssuersValidate(t *testing.T) {
 		"double star in the host":          {func(e *TrustedTokenIssuer) { e.Issuer = "https://auth.**.com/x" }, "after a /"},
 		"double star not after a slash":    {func(e *TrustedTokenIssuer) { e.Issuer = "https://auth.example.com/a**" }, "after a /"},
 		"double star after the path slash": {func(e *TrustedTokenIssuer) { e.Issuer = "https://auth.example.com/**" }, ""},
+		"tenant without a pattern":         {func(e *TrustedTokenIssuer) { e.TenantPattern = "" }, "tenant_pattern is required"},
+		"tenant pattern is not RE2":        {func(e *TrustedTokenIssuer) { e.TenantPattern = "(a" }, "not a valid expression"},
+		"tenant pattern lookahead":         {func(e *TrustedTokenIssuer) { e.TenantPattern = "(?=a)a" }, "not a valid expression"},
+		"tenant pattern without tenant":    {func(e *TrustedTokenIssuer) { e.Tenant = "" }, "needs a tenant field"},
 		"claim bad source":                 {func(e *TrustedTokenIssuer) { e.Claims = map[string]string{"user_metadata.x": ""} }, "empty"},
 		"skew negative":                    {func(e *TrustedTokenIssuer) { e.ClockSkewSeconds = -1 }, "clock_skew"},
 		"skew too large":                   {func(e *TrustedTokenIssuer) { e.ClockSkewSeconds = 3600 }, "clock_skew"},
@@ -164,6 +170,21 @@ func TestTrustedTokenIssuerNeverMarshalsItsSecret(t *testing.T) {
 	out, err = json.Marshal(TrustedTokenIssuers{e})
 	require.NoError(t, err)
 	require.False(t, strings.Contains(string(out), testSecret))
+}
+
+func TestTrustedTokenIssuerTenantMatchesAsAWhole(t *testing.T) {
+	list := TrustedTokenIssuers{validEntry()}
+	require.NoError(t, list.Validate())
+	e := &list[0]
+	require.True(t, e.TenantMatches("acme.example.com"))
+	require.False(t, e.TenantMatches("acme.example.com.evil.test"), "not anchored at the end")
+	require.False(t, e.TenantMatches("x/acme.example.com"), "not anchored at the start")
+	require.False(t, e.TenantMatches("acme.example.com\n"))
+
+	alternation := validEntry()
+	alternation.TenantPattern = "a|b"
+	require.True(t, alternation.TenantMatches("a"))
+	require.False(t, alternation.TenantMatches("ab"), "an alternation is still anchored as a whole")
 }
 
 func TestTrustedTokenIssuerLifetimeDefault(t *testing.T) {

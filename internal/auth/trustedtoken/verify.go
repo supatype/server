@@ -3,6 +3,7 @@ package trustedtoken
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
@@ -174,11 +175,10 @@ func classify(err error, name string) *Refusal {
 // extract reads the identity and the claims to copy from the verified payload.
 func extract(e *conf.TrustedTokenIssuer, claims map[string]any) (*Result, error) {
 	res := &Result{Integration: e.Name, AppMetadata: map[string]any{}, UserMetadata: map[string]any{}}
-	subject, ok := joinSubject(claims, e.Subject)
+	subject, ok := subjectKeys(e, claims)
 	if !ok {
 		return nil, &Refusal{Reason: ReasonSubject, Integration: e.Name}
 	}
-	res.Subject = subject
 	if e.Tenant != "" {
 		tenant, err := tenantOf(e, claims)
 		if err != nil {
@@ -187,6 +187,7 @@ func extract(e *conf.TrustedTokenIssuer, claims map[string]any) (*Result, error)
 		res.Tenant = tenant
 		res.AppMetadata["tenant"] = tenant
 	}
+	res.Subject = joinIdentity(res.Tenant, subject)
 	if err := copyClaims(e, claims, res); err != nil {
 		return nil, err
 	}
@@ -198,8 +199,8 @@ func tenantOf(e *conf.TrustedTokenIssuer, claims map[string]any) (string, error)
 	if !found {
 		return "", &Refusal{Reason: ReasonTenant, Integration: e.Name}
 	}
-	s, ok := text(v)
-	if !ok {
+	s, ok := v.(string)
+	if !ok || !plainText(s) || strings.Contains(s, subjectJoiner) || !e.TenantMatches(s) {
 		return "", &Refusal{Reason: ReasonTenant, Integration: e.Name}
 	}
 	return s, nil

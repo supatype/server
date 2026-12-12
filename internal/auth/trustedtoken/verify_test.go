@@ -40,10 +40,10 @@ func TestVerifyTakesTheTenantAndSubjectFromTheTokenOnly(t *testing.T) {
 
 func TestVerifyKeepsLargeNumbersExact(t *testing.T) {
 	claims := goodClaims()
-	claims["sub"] = json.Number("12345678901234567890")
+	claims["sub"] = json.Number("9007199254740993")
 	res, err := verify(t, conf.TrustedTokenIssuers{secretEntry()}, signHS256(t, claims))
 	require.NoError(t, err)
-	require.Equal(t, "acme.example.com|12345678901234567890", res.Subject)
+	require.Equal(t, "acme.example.com|\x1d9007199254740993", res.Subject, "above 2^53 the digits stay exact")
 }
 
 func TestVerifyAcceptsTimesInsideTheClockAllowance(t *testing.T) {
@@ -97,6 +97,23 @@ func TestVerifyRefusals(t *testing.T) {
 		{"a subject field is missing", nil, func(c jwt.MapClaims) { delete(c, "dest") }, ReasonSubject},
 		{"tenant missing", subjectOnly, func(c jwt.MapClaims) { delete(c, "dest") }, ReasonTenant},
 		{"tenant not a plain value", subjectOnly, func(c jwt.MapClaims) { c["dest"] = map[string]any{"host": []string{"x"}} }, ReasonTenant},
+		{"subject is a boolean", nil, func(c jwt.MapClaims) { c["sub"] = true }, ReasonSubject},
+		{"subject is a fraction", nil, func(c jwt.MapClaims) { c["sub"] = json.Number("1.5") }, ReasonSubject},
+		{"subject has an exponent", nil, func(c jwt.MapClaims) { c["sub"] = json.Number("1e2") }, ReasonSubject},
+		{"subject is huge", nil, func(c jwt.MapClaims) { c["sub"] = json.Number("1e400") }, ReasonSubject},
+		{"subject is past int64", nil, func(c jwt.MapClaims) { c["sub"] = json.Number("12345678901234567890") }, ReasonSubject},
+		{"subject has 5000 digits", nil, func(c jwt.MapClaims) { c["sub"] = json.Number(strings.Repeat("9", 5000)) }, ReasonSubject},
+		{"subject is a dotted top level claim", func(e *conf.TrustedTokenIssuer) { e.Subject = []string{"urn.id"} }, func(c jwt.MapClaims) { c["urn.id"] = "x" }, ReasonSubject},
+		{"tenant holds a slash", subjectOnly, func(c jwt.MapClaims) { c["dest"] = map[string]any{"host": "acme.example.com/x"} }, ReasonTenant},
+		{"tenant holds a question mark", subjectOnly, func(c jwt.MapClaims) { c["dest"] = map[string]any{"host": "acme.example.com?x=1"} }, ReasonTenant},
+		{"tenant holds an at sign", subjectOnly, func(c jwt.MapClaims) { c["dest"] = map[string]any{"host": "evil@acme.example.com"} }, ReasonTenant},
+		{"tenant is another host", subjectOnly, func(c jwt.MapClaims) { c["dest"] = map[string]any{"host": "acme.example.com.evil.test"} }, ReasonTenant},
+		{"tenant fails the pattern with a listed tenant", nil, func(c jwt.MapClaims) { c["dest"] = map[string]any{"host": "Acme.Example.com"} }, ReasonTenant},
+		{"tenant is a boolean", subjectOnly, func(c jwt.MapClaims) { c["dest"] = map[string]any{"host": true} }, ReasonTenant},
+		{"tenant is a number", subjectOnly, func(c jwt.MapClaims) { c["dest"] = map[string]any{"host": json.Number("7")} }, ReasonTenant},
+		{"mapped claim is huge", nil, func(c jwt.MapClaims) { c["nick"] = json.Number("1e400") }, ReasonClaim},
+		{"mapped claim has 5000 digits", nil, func(c jwt.MapClaims) { c["nick"] = json.Number(strings.Repeat("9", 5000)) }, ReasonClaim},
+		{"mapped claim is a long string", nil, func(c jwt.MapClaims) { c["nick"] = strings.Repeat("a", 2000) }, ReasonClaim},
 		{"mapped claim missing", nil, func(c jwt.MapClaims) { delete(c, "nick") }, ReasonClaim},
 		{"mapped claim not a plain value", nil, func(c jwt.MapClaims) { c["nick"] = []string{"a"} }, ReasonClaim},
 		{"lifetime too long", func(e *conf.TrustedTokenIssuer) { e.MaxLifetimeSeconds = 60 }, func(c jwt.MapClaims) { c["exp"] = testNow.Add(time.Hour).Unix() }, ReasonLifetime},
@@ -291,4 +308,71 @@ func TestVerifyDoesNotLetOneEntrySignForAnother(t *testing.T) {
 
 	_, err = verify(t, conf.TrustedTokenIssuers{b}, tokenForA)
 	require.Error(t, err)
+}
+
+func subjectOf(t *testing.T, entry conf.TrustedTokenIssuer, edit func(jwt.MapClaims)) string {
+	t.Helper()
+	claims := goodClaims()
+	edit(claims)
+	res, err := verify(t, conf.TrustedTokenIssuers{entry}, signHS256(t, claims))
+	require.NoError(t, err)
+	return res.Subject
+}
+
+func TestVerifyKeepsANumberDistinctFromTheSameText(t *testing.T) {
+	entry := secretEntry()
+	entry.Subject = []string{"sub"}
+	asNumber := subjectOf(t, entry, func(c jwt.MapClaims) { c["sub"] = json.Number("123") })
+	asString := subjectOf(t, entry, func(c jwt.MapClaims) { c["sub"] = "123" })
+	require.NotEqual(t, asNumber, asString)
+	require.Equal(t, "acme.example.com|123", asString)
+	require.Equal(t, "acme.example.com|\x1d123", asNumber)
+
+	negative := subjectOf(t, entry, func(c jwt.MapClaims) { c["sub"] = json.Number("-7") })
+	require.Equal(t, "acme.example.com|\x1d-7", negative)
+	zero := subjectOf(t, entry, func(c jwt.MapClaims) { c["sub"] = json.Number("-0") })
+	require.Equal(t, subjectOf(t, entry, func(c jwt.MapClaims) { c["sub"] = json.Number("0") }), zero)
+}
+
+func TestVerifyPutsTheTenantFirstWhetherOrNotItIsListed(t *testing.T) {
+	notListed := secretEntry()
+	notListed.Subject = []string{"sub"}
+	other := func(c jwt.MapClaims) { c["dest"] = map[string]any{"host": "beta.example.com"} }
+	same := func(jwt.MapClaims) {}
+
+	a := subjectOf(t, notListed, same)
+	b := subjectOf(t, notListed, other)
+	require.Equal(t, "acme.example.com|user-1", a)
+	require.Equal(t, "beta.example.com|user-1", b)
+	require.NotEqual(t, a, b, "the same subject under two tenants is two identities")
+
+	listedLast := secretEntry()
+	listedLast.Subject = []string{"sub", "dest.host"}
+	require.Equal(t, a, subjectOf(t, listedLast, same), "a listed tenant is not doubled and still leads")
+
+	listedFirst := secretEntry()
+	require.Equal(t, a, subjectOf(t, listedFirst, same))
+}
+
+func TestVerifyAcceptsAMappedNumberThatFits(t *testing.T) {
+	entry := secretEntry()
+	for _, n := range []string{"42", "-3", "1.5", "2.5e10", "9223372036854775807"} {
+		claims := goodClaims()
+		claims["nick"] = json.Number(n)
+		res, err := verify(t, conf.TrustedTokenIssuers{entry}, signHS256(t, claims))
+		require.NoError(t, err, n)
+		require.Equal(t, json.Number(n), res.UserMetadata["nick"], n)
+	}
+}
+
+func TestVerifyReadsADottedPathByNestingOnly(t *testing.T) {
+	entry := secretEntry()
+	entry.Subject = []string{"urn.id"}
+	entry.Tenant, entry.TenantPattern = "", ""
+	claims := goodClaims()
+	claims["urn"] = map[string]any{"id": "nested"}
+	claims["urn.id"] = "literal"
+	res, err := verify(t, conf.TrustedTokenIssuers{entry}, signHS256(t, claims))
+	require.NoError(t, err)
+	require.Equal(t, "nested", res.Subject, "a top-level claim named with a dot is never read")
 }

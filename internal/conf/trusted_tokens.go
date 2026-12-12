@@ -44,8 +44,14 @@ type TrustedTokenIssuer struct {
 	Subject []string `json:"subject"`
 
 	// Tenant is the token field (dotted path) that names the tenant. Optional. When set the token
-	// must carry it, and it is written to the user's app_metadata under "tenant".
+	// must carry it as a string, it leads the user's identity key (so the same subject under two
+	// tenants is two users), and it is written to the user's app_metadata under "tenant".
 	Tenant string `json:"tenant,omitempty"`
+
+	// TenantPattern is required when Tenant is set. It is a RE2 expression the whole tenant value
+	// must match, for example [a-z0-9-]+\.example\.com. A token whose tenant does not match is
+	// refused, so a tenant can never carry text the operator did not expect.
+	TenantPattern string `json:"tenant_pattern,omitempty"`
 
 	// Claims maps a destination (app_metadata.<key> or user_metadata.<key>) to the token field
 	// (dotted path) copied there on every exchange.
@@ -57,6 +63,8 @@ type TrustedTokenIssuer struct {
 	// issuerRe is Issuer compiled once by validate. An entry that was never validated compiles on
 	// each use instead.
 	issuerRe *regexp.Regexp
+	// tenantRe is TenantPattern anchored and compiled once by validate.
+	tenantRe *regexp.Regexp
 
 	// MaxLifetimeSeconds refuses a token that expires further ahead than this. Zero means 600, so a
 	// token that never really expires cannot be swapped for a session.
@@ -88,6 +96,18 @@ func (e *TrustedTokenIssuer) ClockSkew() time.Duration {
 		return defaultTrustedClockSkew
 	}
 	return time.Duration(e.ClockSkewSeconds) * time.Second
+}
+
+// TenantMatches reports whether a tenant value matches the entry's tenant pattern as a whole.
+func (e *TrustedTokenIssuer) TenantMatches(tenant string) bool {
+	re := e.tenantRe
+	if re == nil {
+		var err error
+		if re, err = compileTenantPattern(e.TenantPattern); err != nil {
+			return false
+		}
+	}
+	return re.MatchString(tenant)
 }
 
 // MaxLifetime is the furthest ahead a token's exp may be, with the default applied.
@@ -220,12 +240,28 @@ func (e *TrustedTokenIssuer) validateFields() error {
 			return fmt.Errorf("subject: %w", err)
 		}
 	}
-	if e.Tenant != "" {
-		if err := validatePath(e.Tenant); err != nil {
-			return fmt.Errorf("tenant: %w", err)
-		}
+	if err := e.validateTenant(); err != nil {
+		return err
 	}
 	return e.validateClaims()
+}
+
+func (e *TrustedTokenIssuer) validateTenant() error {
+	if e.Tenant == "" {
+		if e.TenantPattern != "" {
+			return errors.New("tenant_pattern needs a tenant field")
+		}
+		return nil
+	}
+	if err := validatePath(e.Tenant); err != nil {
+		return fmt.Errorf("tenant: %w", err)
+	}
+	re, err := compileTenantPattern(e.TenantPattern)
+	if err != nil {
+		return err
+	}
+	e.tenantRe = re
+	return nil
 }
 
 func (e *TrustedTokenIssuer) validateClaims() error {
@@ -316,4 +352,16 @@ func checkDoubleStars(pattern string) error {
 		i++
 	}
 	return nil
+}
+
+// compileTenantPattern anchors a tenant pattern at both ends, so it must match the whole value.
+func compileTenantPattern(pattern string) (*regexp.Regexp, error) {
+	if pattern == "" {
+		return nil, errors.New("tenant_pattern is required when tenant is set")
+	}
+	re, err := regexp.Compile("^(?:" + pattern + ")$")
+	if err != nil {
+		return nil, fmt.Errorf("tenant_pattern is not a valid expression: %w", err)
+	}
+	return re, nil
 }

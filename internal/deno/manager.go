@@ -66,6 +66,8 @@ type Manager struct {
 	mu      sync.Mutex
 	cancel  context.CancelFunc
 	stopped bool
+	// loops counts the restart loops Start began that have not returned, so Stop can wait them out.
+	loops sync.WaitGroup
 
 	// Log ring buffer, capped at logRingSize entries.
 	logMu  sync.RWMutex
@@ -104,18 +106,25 @@ func (m *Manager) Start(ctx context.Context) {
 	m.stopped = false
 	m.mu.Unlock()
 
-	go m.runLoop(ctx)
+	m.loops.Add(1)
+	go func() {
+		defer m.loops.Done()
+		m.runLoop(ctx)
+	}()
 }
 
-// Stop signals the Deno process to terminate and stops the restart loop.
+// Stop signals the Deno process to terminate, stops the restart loop, and returns once the loop
+// has. A loop still running after Stop returned could start one more child, or read state its
+// caller has already moved on from.
 func (m *Manager) Stop() {
 	m.mu.Lock()
-	defer m.mu.Unlock()
-
 	m.stopped = true
 	if m.cancel != nil {
 		m.cancel()
 	}
+	m.mu.Unlock()
+
+	m.loops.Wait()
 }
 
 // RecentLogs returns up to n log lines captured since the given time, oldest first, keeping the

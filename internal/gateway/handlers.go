@@ -11,6 +11,7 @@ import (
 
 	"github.com/sirupsen/logrus"
 	"github.com/supatype/server/internal/admin"
+	"github.com/supatype/server/internal/changelog"
 	"github.com/supatype/server/internal/config"
 	"github.com/supatype/server/internal/corsorigins"
 	"github.com/supatype/server/internal/draftinsert"
@@ -90,6 +91,8 @@ func buildAdminAPI(d *Deps) http.Handler {
 		Site:      d.SiteSettings,
 		MCPSwitch: d.MCPSwitch,
 		MCPApp:    d.pushedAppMCP,
+		// Read when asked, since the listener is supplied by option after the handler is built.
+		HookDeadLetters: func() *changelog.DeadLetters { return d.AfterHookListener.DeadLetters() },
 	})
 }
 

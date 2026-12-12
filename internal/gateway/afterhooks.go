@@ -1,8 +1,10 @@
 package gateway
 
 import (
+	"context"
 	"net/http"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/supatype/server/internal/changelog"
 	"github.com/supatype/server/internal/config"
 	"github.com/supatype/server/internal/modelhooks"
@@ -51,7 +53,30 @@ func listenerConfig(cfg *config.Config, dsn string, manifest func() *proxy.Route
 		},
 		Dispatcher:     modelhooks.NewDispatcher(nil, cfg.JWTSecret),
 		FiredOnRequest: modelhooks.NewRequestPathMarks(cfg.JWTSecret).Verify,
+		DeadLetters:    newDeadLetterStore(cfg),
 	}
+}
+
+// newDeadLetterStore keeps dead letters in the project database over its SQL login, since the
+// change-log login may be a replication-only role with no rights on tables. Nil, with a line in the
+// log, where there is no such login: a delivery that gives up is then only logged, as before.
+func newDeadLetterStore(cfg *config.Config) changelog.DeadLetterStore {
+	dsn := cfg.SQLDSN()
+	if dsn == "" {
+		return nil
+	}
+	pc, err := pgxpool.ParseConfig(dsn)
+	if err != nil {
+		changelog.Log().WithError(err).Warn("cannot keep after-hook dead letters: the SQL connection string is not valid")
+		return nil
+	}
+	pc.MaxConns = 2
+	pool, err := pgxpool.NewWithConfig(context.Background(), pc)
+	if err != nil {
+		changelog.Log().WithError(err).Warn("cannot keep after-hook dead letters: the pool did not open")
+		return nil
+	}
+	return changelog.NewPGStore(pool)
 }
 
 // newAfterRows is how the request path decides whether to fire an after hook and what rows to show.

@@ -66,12 +66,16 @@ type Config struct {
 	// FiredOnRequest verifies a request-path mark from the actor marker and names the table whose
 	// after hook the request path already fired. Wired to modelhooks.RequestPathMarks.Verify.
 	FiredOnRequest func(token string) (string, bool)
+	// DeadLetters keeps deliveries whose retries ran out. Nil means they are only logged.
+	DeadLetters DeadLetterStore
 }
 
 // Listener is the change-log reader. Safe to share; Run it once.
 type Listener struct {
 	cfg    Config
 	sender *sender
+
+	dead *DeadLetters
 
 	mu     sync.RWMutex
 	status Status
@@ -88,11 +92,33 @@ func New(cfg Config) *Listener {
 	if cfg.Slot == "" {
 		cfg.Slot = SlotName
 	}
-	return &Listener{
+	l := &Listener{
 		cfg:    cfg,
 		sender: &sender{call: cfg.Dispatcher, resolve: cfg.Resolve, workers: cfg.Workers, attempts: 5, backoff: defaultBackoff},
 		status: Status{Path: PathUnknown, Slot: cfg.Slot},
 	}
+	if cfg.DeadLetters != nil {
+		l.sender.dead = cfg.DeadLetters
+		l.dead = NewDeadLetters(cfg.DeadLetters, cfg.Dispatcher, cfg.Resolve, l.hookTimeout)
+	}
+	return l
+}
+
+// DeadLetters is the service for listing, replaying and discarding dead letters, or nil when the
+// listener has no store (and on a nil listener).
+func (l *Listener) DeadLetters() *DeadLetters {
+	if l == nil {
+		return nil
+	}
+	return l.dead
+}
+
+// hookTimeout is the timeout the manifest now gives a table's hook for an event, in milliseconds.
+func (l *Listener) hookTimeout(table, event string) int {
+	if l.cfg.Hooks == nil {
+		return 0
+	}
+	return l.cfg.Hooks()[table][event].TimeoutMs
 }
 
 // Status is a snapshot for health reporting.

@@ -16,6 +16,10 @@ type Delivery struct {
 	Depth      int
 	DeliveryID string
 	Body       []byte
+	// Schema, Table and Operation say what the call was for, and RowKeys names the primary key of
+	// some of its rows, so a dead letter can be recognised without opening its payload.
+	Schema, Table, Operation string
+	RowKeys                  json.RawMessage
 }
 
 // payload is what the functions worker receives, per the build contract.
@@ -197,7 +201,33 @@ func (p plan) encode(g *group) (Delivery, bool) {
 		Depth:      p.who.depth + 1,
 		DeliveryID: id,
 		Body:       body,
+		Schema:     g.schema, Table: g.table, Operation: g.op,
+		RowKeys: g.rowKeys(),
 	}, true
+}
+
+// rowKeys is the primary key of the first rows of the group, as a JSON array. A delete has only its
+// old rows to name.
+func (g *group) rowKeys() json.RawMessage {
+	rows := g.rows
+	if len(rows) == 0 {
+		rows = g.old
+	}
+	keys := make([]map[string]json.RawMessage, 0, min(len(rows), maxRowKeys))
+	for _, r := range rows[:min(len(rows), maxRowKeys)] {
+		key := make(map[string]json.RawMessage, len(g.shape.PrimaryKey))
+		for _, col := range g.shape.PrimaryKey {
+			if v, ok := r[col]; ok {
+				key[col] = v
+			}
+		}
+		keys = append(keys, key)
+	}
+	out, err := json.Marshal(keys)
+	if err != nil {
+		return json.RawMessage("[]")
+	}
+	return out
 }
 
 // deliveries is plan, unrendered, then encoded. Used where values need no rendering.

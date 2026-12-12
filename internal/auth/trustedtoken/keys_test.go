@@ -2,6 +2,10 @@ package trustedtoken
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/rsa"
 	"errors"
 	"io"
 	"net/http"
@@ -211,4 +215,47 @@ func TestKeyFetchLimitsAreTight(t *testing.T) {
 	require.LessOrEqual(t, FetchTimeout, 10*time.Second)
 	require.LessOrEqual(t, int64(MaxKeySetBytes), int64(1<<20))
 	require.GreaterOrEqual(t, MinRefetchInterval, 10*time.Second)
+}
+
+func ecKeyOn(t *testing.T, curve elliptic.Curve) *ecdsa.PrivateKey {
+	t.Helper()
+	k, err := ecdsa.GenerateKey(curve, rand.Reader)
+	require.NoError(t, err)
+	return k
+}
+
+func TestVerifyBindsEachECDSAAlgorithmToItsCurve(t *testing.T) {
+	p256, p384, p521 := ecKeyOn(t, elliptic.P256()), ecKeyOn(t, elliptic.P384()), ecKeyOn(t, elliptic.P521())
+	methods := map[string]jwt.SigningMethod{"ES256": jwt.SigningMethodES256, "ES384": jwt.SigningMethodES384, "ES512": jwt.SigningMethodES512}
+	signers := map[string]*ecdsa.PrivateKey{"ES256": p256, "ES384": p384, "ES512": p521}
+
+	for alg, signer := range signers {
+		keys := &fakeKeys{body: keySetBody(t, publicJWK(t, &signer.PublicKey, "k1", alg))}
+		tok := signWith(t, methods[alg], signer, goodClaims(), map[string]any{"kid": "k1"})
+		_, err := verifierWith(keys, &testClock{testNow}).Verify(context.Background(), conf.TrustedTokenIssuers{jwksEntry(alg)}, tok)
+		require.NoError(t, err, alg+" on its own curve")
+	}
+
+	wrong := map[string]*ecdsa.PrivateKey{"ES256": p384, "ES384": p256, "ES512": p384}
+	for alg, inSet := range wrong {
+		keys := &fakeKeys{body: keySetBody(t, publicJWK(t, &inSet.PublicKey, "k1", ""))}
+		tok := signWith(t, methods[alg], signers[alg], goodClaims(), map[string]any{"kid": "k1"})
+		_, err := verifierWith(keys, &testClock{testNow}).Verify(context.Background(), conf.TrustedTokenIssuers{jwksEntry(alg)}, tok)
+		require.Equal(t, ReasonKey, reasonOf(t, err), alg+" with a key on another curve")
+	}
+}
+
+func TestVerifyRefusesAnRSAKeyUnder2048Bits(t *testing.T) {
+	small, err := rsa.GenerateKey(rand.Reader, 1024)
+	require.NoError(t, err)
+	keys := &fakeKeys{body: keySetBody(t, publicJWK(t, &small.PublicKey, "k1", "RS256"))}
+	tok := signWith(t, jwt.SigningMethodRS256, small, goodClaims(), map[string]any{"kid": "k1"})
+	_, err = verifierWith(keys, &testClock{testNow}).Verify(context.Background(), conf.TrustedTokenIssuers{jwksEntry("RS256")}, tok)
+	require.Equal(t, ReasonKey, reasonOf(t, err))
+
+	big := rsaKey(t)
+	keys = &fakeKeys{body: keySetBody(t, publicJWK(t, &big.PublicKey, "k1", "RS256"))}
+	tok = signWith(t, jwt.SigningMethodRS256, big, goodClaims(), map[string]any{"kid": "k1"})
+	_, err = verifierWith(keys, &testClock{testNow}).Verify(context.Background(), conf.TrustedTokenIssuers{jwksEntry("RS256")}, tok)
+	require.NoError(t, err, "2048 bits is accepted")
 }

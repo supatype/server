@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/elliptic"
 	"crypto/rsa"
 	"errors"
 	"fmt"
@@ -197,12 +198,19 @@ func usable(key jwk.Key, alg string) (any, error) {
 	return raw, nil
 }
 
+// minRSABits is the smallest RSA modulus accepted.
+const minRSABits = 2048
+
+// ecCurves binds each ECDSA algorithm to the one curve it is defined for.
+var ecCurves = map[string]elliptic.Curve{"ES256": elliptic.P256(), "ES384": elliptic.P384(), "ES512": elliptic.P521()}
+
 func fitsAlg(raw any, alg string) bool {
-	switch raw.(type) {
+	switch k := raw.(type) {
 	case *rsa.PublicKey:
-		return strings.HasPrefix(alg, "RS") || strings.HasPrefix(alg, "PS")
+		return (strings.HasPrefix(alg, "RS") || strings.HasPrefix(alg, "PS")) && k.N.BitLen() >= minRSABits
 	case *ecdsa.PublicKey:
-		return strings.HasPrefix(alg, "ES")
+		curve, ok := ecCurves[alg]
+		return ok && k.Curve == curve
 	case ed25519.PublicKey:
 		return alg == "EdDSA"
 	}

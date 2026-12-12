@@ -67,15 +67,16 @@ const (
 	defaultTrustedClockSkew = 30 * time.Second
 	defaultTrustedLifetime  = 600 * time.Second
 	maxTrustedClockSkew     = 5 * time.Minute
-	minTrustedSecretBytes   = 32
 	maxTrustedNameBytes     = 64
 )
 
 var (
 	hmacAlgs = map[string]bool{"HS256": true, "HS384": true, "HS512": true}
-	asymAlgs = map[string]bool{"RS256": true, "RS384": true, "RS512": true, "PS256": true, "PS384": true, "PS512": true, "ES256": true, "ES384": true, "ES512": true, "EdDSA": true}
-	nameRe   = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]*$`)
-	targetRe = regexp.MustCompile(`^(app_metadata|user_metadata)\.([A-Za-z][A-Za-z0-9_]{0,63})$`)
+	// minSecretBytes is the shortest shared secret an HS algorithm accepts: the size of its hash.
+	minSecretBytes = map[string]int{"HS256": 32, "HS384": 48, "HS512": 64}
+	asymAlgs       = map[string]bool{"RS256": true, "RS384": true, "RS512": true, "PS256": true, "PS384": true, "PS512": true, "ES256": true, "ES384": true, "ES512": true, "EdDSA": true}
+	nameRe         = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]*$`)
+	targetRe       = regexp.MustCompile(`^(app_metadata|user_metadata)\.([A-Za-z][A-Za-z0-9_]{0,63})$`)
 	// reservedK are app_metadata keys an outside token can never set. role and roles are read by
 	// other parts of the server to grant access, so a token must not be able to write them.
 	reservedK = map[string]bool{"provider": true, "providers": true, "tenant": true, "role": true, "roles": true}
@@ -188,8 +189,8 @@ func (e *TrustedTokenIssuer) validate() error {
 func (e *TrustedTokenIssuer) validateVerify() error {
 	switch {
 	case hmacAlgs[e.Alg]:
-		if len(e.Secret) < minTrustedSecretBytes || e.JWKSURL != "" {
-			return fmt.Errorf("%s needs a secret of at least %d bytes and no jwks_url", e.Alg, minTrustedSecretBytes)
+		if len(e.Secret) < minSecretBytes[e.Alg] || e.JWKSURL != "" {
+			return fmt.Errorf("%s needs a secret of at least %d bytes and no jwks_url", e.Alg, minSecretBytes[e.Alg])
 		}
 	case asymAlgs[e.Alg]:
 		if e.Secret != "" {

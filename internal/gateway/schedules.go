@@ -2,12 +2,35 @@ package gateway
 
 import (
 	"errors"
+	"net/http"
 
 	"github.com/supatype/server/internal/config"
+	"github.com/supatype/server/internal/functions"
 	"github.com/supatype/server/internal/proxy"
 	"github.com/supatype/server/internal/schedules"
 	"github.com/supatype/server/internal/serviceswitch"
 )
+
+// WithSchedules gives the gateway the timed jobs service the bootstrap built, so its admin routes are
+// mounted at /admin/v1/schedules.
+func WithSchedules(s *schedules.Service) DepsOption {
+	return func(d *Deps) { d.Schedules = s }
+}
+
+// schedulesAdminRoute is the timed jobs' admin API. It lives under /admin/v1 beside the functions admin
+// API and is judged the same way: the service-role key, which Studio's proxy presents for an admin. The
+// pattern is more specific than /admin/v1, so the router sends it here rather than to the admin API.
+func schedulesAdminRoute() Route {
+	return Route{
+		Pattern: "/admin/v1/schedules",
+		Verb:    MountAll,
+		When:    func(d *Deps) bool { return d.Schedules != nil },
+		Build: func(d *Deps) http.Handler {
+			return functions.RequireServiceRoleMiddleware(d.Config)(d.Schedules.Handler())
+		},
+		Log: "mux: timed jobs admin API mounted at /admin/v1/schedules",
+	}
+}
 
 // newSchedulesService builds the timed jobs for this process. It always exists, so server.go has no
 // branch to take: where the feature cannot run (a server answering for many tenants from one process,

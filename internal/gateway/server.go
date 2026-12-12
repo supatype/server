@@ -324,7 +324,7 @@ func NewWithApp(ctx context.Context) (http.Handler, http.Handler, func(), error)
 	// same one.
 	corsPolicy := DefaultCORSPolicy(srvCfg, corsorigins.DBStore{DB: db}, authCfg.SiteURL)
 	outerMux := buildOuterMux(srvCfg, live.For, healthProbes, ah, dm, utilities.Version, resources, sendEmailHook,
-		WithCORSPolicy(corsPolicy), WithAfterHookListener(afterHooks), WithIntegrations(integ), WithAPIExternalURL(authCfg.API.ExternalURL), WithSiteURL(authCfg.SiteURL),
+		WithCORSPolicy(corsPolicy), WithAfterHookListener(afterHooks), WithIntegrations(integ), WithSchedules(sched), WithAPIExternalURL(authCfg.API.ExternalURL), WithSiteURL(authCfg.SiteURL),
 		WithSessionCheck(sessioncheck.New(sessioncheck.DBStore{DB: db}, authCfg.Sessions, time.Now)),
 		WithAppMCP(DBMCPKeyStore{DB: db}, authCfg.JWT.Issuer), WithAppMCPHosts(authCfg.OAuthServer.AllowedResources),
 		WithConsentCaptcha(func() *conf.CaptchaConfiguration { return &authCfg.Security.Captcha }))

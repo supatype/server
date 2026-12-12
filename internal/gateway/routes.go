@@ -213,6 +213,7 @@ func Routes() []Route {
 			Verb:    MountAll,
 			Build:   buildLegacyFunctionsAdmin,
 		},
+		schedulesAdminRoute(),
 		functionsInvocationRoute(),
 		// Integrations: signed inbound events, held connection keys and erasure. None is DataPlane: an
 		// outside service calls /events/v1 with no API key and proves itself by its signature, and the

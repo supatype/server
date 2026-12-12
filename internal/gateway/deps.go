@@ -24,6 +24,7 @@ import (
 	"github.com/supatype/server/internal/outerhealth"
 	"github.com/supatype/server/internal/proxy"
 	"github.com/supatype/server/internal/restcache"
+	"github.com/supatype/server/internal/schedules"
 	"github.com/supatype/server/internal/sqlrunner"
 	"github.com/supatype/server/internal/studioauth"
 	"github.com/supatype/server/internal/studiobootstrap"
@@ -87,6 +88,9 @@ type Deps struct {
 	// Integrations serves the events, connection-key and erasure routes, or is nil where the bootstrap
 	// built none (a test mux). Set by WithIntegrations.
 	Integrations *integrations.Service
+	// Schedules serves the timed jobs' admin routes, or is nil where the bootstrap built none (a test
+	// mux). Set by WithSchedules.
+	Schedules *schedules.Service
 	// Baseline is the manifest with no request in hand, used by the mounts whose
 	// existence is decided once at startup rather than per tenant.
 	Baseline *proxy.RouteManifest

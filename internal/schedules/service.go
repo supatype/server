@@ -20,6 +20,7 @@ import (
 	"maps"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/sirupsen/logrus"
@@ -103,8 +104,12 @@ type Service struct {
 	states   map[string]*state
 	reported string
 
+	// leading is whether this replica holds the lease, for the admin list to read from request goroutines.
+	leading atomic.Bool
+
 	mu      sync.Mutex
 	running map[string]bool
+	results map[string]LastResult
 	wg      sync.WaitGroup
 }
 
@@ -127,6 +132,7 @@ func New(deps Deps) *Service {
 		log:     logrus.WithField("component", "schedules"),
 		states:  map[string]*state{},
 		running: map[string]bool{},
+		results: map[string]LastResult{},
 	}
 }
 
@@ -164,6 +170,7 @@ func (s *Service) stop() {
 	defer cancel()
 	s.lease.Release(ctx)
 	s.lease = nil
+	s.leading.Store(false)
 }
 
 // Step is one pass of the clock: take or keep the leadership, follow the manifest, and start each job
@@ -196,6 +203,7 @@ func (s *Service) lead(ctx context.Context) bool {
 		s.log.Warn("timed jobs: lost the leadership; another replica may take over")
 		s.lease.Release(ctx)
 		s.lease = nil
+		s.leading.Store(false)
 		s.states = map[string]*state{}
 	}
 	lease, err := s.deps.Leader.TryAcquire(ctx)
@@ -207,17 +215,14 @@ func (s *Service) lead(ctx context.Context) bool {
 		return false
 	}
 	s.lease = lease
+	s.leading.Store(true)
 	s.log.Info("timed jobs: this replica keeps the clock")
 	return true
 }
 
 // currentJobs compiles the manifest's schedules, reporting each entry that is left out once.
 func (s *Service) currentJobs() []*spec.Job {
-	m := s.deps.Manifest()
-	if m == nil {
-		return nil
-	}
-	jobs, errs := spec.Jobs(m.Schedules)
+	jobs, errs := spec.Jobs(s.schedulesNow())
 	if joined := errors.Join(errs...); joined != nil {
 		s.reportOnce("schedules left out: " + joined.Error())
 	}
@@ -260,11 +265,19 @@ func (s *Service) follow(jobs []*spec.Job, now time.Time) {
 // launch starts one run unless the job's previous run is still going.
 func (s *Service) launch(ctx context.Context, job *spec.Job, due time.Time) {
 	if !s.begin(job.Name) {
-		s.log.WithField("schedule", job.Name).Warn("timed jobs: run skipped, the previous run is still going")
+		s.skip(job.Name, TriggerTimer)
 		return
 	}
 	s.wg.Add(1)
 	go s.execute(ctx, job, due)
+}
+
+// skip notes a run that was not made because the job's previous run is still going.
+func (s *Service) skip(name, trigger string) LastResult {
+	s.log.WithField("schedule", name).Warn("timed jobs: run skipped, the previous run is still going")
+	res := LastResult{Outcome: OutcomeSkipped, Reason: "the previous run is still going", Trigger: trigger, At: s.deps.Now()}
+	s.record(name, res)
+	return res
 }
 
 // begin marks the job as running, or reports false when it already is.
@@ -284,17 +297,35 @@ func (s *Service) finish(name string) {
 	delete(s.running, name)
 }
 
-// execute makes the call and logs its outcome with the job's name and how long it took.
+// execute is one timer run, on its own goroutine.
 func (s *Service) execute(ctx context.Context, job *spec.Job, due time.Time) {
 	defer s.wg.Done()
 	defer s.finish(job.Name)
+	s.run(ctx, job, due, TriggerTimer)
+}
+
+// run makes the call, keeps its result as the job's last one, and logs it with the job's name and how
+// long it took. The caller holds the job's running mark.
+func (s *Service) run(ctx context.Context, job *spec.Job, due time.Time, trigger string) LastResult {
 	start := s.deps.Now()
 	res := s.deps.Invoker.Invoke(ctx, job, due)
+	last := LastResult{
+		Outcome: res.Outcome, Status: res.Status, Reason: res.Reason, Trigger: trigger,
+		At: start, DurationMs: s.deps.Now().Sub(start).Milliseconds(),
+	}
+	s.record(job.Name, last)
+	s.logRun(job, last)
+	return last
+}
+
+// logRun logs one run's outcome. It never logs what was sent or answered.
+func (s *Service) logRun(job *spec.Job, res LastResult) {
 	fields := logrus.Fields{
 		"schedule":    job.Name,
 		"function":    job.Schedule.Function,
 		"outcome":     res.Outcome,
-		"duration_ms": s.deps.Now().Sub(start).Milliseconds(),
+		"trigger":     res.Trigger,
+		"duration_ms": res.DurationMs,
 	}
 	if res.Status != 0 {
 		fields["status"] = res.Status
@@ -308,4 +339,38 @@ func (s *Service) execute(ctx context.Context, job *spec.Job, due time.Time) {
 		return
 	}
 	entry.Warn("timed job did not complete")
+}
+
+// Errors RunNow answers with.
+var (
+	// ErrNoSuchJob is a name the manifest has no valid schedule for.
+	ErrNoSuchJob = errors.New("no such scheduled job")
+	// ErrOff is a server where timed jobs cannot run; the reason is in Off.
+	ErrOff = errors.New("timed jobs are off on this server")
+)
+
+// RunNow runs one job once, the way the timer does: the same call, with the same internal token and
+// time limit, and the same rule that a job whose previous run is still going is skipped. It waits for
+// the call and returns its result, which also becomes the job's last result.
+//
+// It runs on whichever replica was asked. Making the call needs only the manifest and the project's
+// secret, which every replica has, so a request that lands on a replica that is not the leader needs no
+// forwarding. The one thing a replica cannot know is that another is running the same job at the moment.
+func (s *Service) RunNow(ctx context.Context, name string) (LastResult, error) {
+	if s.deps.Off != "" {
+		return LastResult{}, ErrOff
+	}
+	sched, ok := s.schedulesNow()[name]
+	if !ok {
+		return LastResult{}, ErrNoSuchJob
+	}
+	job, err := spec.Compile(name, sched)
+	if err != nil {
+		return LastResult{}, ErrNoSuchJob
+	}
+	if !s.begin(name) {
+		return s.skip(name, TriggerManual), nil
+	}
+	defer s.finish(name)
+	return s.run(ctx, job, s.deps.Now(), TriggerManual), nil
 }

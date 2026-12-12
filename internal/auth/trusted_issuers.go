@@ -28,13 +28,6 @@ type IssuerSource interface {
 	TrustedIssuers() (entries conf.TrustedTokenIssuers, unusable []conf.UnusableIssuer)
 }
 
-// WithIssuerSource sets where definition issuers come from. A nil value is ignored.
-func WithIssuerSource(s IssuerSource) Option {
-	return optionFunc(func(a *API) {
-		a.issuerSource = s
-	})
-}
-
 // exchangeVerifier returns the verifier for this request and the names of definitions that could
 // not be used. The SUPATYPE_TRUSTED_TOKEN_ISSUERS setting stays in force; a definition with the same
 // name replaces its entry. A nil verifier means token exchange is off: nothing is trusted anywhere.

@@ -29,10 +29,23 @@ const (
 	sessionLookupTimeout = 3 * time.Second
 )
 
-// WithKeyObtainer sets the integrations hook a token exchange sign-in calls. A nil value is ignored.
-func WithKeyObtainer(o KeyObtainer) Option {
+// TrustedSignIn is everything a token exchange sign-in takes from outside this package. It is one
+// value so a caller that rebuilds the API on a configuration change carries all of it over, and
+// cannot leave one part out.
+type TrustedSignIn struct {
+	// Keys is the cache of the trusted issuers' key sets. Passing the same cache each time keeps the
+	// fetched keys across a rebuild. Nil means the API makes its own.
+	Keys *trustedtoken.KeyCache
+	// Obtainer is the integrations hook a sign-in calls. Nil means none.
+	Obtainer KeyObtainer
+	// Issuers supplies the trusted issuers integration definitions describe. Nil means none.
+	Issuers IssuerSource
+}
+
+// WithTrustedSignIn sets what a token exchange sign-in takes from outside this package.
+func WithTrustedSignIn(s TrustedSignIn) Option {
 	return optionFunc(func(a *API) {
-		a.keyObtainer = o
+		a.trustedKeys, a.keyObtainer, a.issuerSource = s.Keys, s.Obtainer, s.Issuers
 	})
 }
 

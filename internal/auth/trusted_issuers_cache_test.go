@@ -32,6 +32,16 @@ func TestIssuerCacheBuildsAgainOnlyWhenAListChanges(t *testing.T) {
 	require.NotSame(t, first, cache.verifier(configured, conf.TrustedTokenIssuers{changed}, keys, now), "a changed secret must rebuild")
 }
 
+func TestWithTrustedSignInSetsAllThreeParts(t *testing.T) {
+	keys := trustedtoken.NewKeyCache(nil, nil)
+	obtainer, issuers := &fakeObtainer{}, &fakeIssuers{}
+	a := &API{}
+	WithTrustedSignIn(TrustedSignIn{Keys: keys, Obtainer: obtainer, Issuers: issuers}).apply(a)
+	require.Same(t, keys, a.trustedKeys)
+	require.Same(t, obtainer, a.keyObtainer)
+	require.Same(t, issuers, a.issuerSource)
+}
+
 func TestMergeIssuersKeepsTheDefinitionAndWarnsOncePerBuild(t *testing.T) {
 	hook := logtest.NewGlobal()
 	t.Cleanup(func() { logrus.StandardLogger().ReplaceHooks(make(logrus.LevelHooks)) })

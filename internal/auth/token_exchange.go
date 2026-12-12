@@ -7,7 +7,6 @@ import (
 	"reflect"
 
 	"github.com/supatype/server/internal/auth/apierrors"
-	"github.com/supatype/server/internal/auth/grants"
 	"github.com/supatype/server/internal/auth/metering"
 	"github.com/supatype/server/internal/auth/models"
 	"github.com/supatype/server/internal/auth/provider"
@@ -20,12 +19,6 @@ import (
 // The entry's name follows it, so an identity from one entry is never the same identity as one
 // from another entry, from a password, or from an OAuth provider.
 const TokenExchangeProviderPrefix = "token_exchange:"
-
-// isTokenExchangeGrant reports whether a grant_type names the token exchange grant, by either name.
-// The names live in the grants package so the sign-in tally uses the same list.
-func isTokenExchangeGrant(grant string) bool {
-	return grants.IsTokenExchange(grant)
-}
 
 // TokenExchangeGrantParams are the parameters the TokenExchangeGrant method accepts. The tenant
 // and subject are not parameters: they come only from the checked token.

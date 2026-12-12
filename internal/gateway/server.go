@@ -145,12 +145,11 @@ func NewWithApp(ctx context.Context) (http.Handler, http.Handler, func(), error)
 	// The integrations service needs the live manifest, which is loaded later, so the sign-in hook is
 	// made now and bound to the service once it exists.
 	signInKeys := integrations.NewSignIn()
+	trustedSignIn := auth.TrustedSignIn{Keys: trustedKeys, Obtainer: signInKeys, Issuers: signInKeys}
 	initialAPI := auth.NewAPIWithVersion(
 		authCfg, db, utilities.Version,
 		limiterOpts,
-		auth.WithTrustedTokenKeys(trustedKeys),
-		auth.WithKeyObtainer(signInKeys),
-		auth.WithIssuerSource(signInKeys),
+		auth.WithTrustedSignIn(trustedSignIn),
 		auth.WithMailer(templatemailer.FromConfig(authCfg, mrCache)),
 	)
 	logrus.WithField("version", initialAPI.Version()).Info("auth API initialised")
@@ -382,9 +381,7 @@ func NewWithApp(ctx context.Context) (http.Handler, http.Handler, func(), error)
 				db:        db,
 				templates: mrCache,
 				limiters:  limiterOpts,
-				keys:      trustedKeys,
-				obtainer:  signInKeys,
-				issuers:   signInKeys,
+				signIn:    trustedSignIn,
 			}
 
 			rl := reloader.NewReloader(rc, WatchDir)

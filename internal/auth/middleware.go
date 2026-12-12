@@ -16,6 +16,7 @@ import (
 	chimiddleware "github.com/go-chi/chi/v5/middleware"
 	"github.com/sirupsen/logrus"
 	"github.com/supatype/server/internal/auth/apierrors"
+	"github.com/supatype/server/internal/auth/grants"
 	"github.com/supatype/server/internal/auth/models"
 	"github.com/supatype/server/internal/auth/oauthserver"
 	"github.com/supatype/server/internal/auth/shared"
@@ -221,7 +222,7 @@ func isIgnoreCaptchaRoute(req *http.Request) bool {
 	}
 
 	grant := req.FormValue("grant_type")
-	if isTokenExchangeGrant(grant) {
+	if grants.IsTokenExchange(grant) {
 		// The outside issuer's signature is the proof; there is no person to show a challenge to.
 		return true
 	}

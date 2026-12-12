@@ -105,6 +105,9 @@ func TestTrustedTokenIssuersValidate(t *testing.T) {
 		"skew negative":                    {func(e *TrustedTokenIssuer) { e.ClockSkewSeconds = -1 }, "clock_skew"},
 		"skew too large":                   {func(e *TrustedTokenIssuer) { e.ClockSkewSeconds = 3600 }, "clock_skew"},
 		"lifetime negative":                {func(e *TrustedTokenIssuer) { e.MaxLifetimeSeconds = -5 }, "max_lifetime"},
+		"session lifetime negative":        {func(e *TrustedTokenIssuer) { e.SessionLifetimeSeconds = -1 }, "session_lifetime"},
+		"session lifetime over 30 days":    {func(e *TrustedTokenIssuer) { e.SessionLifetimeSeconds = 2592001 }, "session_lifetime"},
+		"session lifetime at 30 days":      {func(e *TrustedTokenIssuer) { e.SessionLifetimeSeconds = 2592000 }, ""},
 	}
 	for name, tc := range cases {
 		e := validEntry()
@@ -192,6 +195,13 @@ func TestTrustedTokenIssuerLifetimeDefault(t *testing.T) {
 	require.Equal(t, 600*time.Second, e.MaxLifetime())
 	e.MaxLifetimeSeconds = 120
 	require.Equal(t, 120*time.Second, e.MaxLifetime())
+}
+
+func TestTrustedTokenIssuerSessionLifetimeDefault(t *testing.T) {
+	e := TrustedTokenIssuer{}
+	require.Equal(t, 24*time.Hour, e.SessionLifetime())
+	e.SessionLifetimeSeconds = 7200
+	require.Equal(t, 2*time.Hour, e.SessionLifetime())
 }
 
 func TestTrustedTokenIssuerClockSkewDefault(t *testing.T) {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"time"
 
 	"github.com/supatype/server/internal/auth/apierrors"
 	"github.com/supatype/server/internal/auth/metering"
@@ -100,6 +101,7 @@ func exchangeIdentity(res *trustedtoken.Result) provider.UserProvidedData {
 func (a *API) signInExchange(db *storage.Connection, w http.ResponseWriter, r *http.Request, userData *provider.UserProvidedData, providerType string, res *trustedtoken.Result) (*models.User, *AccessTokenResponse, bool, error) {
 	var grantParams models.GrantParams
 	grantParams.FillGrantParams(r)
+	grantParams.SessionNotAfter = exchangeSessionEnd(time.Now(), res)
 
 	var user *models.User
 	var token *AccessTokenResponse
@@ -114,6 +116,14 @@ func (a *API) signInExchange(db *storage.Connection, w http.ResponseWriter, r *h
 		return terr
 	})
 	return user, token, created, err
+}
+
+// exchangeSessionEnd is when a session made now by this exchange stops working. It is stored as the
+// session's not_after, which refreshing never moves, so the session ends that long after creation.
+// A global session time box is checked separately on every refresh, so the shorter of the two wins.
+func exchangeSessionEnd(now time.Time, res *trustedtoken.Result) *time.Time {
+	end := now.Add(res.SessionLifetime)
+	return &end
 }
 
 // exchangeUser finds or creates the user for the identity and writes the token's claims to it. No

@@ -26,6 +26,8 @@ type Result struct {
 	// AppMetadata and UserMetadata are the claims to copy, by destination key.
 	AppMetadata  map[string]any
 	UserMetadata map[string]any
+	// SessionLifetime is how long the session this result opens may last from its creation.
+	SessionLifetime time.Duration
 }
 
 // Verifier checks tokens against configured entries. It keeps fetched key sets between calls.
@@ -174,7 +176,7 @@ func classify(err error, name string) *Refusal {
 
 // extract reads the identity and the claims to copy from the verified payload.
 func extract(e *conf.TrustedTokenIssuer, claims map[string]any) (*Result, error) {
-	res := &Result{Integration: e.Name, AppMetadata: map[string]any{}, UserMetadata: map[string]any{}}
+	res := &Result{Integration: e.Name, SessionLifetime: e.SessionLifetime(), AppMetadata: map[string]any{}, UserMetadata: map[string]any{}}
 	subject, ok := subjectKeys(e, claims)
 	if !ok {
 		return nil, &Refusal{Reason: ReasonSubject, Integration: e.Name}

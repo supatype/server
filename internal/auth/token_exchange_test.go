@@ -8,11 +8,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gofrs/uuid"
 	jwt "github.com/golang-jwt/jwt/v5"
 	"github.com/stretchr/testify/require"
 	"github.com/stretchr/testify/suite"
 
 	"github.com/supatype/server/internal/auth/models"
+	"github.com/supatype/server/internal/auth/trustedtoken"
 	"github.com/supatype/server/internal/conf"
 )
 
@@ -133,6 +135,55 @@ func (ts *TokenExchangeTestSuite) TestHappyPath() {
 	require.NoError(ts.T(), err)
 	appMeta, _ := claims["app_metadata"].(map[string]any)
 	require.Equal(ts.T(), "acme.example.com", appMeta["shop"], "the mapped claim is in the access token")
+}
+
+// sessionOf loads the session an exchange response opened.
+func (ts *TokenExchangeTestSuite) sessionOf(resp AccessTokenResponse) *models.Session {
+	claims := jwt.MapClaims{}
+	_, _, err := jwt.NewParser().ParseUnverified(resp.Token, claims)
+	require.NoError(ts.T(), err)
+	id, err := uuid.FromString(claims["session_id"].(string))
+	require.NoError(ts.T(), err)
+	session, err := models.FindSessionByID(ts.API.db, id, false)
+	require.NoError(ts.T(), err)
+	return session
+}
+
+func (ts *TokenExchangeTestSuite) TestTheSessionEndsOneDayAfterItWasCreatedByDefault() {
+	before := time.Now()
+	resp := ts.decode(ts.exchangeToken(ts.signed(exchangeClaims("acme.example.com", "user-1"), exchangeSecret)))
+
+	session := ts.sessionOf(resp)
+	require.NotNil(ts.T(), session.NotAfter)
+	require.WithinDuration(ts.T(), before.Add(24*time.Hour), *session.NotAfter, time.Minute)
+}
+
+func (ts *TokenExchangeTestSuite) TestTheSessionLengthIsSetPerEntry() {
+	entry := exchangeEntry("acme")
+	entry.SessionLifetimeSeconds = 3600
+	ts.Config.TrustedTokenIssuers = conf.TrustedTokenIssuers{entry}
+
+	before := time.Now()
+	resp := ts.decode(ts.exchangeToken(ts.signed(exchangeClaims("acme.example.com", "user-1"), exchangeSecret)))
+
+	session := ts.sessionOf(resp)
+	require.NotNil(ts.T(), session.NotAfter)
+	require.WithinDuration(ts.T(), before.Add(time.Hour), *session.NotAfter, time.Minute)
+}
+
+func (ts *TokenExchangeTestSuite) TestASignInRecordsTheUsersLastSignIn() {
+	resp := ts.decode(ts.exchangeToken(ts.signed(exchangeClaims("acme.example.com", "user-1"), exchangeSecret)))
+
+	user, err := models.FindUserByID(ts.API.db, resp.User.ID)
+	require.NoError(ts.T(), err)
+	require.NotNil(ts.T(), user.LastSignInAt)
+	require.WithinDuration(ts.T(), time.Now(), *user.LastSignInAt, time.Minute)
+}
+
+func TestExchangeSessionEnd(t *testing.T) {
+	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	res := &trustedtoken.Result{SessionLifetime: 90 * time.Minute}
+	require.Equal(t, now.Add(90*time.Minute), *exchangeSessionEnd(now, res))
 }
 
 func (ts *TokenExchangeTestSuite) TestTheGrantIsAlsoReachableByItsStandardName() {

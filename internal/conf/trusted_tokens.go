@@ -69,13 +69,20 @@ type TrustedTokenIssuer struct {
 	// MaxLifetimeSeconds refuses a token that expires further ahead than this. Zero means 600, so a
 	// token that never really expires cannot be swapped for a session.
 	MaxLifetimeSeconds int `json:"max_lifetime_seconds,omitempty"`
+
+	// SessionLifetimeSeconds is how long a session made by this entry lasts, counted from the moment
+	// it is created, however often it is refreshed. Zero means 86400 (24 hours). A shorter global
+	// session time box still ends the session sooner.
+	SessionLifetimeSeconds int `json:"session_lifetime_seconds,omitempty"`
 }
 
 const (
-	defaultTrustedClockSkew = 30 * time.Second
-	defaultTrustedLifetime  = 600 * time.Second
-	maxTrustedClockSkew     = 5 * time.Minute
-	maxTrustedNameBytes     = 64
+	defaultTrustedClockSkew   = 30 * time.Second
+	defaultTrustedLifetime    = 600 * time.Second
+	defaultTrustedSessionLife = 24 * time.Hour
+	maxTrustedSessionLife     = 30 * 24 * time.Hour
+	maxTrustedClockSkew       = 5 * time.Minute
+	maxTrustedNameBytes       = 64
 )
 
 var (
@@ -116,6 +123,14 @@ func (e *TrustedTokenIssuer) MaxLifetime() time.Duration {
 		return defaultTrustedLifetime
 	}
 	return time.Duration(e.MaxLifetimeSeconds) * time.Second
+}
+
+// SessionLifetime is how long a session this entry creates lasts, with the default applied.
+func (e *TrustedTokenIssuer) SessionLifetime() time.Duration {
+	if e.SessionLifetimeSeconds <= 0 {
+		return defaultTrustedSessionLife
+	}
+	return time.Duration(e.SessionLifetimeSeconds) * time.Second
 }
 
 // UsesSecret reports whether the entry checks signatures with a shared secret.
@@ -202,6 +217,9 @@ func (e *TrustedTokenIssuer) validate() error {
 	}
 	if e.ClockSkewSeconds < 0 || e.ClockSkew() > maxTrustedClockSkew || e.MaxLifetimeSeconds < 0 {
 		return errors.New("clock_skew_seconds must be 0 to 300 and max_lifetime_seconds must not be negative")
+	}
+	if e.SessionLifetimeSeconds < 0 || e.SessionLifetime() > maxTrustedSessionLife {
+		return errors.New("session_lifetime_seconds must be 0 (the default) or up to 2592000 (30 days)")
 	}
 	return nil
 }

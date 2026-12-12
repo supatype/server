@@ -119,8 +119,10 @@ func (g writeGuard) nestedChildren(call map[string]json.RawMessage, parent proxy
 	if err := json.Unmarshal(call["children"], &children); err != nil {
 		return g.refuse(http.StatusBadRequest, "the children of a nested write must be lists of rows by relation")
 	}
+	var key map[string]json.RawMessage
+	_ = json.Unmarshal(call["key"], &key) // absent on a create, and the route refuses a key it cannot read
 	for name, lists := range children {
-		if !g.nestedRelation(name, lists, parent, models) {
+		if !g.nestedRelation(name, lists, parent, models, key) {
 			return false
 		}
 	}
@@ -128,7 +130,7 @@ func (g writeGuard) nestedChildren(call map[string]json.RawMessage, parent proxy
 	return true
 }
 
-func (g writeGuard) nestedRelation(name string, lists nestedLists, parent proxy.ModelMeta, models map[string]proxy.ModelMeta) bool {
+func (g writeGuard) nestedRelation(name string, lists nestedLists, parent proxy.ModelMeta, models map[string]proxy.ModelMeta, key map[string]json.RawMessage) bool {
 	i := slices.IndexFunc(parent.Children, func(c proxy.AppMCPChild) bool { return c.Field == name })
 	if i < 0 {
 		return g.refuse(http.StatusBadRequest, "\""+name+"\" is not a relation Studio may write through a nested call")
@@ -145,21 +147,46 @@ func (g writeGuard) nestedRelation(name string, lists nestedLists, parent proxy.
 	for _, row := range lists["create"] {
 		fillCreate(row, prot, g.sub)
 	}
-	keyColumns := link.KeyColumns(child.KeyColumns())
 	for _, row := range lists["update"] {
-		if !g.childUnchanged(row, link.Table, keyColumns) {
+		if !g.childUnchanged(row, link, child, key) {
 			return false
 		}
 	}
 	return true
 }
 
-// childUnchanged checks one child row an update names by its key columns.
-func (g writeGuard) childUnchanged(row map[string]json.RawMessage, table string, keyColumns []string) bool {
+// childUnchanged checks one child row an update names: by its key columns, or for a has-one by the
+// parent's key, since a detail row is the one the parent points at.
+func (g writeGuard) childUnchanged(row map[string]json.RawMessage, link proxy.AppMCPChild, child proxy.ModelMeta, key map[string]json.RawMessage) bool {
+	filter, ok := g.childFilter(row, link, child, key)
+	if !ok {
+		return false
+	}
+	return g.unchanged(mustMarshal(row), link.Table, g.tables[link.Table], filter, g.req.Header.Get("Content-Profile"))
+}
+
+// childFilter selects the stored child row an update names.
+func (g writeGuard) childFilter(row map[string]json.RawMessage, link proxy.AppMCPChild, child proxy.ModelMeta, key map[string]json.RawMessage) (url.Values, bool) {
+	if link.IsHasOne() {
+		return g.detailFilter(link, key)
+	}
+	keyColumns := link.KeyColumns(child.KeyColumns())
 	for _, column := range keyColumns {
 		if _, ok := row[column]; !ok {
-			return g.refuse(http.StatusBadRequest, "a child update needs the key of the row: "+column)
+			return nil, g.refuse(http.StatusBadRequest, "a child update needs the key of the row: "+column)
 		}
 	}
-	return g.unchanged(mustMarshal(row), table, g.tables[table], matchKey(row, keyColumns), g.req.Header.Get("Content-Profile"))
+	return matchKey(row, keyColumns), true
+}
+
+// detailFilter selects the row of a has-one relation: the one whose foreign key holds the parent's key.
+func (g writeGuard) detailFilter(link proxy.AppMCPChild, key map[string]json.RawMessage) (url.Values, bool) {
+	filter := url.Values{}
+	for i, column := range link.ForeignKey {
+		if i >= len(link.References) || len(key[link.References[i]]) == 0 {
+			return nil, g.refuse(http.StatusBadRequest, "a detail update needs the key of the record")
+		}
+		filter.Set(column, "eq."+rawText(key[link.References[i]]))
+	}
+	return filter, true
 }

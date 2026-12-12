@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/supatype/server/internal/proxy"
@@ -139,5 +140,67 @@ func TestNestedIsRefusedForARoleThatCannotWrite(t *testing.T) {
 	body := `{"op":"create","record":{},"children":{"items":{"create":[{}]}}}`
 	if code := sendNested(t, up, nestedConfig("viewer", nestedManifest), body); code != http.StatusForbidden {
 		t.Fatalf("got %d", code)
+	}
+}
+
+// A has-one child has no key of its own to name: the row an update means is the one the parent's key
+// points at, so the guard reads that row, and holds a protected column on it as it holds one on a list child.
+var detailManifest = &proxy.RouteManifest{Models: map[string]proxy.ModelMeta{
+	"todo": {Children: []proxy.AppMCPChild{{
+		Field: "detail", Kind: proxy.ChildHasOne, Table: "todo_detail", ForeignKey: []string{"id"}, References: []string{"id"},
+		Ops: []string{"create", "update"}, Max: 1,
+	}}},
+	"todo_detail": {},
+}}
+
+func detailConfig(role string) Config {
+	cfg := nestedConfig(role, detailManifest)
+	cfg.WriteProtection = func(context.Context) (map[string]studiobootstrap.TableProtection, bool) {
+		return map[string]studiobootstrap.TableProtection{
+			"todo":        todoProtection,
+			"todo_detail": {Owners: []string{"created_by"}, Keys: []string{"id"}, Managed: []string{"created_at"}},
+		}, true
+	}
+	return cfg
+}
+
+func TestNestedHasOneUpdateRefusesAChangedProtectedColumn(t *testing.T) {
+	up := &guardUpstream{rows: `[{"created_by":"owner-1"}]`}
+	body := `{"op":"update","key":{"id":"p1"},"children":{"detail":{"update":[{"created_by":"someone-else"}]}}}`
+	if code := sendNested(t, up, detailConfig("editor"), body); code != http.StatusBadRequest {
+		t.Fatalf("got %d, want 400", code)
+	}
+	if len(up.writes()) != 0 {
+		t.Errorf("a refused write was forwarded: %v", up.calls)
+	}
+}
+
+func TestNestedHasOneUpdateReadsTheRowTheParentsKeyPointsAt(t *testing.T) {
+	up := &guardUpstream{rows: `[{"created_by":"owner-1"}]`}
+	body := `{"op":"update","key":{"id":"p1"},"children":{"detail":{"update":[{"created_by":"owner-1","notes":"n"}]}}}`
+	if code := sendNested(t, up, detailConfig("editor"), body); code != http.StatusOK {
+		t.Fatalf("got %d, want the unchanged column to pass", code)
+	}
+	var read string
+	for _, c := range up.calls {
+		if c.method == http.MethodGet && strings.Contains(c.path, "todo_detail") {
+			read = c.query
+		}
+	}
+	if !strings.Contains(read, "id=eq.p1") {
+		t.Errorf("the detail was read with %q, want a filter on the parent's key id=eq.p1", read)
+	}
+}
+
+func TestNestedHasOneCreateTakesTheCallerAsOwner(t *testing.T) {
+	up := &guardUpstream{}
+	body := `{"op":"create","record":{"title":"x"},"children":{"detail":{"create":[{"created_by":"someone-else","notes":"n"}]}}}`
+	if code := sendNested(t, up, detailConfig("editor"), body); code != http.StatusOK {
+		t.Fatalf("got %d", code)
+	}
+	var children map[string]struct{ Create []map[string]any }
+	_ = json.Unmarshal(forwardedNested(t, up)["children"], &children)
+	if rows := children["detail"].Create; len(rows) != 1 || rows[0]["created_by"] != guardCaller {
+		t.Errorf("detail rows = %v, want the caller as owner", rows)
 	}
 }

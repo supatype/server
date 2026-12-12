@@ -81,6 +81,9 @@ type Child struct {
 	Ops []string `json:"ops"`
 	// Max is the most children of this relation in one call.
 	Max int `json:"max"`
+	// Kind is "hasOne" for a detail row keyed by the parent. The app MCP offers lists only, so a has-one
+	// is never turned into an argument. Absent means a list.
+	Kind string `json:"kind"`
 }
 
 // UnmarshalJSON reads a model, where a missing confirm_delete means true, as it does in the project's

@@ -38,9 +38,22 @@ type ModelMeta struct {
 	// Fields are the model's columns in table order. No access rules and no defaults.
 	Fields []ModelField `json:"fields,omitempty"`
 
-	// Children are the HasMany relations a nested write (POST /nested/v1/{table}) may write through this
-	// model: the same entries mcp_app carries for a model that sets mcp.children. Empty means none.
+	// Children are the relations a nested write (POST /nested/v1/{table}) may write through this model,
+	// has-many lists and has-one details. mcp_app carries the has-many ones for a model that sets
+	// mcp.children. Empty means none.
 	Children []AppMCPChild `json:"children,omitempty"`
+
+	// VersionsLabels is "semver" when each version carries a major, minor and patch label. Empty means
+	// versions are plain integers.
+	VersionsLabels string `json:"versions_labels,omitempty"`
+
+	// VersionsInclude are the relation fields whose rows a version of this model holds with the parent's.
+	VersionsInclude []string `json:"versions_include,omitempty"`
+}
+
+// Versioned says the model keeps versions of any kind: plain, labelled, or holding child rows.
+func (m ModelMeta) Versioned() bool {
+	return m.Versions || m.VersionsLabels != "" || len(m.VersionsInclude) > 0
 }
 
 // DefaultKeyColumn is the key column a model has when its schema names none.
@@ -121,6 +134,7 @@ func cloneModels(models map[string]ModelMeta) map[string]ModelMeta {
 		meta.Fields = slices.Clone(meta.Fields)
 		meta.PrimaryKey = slices.Clone(meta.PrimaryKey)
 		meta.Children = cloneChildren(meta.Children)
+		meta.VersionsInclude = slices.Clone(meta.VersionsInclude)
 		out[name] = meta
 	}
 	return out

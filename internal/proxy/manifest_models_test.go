@@ -169,3 +169,30 @@ func TestTheModelsMapCarriesChildren(t *testing.T) {
 		t.Errorf("a model with no children is written as %s, %v", out, err)
 	}
 }
+
+// A manifest from before has-one children carries no kind, and a model that keeps no labelled or
+// aggregate versions carries neither version key.
+func TestManifestReadsChildKindAndVersionOptions(t *testing.T) {
+	raw := `{"models":{"Interface":{"table":"interface","versions":true,"versions_labels":"semver","versions_include":["detail","fields"],
+		"children":[{"field":"detail","kind":"hasOne","table":"detail","foreign_key":["id"],"references":["id"],"ops":["create","update"],"max":1},
+		{"field":"fields","table":"interface_field","foreign_key":["interface_id"],"references":["id"],"ops":["create"],"max":50}]}}}`
+	var m RouteManifest
+	if err := json.Unmarshal([]byte(raw), &m); err != nil {
+		t.Fatal(err)
+	}
+	iface, _ := m.Model("Interface")
+	if iface.VersionsLabels != "semver" || len(iface.VersionsInclude) != 2 || !iface.Versioned() {
+		t.Errorf("versions = %q %v", iface.VersionsLabels, iface.VersionsInclude)
+	}
+	if !iface.Children[0].IsHasOne() || iface.Children[1].IsHasOne() || iface.Children[1].Kind != "" {
+		t.Errorf("kinds = %q and %q, want hasOne and an absent kind read as hasMany", iface.Children[0].Kind, iface.Children[1].Kind)
+	}
+	if (ModelMeta{}).Versioned() || !(ModelMeta{VersionsInclude: []string{"a"}}).Versioned() {
+		t.Error("Versioned: none keeps none, and a model that includes children keeps versions")
+	}
+	clone := CloneRouteManifest(&m)
+	clone.Models["Interface"].VersionsInclude[0] = "changed"
+	if iface.VersionsInclude[0] != "detail" {
+		t.Error("a clone shares its versions_include with the original")
+	}
+}

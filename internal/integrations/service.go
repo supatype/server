@@ -50,8 +50,9 @@ type Deps struct {
 	// Cipher opens and seals stored connection keys. Nil means encryption off: plain stored values
 	// still open, and a wrapped one answers 503 encryption_key_missing.
 	Cipher *connections.Cipher
-	// Connected says whether a tenant has a stored connection. Nil means none do, so no unsigned
-	// event tenant is accepted until the connection store supplies one.
+	// Connected says whether a tenant has a stored connection. Nil means the service's own stored
+	// connections (Service.Has), so an unsigned event tenant is accepted only once the feature is
+	// ready and the tenant has a connection that was not removed.
 	Connected events.Connected
 	// Now is the clock the retry pacing reads. Nil means time.Now; tests move it.
 	Now func() time.Time
@@ -123,6 +124,9 @@ func New(deps Deps) *Service {
 	}
 	s := &Service{deps: deps, log: logrus.WithField("component", "integrations"), ctx: context.Background()}
 	s.attempt = s.prepare
+	if s.deps.Connected == nil {
+		s.deps.Connected = s
+	}
 	return s
 }
 

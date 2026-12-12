@@ -20,8 +20,13 @@ import (
 type Identity struct {
 	// Claims is what MintAppMCPUserToken signed (the same map, not re-read from the token).
 	// Claims["role"] must be AppRole.
-	Claims    jwt.MapClaims
-	ClientID  string
+	Claims   jwt.MapClaims
+	ClientID string
+	// Direct says the caller is a signed-in user of a REST-shaped route (POST /nested/v1), not an agent
+	// of the app MCP. A direct write carries no x-supatype-via in request.headers, as a REST write
+	// carries none (the gateway strips what a caller sends), so a policy or hook cannot mistake a person's
+	// write for an agent's.
+	Direct    bool
 	RequestID string
 	Depth     int
 	// Schema is the profile schema PostgREST would use for this request (Deps.RestSchema). Default public.
@@ -276,7 +281,10 @@ func millis(d time.Duration) string { return strconv.FormatInt(d.Milliseconds(),
 
 // requestHeaders is the documented set, names lower-cased, as PostgREST would carry them.
 func requestHeaders(id Identity) map[string]string {
-	h := map[string]string{"x-supatype-via": "mcp"}
+	h := map[string]string{}
+	if !id.Direct {
+		h["x-supatype-via"] = "mcp"
+	}
 	if id.ClientID != "" {
 		h["x-supatype-mcp-client"] = id.ClientID
 	}

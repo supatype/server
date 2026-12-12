@@ -79,3 +79,17 @@ func TestSetLocalIsOneStatementOfSetConfigs(t *testing.T) {
 		t.Errorf("sql = %s", got)
 	}
 }
+
+// An agent's write says so in request.headers; a signed-in user's write through a REST-shaped route does
+// not, as a REST write carries no such header, so a policy or hook cannot mistake it for an agent's.
+func TestRequestHeadersNameTheAppMCPOnlyForItsCallers(t *testing.T) {
+	if got := requestHeaders(Identity{ClientID: "c1"}); got["x-supatype-via"] != "mcp" || got["x-supatype-mcp-client"] != "c1" {
+		t.Errorf("an MCP caller's headers = %v, want via mcp and its client", got)
+	}
+	if got := requestHeaders(Identity{Direct: true, RequestID: "r1"}); got["x-supatype-via"] != "" || got["x-request-id"] != "r1" {
+		t.Errorf("a direct caller's headers = %v, want no via and the request id", got)
+	}
+	if _, has := requestHeaders(Identity{Direct: true})["x-supatype-via"]; has {
+		t.Error("a direct caller carries x-supatype-via")
+	}
+}

@@ -56,12 +56,21 @@ func (n nestedAPI) handler() http.Handler {
 			writeAppRefusal(w, ref)
 			return
 		}
-		id := txwrite.Identity{
-			Claims: claims, RequestID: utilities.GetRequestID(r.Context()), Depth: modelhooks.DepthOf(r),
-			Schema: n.restSchema(r), Request: r,
-		}
+		id := n.identity(r, claims)
 		nestedRun{ex: n.writes(), restSchema: n.restSchema(r), identity: func() (txwrite.Identity, error) { return id, nil }}.serve(w, r, call)
 	})
+}
+
+// identity is who the transaction runs as: the signed-in user, writing directly and not as an app MCP
+// agent. The marks an agent's call carries are the gateway's to set, so whatever the caller sent is dropped
+// before the request reaches a hook.
+func (n nestedAPI) identity(r *http.Request, claims jwt.MapClaims) txwrite.Identity {
+	r.Header.Del(viaHeader)
+	r.Header.Del(mcpClientHeader)
+	return txwrite.Identity{
+		Direct: true, Claims: claims, RequestID: utilities.GetRequestID(r.Context()), Depth: modelhooks.DepthOf(r),
+		Schema: n.restSchema(r), Request: r,
+	}
 }
 
 // models is the route manifest's models map for this request's project.

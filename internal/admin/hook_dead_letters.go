@@ -2,7 +2,6 @@ package admin
 
 import (
 	"encoding/json"
-	"errors"
 	"net/http"
 	"strconv"
 
@@ -17,6 +16,8 @@ const (
 	hookDeadLettersDiscardPath = "/hooks/dead-letters/discard"
 	// maxActionBody bounds the JSON a replay or discard reads.
 	maxActionBody = 1 << 20
+	// badPagingMessage answers a listing whose after or limit is not a whole number.
+	badPagingMessage = "after and limit must be whole numbers"
 )
 
 // deadLettersFor resolves the service per request: the listener is supplied by option after the
@@ -52,37 +53,27 @@ type deadLetterPage struct {
 
 func listDeadLetters(w http.ResponseWriter, r *http.Request, svc *changelog.DeadLetters) {
 	q := r.URL.Query()
-	after, err1 := optionalInt(q.Get("after"))
-	limit, err2 := optionalInt(q.Get("limit"))
-	if err := errors.Join(err1, err2); err != nil {
-		writeErr(w, http.StatusBadRequest, "after and limit must be whole numbers")
+	after, err := optionalInt(q.Get("after"))
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, badPagingMessage)
 		return
 	}
-	f := changelog.ListFilter{Function: q.Get("function"), Table: q.Get("table"), After: after, Limit: int(limit)}
+	limit, err := optionalInt(q.Get("limit"))
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, badPagingMessage)
+		return
+	}
+	f := changelog.ListFilter{Function: q.Get("function"), Table: q.Get("table"), After: after, Limit: int(limit)}.Bounded()
 	letters, err := svc.List(r.Context(), f)
 	if err != nil {
 		writeErr(w, http.StatusBadGateway, err.Error())
 		return
 	}
 	page := deadLetterPage{DeadLetters: letters}
-	if page.DeadLetters == nil {
-		page.DeadLetters = []changelog.DeadLetter{}
-	}
-	if n := len(letters); n > 0 && n >= effectiveLimit(f.Limit) {
-		page.Next = letters[n-1].ID
+	if len(letters) == f.Limit {
+		page.Next = letters[len(letters)-1].ID
 	}
 	utilities.WriteJSON(w, http.StatusOK, page)
-}
-
-// effectiveLimit is the page size ListFilter settles on for a requested limit.
-func effectiveLimit(limit int) int {
-	switch {
-	case limit <= 0:
-		return changelog.DefaultListLimit
-	case limit > changelog.MaxListLimit:
-		return changelog.MaxListLimit
-	}
-	return limit
 }
 
 func optionalInt(s string) (int64, error) {
@@ -123,9 +114,6 @@ func replayDeadLetters(w http.ResponseWriter, r *http.Request, svc *changelog.De
 	if err != nil {
 		writeErr(w, http.StatusBadGateway, err.Error())
 		return
-	}
-	if report.Results == nil {
-		report.Results = []changelog.ReplayResult{}
 	}
 	utilities.WriteJSON(w, http.StatusOK, report)
 }

@@ -213,8 +213,9 @@ func (g *group) rowKeys() json.RawMessage {
 	if len(rows) == 0 {
 		rows = g.old
 	}
-	keys := make([]map[string]json.RawMessage, 0, min(len(rows), maxRowKeys))
-	for _, r := range rows[:min(len(rows), maxRowKeys)] {
+	n := min(len(rows), maxRowKeys)
+	keys := make([]map[string]json.RawMessage, 0, n)
+	for _, r := range rows[:n] {
 		key := make(map[string]json.RawMessage, len(g.shape.PrimaryKey))
 		for _, col := range g.shape.PrimaryKey {
 			if v, ok := r[col]; ok {
@@ -223,10 +224,8 @@ func (g *group) rowKeys() json.RawMessage {
 		}
 		keys = append(keys, key)
 	}
-	out, err := json.Marshal(keys)
-	if err != nil {
-		return json.RawMessage("[]")
-	}
+	// The values are decoded JSON, which always marshals; newDeadLetter turns an empty result into [].
+	out, _ := json.Marshal(keys)
 	return out
 }
 

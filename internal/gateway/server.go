@@ -263,6 +263,10 @@ func NewWithApp(ctx context.Context) (http.Handler, http.Handler, func(), error)
 		go func() {
 			defer wg.Done()
 			afterHooks.Run(ctx)
+			// Run can return early, and replays still use the dead-letter pool then, so it is
+			// released only once the server is stopping.
+			<-ctx.Done()
+			afterHooks.Close()
 		}()
 	}
 

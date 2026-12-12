@@ -135,11 +135,21 @@ func TestDecoderEdges(t *testing.T) {
 	}
 }
 
-// blockingCaller holds every call until the context ends.
-type blockingCaller struct{ started chan struct{} }
+// blockingCaller holds every call until the context ends. started, when set, is told a call began.
+// deadlines, when set, is sent how long the call's context had left, which is the limit the sender
+// put on it.
+type blockingCaller struct {
+	started   chan struct{}
+	deadlines chan time.Duration
+}
 
 func (b blockingCaller) Call(ctx context.Context, _, _ string, _ modelhooks.HookConfigView, _ []byte, _ int) modelhooks.Outcome {
-	b.started <- struct{}{}
+	if at, ok := ctx.Deadline(); ok && b.deadlines != nil {
+		b.deadlines <- time.Until(at)
+	}
+	if b.started != nil {
+		b.started <- struct{}{}
+	}
 	<-ctx.Done()
 	return modelhooks.Outcome{Kind: modelhooks.OutcomeUnavailable, Reason: "cancelled"}
 }

@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -30,6 +29,10 @@ func (s *letterStore) Select(context.Context, changelog.Selector, int) ([]change
 	return s.letters, nil
 }
 
+func (s *letterStore) Payload(context.Context, int64) (json.RawMessage, error) {
+	return json.RawMessage(`{}`), nil
+}
+
 func (s *letterStore) RecordFailure(context.Context, int64, string) error { return nil }
 
 func (s *letterStore) Delete(_ context.Context, sel changelog.Selector) (int64, error) {
@@ -49,16 +52,6 @@ func deadLetterHandler(cfg *config.Config, store *letterStore) http.Handler {
 	return Handler(Deps{Config: cfg, HookDeadLetters: func() *changelog.DeadLetters { return svc }})
 }
 
-func serve(h http.Handler, method, path, body, bearer string) *httptest.ResponseRecorder {
-	req := httptest.NewRequest(method, path, strings.NewReader(body))
-	if bearer != "" {
-		req.Header.Set("Authorization", "Bearer "+bearer)
-	}
-	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
-	return rec
-}
-
 func sampleLetters(n int) []changelog.DeadLetter {
 	out := make([]changelog.DeadLetter, n)
 	for i := range out {
@@ -70,10 +63,10 @@ func sampleLetters(n int) []changelog.DeadLetter {
 func TestDeadLetterRoutesNeedTheServiceRoleKey(t *testing.T) {
 	h := deadLetterHandler(&config.Config{ServiceRoleKey: "srk"}, &letterStore{})
 	for _, path := range []string{"/hooks/dead-letters", "/hooks/dead-letters/replay", "/hooks/dead-letters/discard"} {
-		if rec := serve(h, http.MethodGet, path, "", ""); rec.Code != http.StatusForbidden {
+		if rec := call(t, h, http.MethodGet, path, "", ""); rec.Code != http.StatusForbidden {
 			t.Errorf("%s without a key: want 403, got %d", path, rec.Code)
 		}
-		if rec := serve(h, http.MethodGet, path, "", "wrong"); rec.Code != http.StatusForbidden {
+		if rec := call(t, h, http.MethodGet, path, "wrong", ""); rec.Code != http.StatusForbidden {
 			t.Errorf("%s with the wrong key: want 403, got %d", path, rec.Code)
 		}
 	}
@@ -81,7 +74,7 @@ func TestDeadLetterRoutesNeedTheServiceRoleKey(t *testing.T) {
 
 func TestDeadLetterRoutesAnswer503WhereNoneAreKept(t *testing.T) {
 	h := Handler(Deps{Config: &config.Config{Mode: "dev"}})
-	if rec := serve(h, http.MethodGet, "/hooks/dead-letters", "", ""); rec.Code != http.StatusServiceUnavailable {
+	if rec := call(t, h, http.MethodGet, "/hooks/dead-letters", "", ""); rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("want 503, got %d", rec.Code)
 	}
 }
@@ -89,7 +82,7 @@ func TestDeadLetterRoutesAnswer503WhereNoneAreKept(t *testing.T) {
 func TestListDeadLettersPagesAndHidesPayloads(t *testing.T) {
 	store := &letterStore{letters: sampleLetters(2)}
 	h := deadLetterHandler(&config.Config{ServiceRoleKey: "srk"}, store)
-	rec := serve(h, http.MethodGet, "/hooks/dead-letters?function=fn&after=7&limit=2", "", "srk")
+	rec := call(t, h, http.MethodGet, "/hooks/dead-letters?function=fn&after=7&limit=2", "srk", "")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("got %d: %s", rec.Code, rec.Body)
 	}
@@ -113,7 +106,7 @@ func TestListDeadLettersPagesAndHidesPayloads(t *testing.T) {
 
 func TestListDeadLettersRejectsABadCursor(t *testing.T) {
 	h := deadLetterHandler(&config.Config{ServiceRoleKey: "srk"}, &letterStore{})
-	if rec := serve(h, http.MethodGet, "/hooks/dead-letters?after=x", "", "srk"); rec.Code != http.StatusBadRequest {
+	if rec := call(t, h, http.MethodGet, "/hooks/dead-letters?after=x", "srk", ""); rec.Code != http.StatusBadRequest {
 		t.Fatalf("want 400, got %d", rec.Code)
 	}
 }
@@ -123,7 +116,7 @@ func TestReplayAndDiscardNeedASelection(t *testing.T) {
 	h := deadLetterHandler(&config.Config{ServiceRoleKey: "srk"}, store)
 	for _, path := range []string{"/hooks/dead-letters/replay", "/hooks/dead-letters/discard"} {
 		for _, body := range []string{`{}`, `not json`, `{"all":true}`} {
-			if rec := serve(h, http.MethodPost, path, body, "srk"); rec.Code != http.StatusBadRequest {
+			if rec := call(t, h, http.MethodPost, path, "srk", body); rec.Code != http.StatusBadRequest {
 				t.Errorf("%s %s: want 400, got %d", path, body, rec.Code)
 			}
 		}
@@ -136,7 +129,7 @@ func TestReplayAndDiscardNeedASelection(t *testing.T) {
 func TestReplayRunsTheSelectionAndReportsIt(t *testing.T) {
 	store := &letterStore{letters: sampleLetters(1)}
 	h := deadLetterHandler(&config.Config{ServiceRoleKey: "srk"}, store)
-	rec := serve(h, http.MethodPost, "/hooks/dead-letters/replay", `{"function":"fn"}`, "srk")
+	rec := call(t, h, http.MethodPost, "/hooks/dead-letters/replay", "srk", `{"function":"fn"}`)
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"status":"replayed"`) {
 		t.Fatalf("got %d: %s", rec.Code, rec.Body)
 	}
@@ -148,10 +141,10 @@ func TestReplayRunsTheSelectionAndReportsIt(t *testing.T) {
 func TestDiscardReportsHowManyWentAndOnlyPostIsAllowed(t *testing.T) {
 	store := &letterStore{letters: sampleLetters(3)}
 	h := deadLetterHandler(&config.Config{ServiceRoleKey: "srk"}, store)
-	if rec := serve(h, http.MethodGet, "/hooks/dead-letters/discard", "", "srk"); rec.Code != http.StatusMethodNotAllowed {
+	if rec := call(t, h, http.MethodGet, "/hooks/dead-letters/discard", "srk", ""); rec.Code != http.StatusMethodNotAllowed {
 		t.Fatalf("want 405, got %d", rec.Code)
 	}
-	rec := serve(h, http.MethodPost, "/hooks/dead-letters/discard", `{"ids":[1,2,3]}`, "srk")
+	rec := call(t, h, http.MethodPost, "/hooks/dead-letters/discard", "srk", `{"ids":[1,2,3]}`)
 	if rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != `{"discarded":3}` {
 		t.Fatalf("got %d: %s", rec.Code, rec.Body)
 	}

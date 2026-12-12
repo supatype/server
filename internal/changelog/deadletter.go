@@ -74,8 +74,9 @@ type ListFilter struct {
 	Limit    int
 }
 
-// bounded returns the filter with its limit inside the allowed range.
-func (f ListFilter) bounded() ListFilter {
+// Bounded returns the filter with its limit inside the allowed range. It is the one place the page
+// size is settled: callers bound the filter once, and the store reads the limit as given.
+func (f ListFilter) Bounded() ListFilter {
 	switch {
 	case f.Limit <= 0:
 		f.Limit = DefaultListLimit
@@ -91,24 +92,29 @@ type DeadLetterStore interface {
 	Save(ctx context.Context, d DeadLetter) error
 	// List returns one page, without payloads.
 	List(ctx context.Context, f ListFilter) ([]DeadLetter, error)
-	// Select returns up to limit dead letters with their payloads, oldest first.
+	// Select returns up to limit dead letters, oldest first, without payloads.
 	Select(ctx context.Context, s Selector, limit int) ([]DeadLetter, error)
+	// Payload returns what one dead letter's hook was sent, or ErrDeadLetterGone.
+	Payload(ctx context.Context, id int64) (json.RawMessage, error)
 	// RecordFailure counts one more failed attempt and keeps the reason.
 	RecordFailure(ctx context.Context, id int64, reason string) error
 	// Delete removes the selected dead letters and returns how many were there.
 	Delete(ctx context.Context, s Selector) (int64, error)
 }
 
-// deadSink is the part of the store the sender writes to.
-type deadSink interface {
-	Save(ctx context.Context, d DeadLetter) error
-}
+// ErrDeadLetterGone is returned for a dead letter that is no longer stored, say because it was
+// discarded after a replay chose it.
+var ErrDeadLetterGone = errors.New("the dead letter is gone")
 
 // newDeadLetter describes a delivery that gave up after attempts calls, the last failing for reason.
 func newDeadLetter(d Delivery, attempts int, reason string) DeadLetter {
+	keys := d.RowKeys
+	if len(keys) == 0 || string(keys) == "null" {
+		keys = json.RawMessage("[]")
+	}
 	dl := DeadLetter{
 		DeliveryID: d.DeliveryID, Function: d.Function, Event: d.Event,
-		Schema: d.Schema, Table: d.Table, Operation: d.Operation, RowKeys: d.RowKeys,
+		Schema: d.Schema, Table: d.Table, Operation: d.Operation, RowKeys: keys,
 		TimeoutMs: d.View.TimeoutMs, OnUnavailable: d.View.OnUnavailable, Depth: d.Depth,
 		PayloadBytes: len(d.Body), Attempts: attempts, LastError: clip(reason, maxStoredError),
 	}

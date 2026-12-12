@@ -68,6 +68,8 @@ type Config struct {
 	FiredOnRequest func(token string) (string, bool)
 	// DeadLetters keeps deliveries whose retries ran out. Nil means they are only logged.
 	DeadLetters DeadLetterStore
+	// CloseDeadLetters releases whatever DeadLetters holds, such as its connection pool. Optional.
+	CloseDeadLetters func()
 }
 
 // Listener is the change-log reader. Safe to share; Run it once.
@@ -99,9 +101,17 @@ func New(cfg Config) *Listener {
 	}
 	if cfg.DeadLetters != nil {
 		l.sender.dead = cfg.DeadLetters
-		l.dead = NewDeadLetters(cfg.DeadLetters, cfg.Dispatcher, cfg.Resolve, l.hookTimeout)
+		l.dead = NewDeadLetters(cfg.DeadLetters, cfg.Dispatcher, cfg.Resolve, cfg.Hooks)
 	}
 	return l
+}
+
+// Close releases the dead-letter store's resources. Call it once, after Run has returned for good
+// (its context ended), since replays and discards use the store until then. Safe on a nil listener.
+func (l *Listener) Close() {
+	if l != nil && l.cfg.CloseDeadLetters != nil {
+		l.cfg.CloseDeadLetters()
+	}
 }
 
 // DeadLetters is the service for listing, replaying and discarding dead letters, or nil when the
@@ -111,14 +121,6 @@ func (l *Listener) DeadLetters() *DeadLetters {
 		return nil
 	}
 	return l.dead
-}
-
-// hookTimeout is the timeout the manifest now gives a table's hook for an event, in milliseconds.
-func (l *Listener) hookTimeout(table, event string) int {
-	if l.cfg.Hooks == nil {
-		return 0
-	}
-	return l.cfg.Hooks()[table][event].TimeoutMs
 }
 
 // Status is a snapshot for health reporting.

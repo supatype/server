@@ -2,6 +2,7 @@ package changelog
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
@@ -40,16 +41,12 @@ const saveSQL = `insert into ` + deadLetterTable + `
 
 // Save implements DeadLetterStore.
 func (s *PGStore) Save(ctx context.Context, d DeadLetter) error {
-	keys := string(d.RowKeys)
-	if keys == "" || keys == "null" {
-		keys = "[]"
-	}
 	var payload any
 	if d.Payload != nil {
 		payload = string(d.Payload)
 	}
 	_, err := s.db.Exec(ctx, saveSQL, d.DeliveryID, d.Function, d.Event, d.Schema, d.Table, d.Operation,
-		keys, d.TimeoutMs, d.OnUnavailable, d.Depth, payload, d.PayloadBytes, d.PayloadDropped,
+		string(d.RowKeys), d.TimeoutMs, d.OnUnavailable, d.Depth, payload, d.PayloadBytes, d.PayloadDropped,
 		d.Attempts, d.LastError)
 	if err != nil {
 		return fmt.Errorf("saving the dead letter: %w", err)
@@ -59,48 +56,59 @@ func (s *PGStore) Save(ctx context.Context, d DeadLetter) error {
 
 // List implements DeadLetterStore.
 func (s *PGStore) List(ctx context.Context, f ListFilter) ([]DeadLetter, error) {
-	f = f.bounded()
 	rows, err := s.db.Query(ctx, `select `+listColumns+` from `+deadLetterTable+`
 		where id > $1 and ($2 = '' or function_name = $2) and ($3 = '' or table_name = $3)
 		order by id limit $4`, f.After, f.Function, f.Table, f.Limit)
 	if err != nil {
 		return nil, fmt.Errorf("listing dead letters: %w", err)
 	}
-	return collect(rows, false)
+	return collect(rows)
 }
+
+// selectorWhere picks the rows a Selector names: the ids ($1, which may be null) or every row, and
+// of one function ($2) when it is set.
+const selectorWhere = `(cardinality(coalesce($1::bigint[], '{}')) = 0 or id = any($1))
+	and ($2 = '' or function_name = $2)`
 
 // Select implements DeadLetterStore.
 func (s *PGStore) Select(ctx context.Context, sel Selector, limit int) ([]DeadLetter, error) {
-	rows, err := s.db.Query(ctx, `select `+listColumns+`, payload from `+deadLetterTable+`
-		where (cardinality($1::bigint[]) = 0 or id = any($1)) and ($2 = '' or function_name = $2)
-		order by id limit $3`, nonNil(sel.IDs), sel.Function, limit)
+	rows, err := s.db.Query(ctx, `select `+listColumns+` from `+deadLetterTable+`
+		where `+selectorWhere+` order by id limit $3`, sel.IDs, sel.Function, limit)
 	if err != nil {
 		return nil, fmt.Errorf("selecting dead letters: %w", err)
 	}
-	return collect(rows, true)
+	return collect(rows)
 }
 
-// nonNil keeps a nil slice from reaching Postgres as a null array.
-func nonNil(ids []int64) []int64 {
-	if ids == nil {
-		return []int64{}
+// Payload implements DeadLetterStore.
+func (s *PGStore) Payload(ctx context.Context, id int64) (json.RawMessage, error) {
+	rows, err := s.db.Query(ctx, `select payload from `+deadLetterTable+` where id = $1`, id)
+	if err != nil {
+		return nil, fmt.Errorf("reading a dead letter's payload: %w", err)
 	}
-	return ids
+	defer rows.Close()
+	if !rows.Next() {
+		if err := rows.Err(); err != nil {
+			return nil, fmt.Errorf("reading a dead letter's payload: %w", err)
+		}
+		return nil, ErrDeadLetterGone
+	}
+	var payload json.RawMessage
+	if err := rows.Scan(&payload); err != nil {
+		return nil, fmt.Errorf("reading a dead letter's payload: %w", err)
+	}
+	return payload, nil
 }
 
 // collect reads every row and closes them.
-func collect(rows pgx.Rows, withPayload bool) ([]DeadLetter, error) {
+func collect(rows pgx.Rows) ([]DeadLetter, error) {
 	defer rows.Close()
-	var out []DeadLetter
+	out := []DeadLetter{}
 	for rows.Next() {
 		var d DeadLetter
-		dest := []any{&d.ID, &d.DeliveryID, &d.Function, &d.Event, &d.Schema, &d.Table, &d.Operation,
+		if err := rows.Scan(&d.ID, &d.DeliveryID, &d.Function, &d.Event, &d.Schema, &d.Table, &d.Operation,
 			&d.RowKeys, &d.TimeoutMs, &d.OnUnavailable, &d.Depth, &d.PayloadBytes, &d.PayloadDropped,
-			&d.Attempts, &d.LastError, &d.FirstFailedAt, &d.LastFailedAt}
-		if withPayload {
-			dest = append(dest, &d.Payload)
-		}
-		if err := rows.Scan(dest...); err != nil {
+			&d.Attempts, &d.LastError, &d.FirstFailedAt, &d.LastFailedAt); err != nil {
 			return nil, fmt.Errorf("reading a dead letter: %w", err)
 		}
 		out = append(out, d)
@@ -127,9 +135,7 @@ func (s *PGStore) Delete(ctx context.Context, sel Selector) (int64, error) {
 	if err := sel.Validate(); err != nil {
 		return 0, err
 	}
-	tag, err := s.db.Exec(ctx, `delete from `+deadLetterTable+`
-		where (cardinality($1::bigint[]) = 0 or id = any($1)) and ($2 = '' or function_name = $2)`,
-		nonNil(sel.IDs), sel.Function)
+	tag, err := s.db.Exec(ctx, `delete from `+deadLetterTable+` where `+selectorWhere, sel.IDs, sel.Function)
 	if err != nil {
 		return 0, fmt.Errorf("deleting dead letters: %w", err)
 	}

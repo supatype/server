@@ -2,8 +2,8 @@ package changelog
 
 import (
 	"context"
+	"errors"
 	"fmt"
-	"strings"
 	"sync"
 	"time"
 
@@ -26,12 +26,15 @@ type sender struct {
 	attempts int
 	backoff  func(attempt int) time.Duration
 	// dead receives a delivery whose attempts ran out. Nil keeps the old behaviour of logging it.
-	dead deadSink
+	dead DeadLetterStore
 }
 
 // AfterHookTimeout is how long the listener waits for a hook that declares no timeout of its own.
-// A hook that calls out to another service needs longer than the two seconds a before hook gets,
-// and the change log, unlike a request, has no caller waiting. Set a hook's `timeout` to change it.
+// A hook that calls out to another service needs longer than the two seconds (modelhooks.DefaultTimeout)
+// a request-path hook gets, and the change log, unlike a request, has no caller waiting. Set a hook's
+// `timeout` to change it. The listener's dispatcher is built with this as its default
+// (modelhooks.Dispatcher.WithDefaultTimeout), and attemptOnce holds a call to it as a second guard.
+// It is unrelated to modelhooks' afterHookTimeout, the 30 s bound on a request's whole after-phase.
 const AfterHookTimeout = 10 * time.Second
 
 // deadLetterWrite bounds saving one dead letter, so a stuck database cannot stall a worker.
@@ -81,7 +84,7 @@ func (s *sender) sendOne(ctx context.Context, d Delivery) {
 			return
 		}
 		var done bool
-		if reason, done = s.try(ctx, d, log); done {
+		if reason, done = attemptOnce(ctx, s.call, s.resolve, d, log); done {
 			return
 		}
 		log.WithFields(logrus.Fields{"attempt": attempt + 1, "reason": reason}).Warn("after hook did not answer")
@@ -108,24 +111,24 @@ func (s *sender) giveUp(ctx context.Context, d Delivery, reason string, log *log
 	log.Error("after hook gave up; the delivery is kept as a dead letter and can be replayed")
 }
 
-// try makes one call. done is true when the hook answered, whatever it said.
-func (s *sender) try(ctx context.Context, d Delivery, log *logrus.Entry) (string, bool) {
-	url, err := s.resolve(d.Function)
+// attemptOnce makes one call. done is true when the hook answered, whatever it said.
+func attemptOnce(ctx context.Context, call caller, resolve func(string) (string, error), d Delivery, log *logrus.Entry) (string, bool) {
+	url, err := resolve(d.Function)
 	if err != nil {
 		return fmt.Sprintf("resolving the function: %v", err), false
 	}
-	view := withDefaultTimeout(d.View)
 	// The limit is enforced here as well as by the dispatcher, so a caller that ignores it still
 	// cannot hold a worker past it.
-	callCtx, cancel := context.WithTimeout(ctx, view.Timeout())
+	limit := d.View.TimeoutOr(AfterHookTimeout)
+	callCtx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
-	outcome := s.call.Call(callCtx, url, d.Event, view, d.Body, d.Depth)
-	if ctx.Err() == nil && callCtx.Err() != nil {
-		outcome = modelhooks.Outcome{Kind: modelhooks.OutcomeUnavailable, Reason: callCtx.Err().Error()}
+	outcome := call.Call(callCtx, url, d.Event, d.View, d.Body, d.Depth)
+	if ctx.Err() == nil && errors.Is(callCtx.Err(), context.DeadlineExceeded) {
+		outcome = modelhooks.Outcome{Kind: modelhooks.OutcomeUnavailable, Reason: fmt.Sprintf("timed out after %dms", limit.Milliseconds())}
 	}
 	switch outcome.Kind {
 	case modelhooks.OutcomeUnavailable:
-		return describeFailure(outcome.Reason, view), false
+		return outcome.Reason, false
 	case modelhooks.OutcomeReject:
 		// The write is committed and cannot be undone, so a 4xx is only worth a line.
 		log.WithField("status", outcome.Status).Warn("after hook rejected, but the write already happened")
@@ -143,21 +146,4 @@ func sleep(ctx context.Context, d time.Duration) bool {
 	case <-ctx.Done():
 		return false
 	}
-}
-
-// withDefaultTimeout gives a hook with no timeout of its own the after-hook default.
-func withDefaultTimeout(v modelhooks.HookConfigView) modelhooks.HookConfigView {
-	if v.TimeoutMs <= 0 {
-		v.TimeoutMs = int(AfterHookTimeout / time.Millisecond)
-	}
-	return v
-}
-
-// describeFailure names a call that ran past its limit as a timeout, which the dispatcher reports
-// only as a context error.
-func describeFailure(reason string, v modelhooks.HookConfigView) string {
-	if strings.Contains(reason, "deadline exceeded") {
-		return fmt.Sprintf("timed out after %dms: %s", v.TimeoutMs, reason)
-	}
-	return reason
 }

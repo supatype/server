@@ -42,19 +42,32 @@ func (m *memStore) Save(_ context.Context, d DeadLetter) error {
 }
 
 func (m *memStore) List(_ context.Context, f ListFilter) ([]DeadLetter, error) {
-	return m.pick(Selector{Function: f.Function}, f.bounded().Limit, f.After), nil
+	return m.pick(Selector{Function: f.Function}, f.Limit, f.After), nil
 }
 
 func (m *memStore) Select(_ context.Context, s Selector, limit int) ([]DeadLetter, error) {
 	return m.pick(s, limit, 0), nil
 }
 
+func (m *memStore) Payload(_ context.Context, id int64) (json.RawMessage, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, l := range m.letters {
+		if l.ID == id {
+			return l.Payload, nil
+		}
+	}
+	return nil, ErrDeadLetterGone
+}
+
+// pick returns what the table would: no payloads, never nil.
 func (m *memStore) pick(s Selector, limit int, after int64) []DeadLetter {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	var out []DeadLetter
+	out := []DeadLetter{}
 	for _, l := range m.letters {
 		if l.ID > after && matches(l, s) && len(out) < limit {
+			l.Payload = nil
 			out = append(out, l)
 		}
 	}
@@ -184,18 +197,26 @@ func TestSenderDoesNotSaveWhenShutdownCutItShort(t *testing.T) {
 	}
 }
 
-// hangingCaller never answers until its context ends, and returns as though the hook proceeded.
-type hangingCaller struct{ limits chan time.Duration }
+// deliveryIDs returns n distinct delivery ids.
+func deliveryIDs(n int) []string {
+	ids := make([]string, n)
+	for i := range ids {
+		ids[i] = fmt.Sprintf("d%d", i)
+	}
+	return ids
+}
 
-func (h *hangingCaller) Call(ctx context.Context, _, _ string, cfg modelhooks.HookConfigView, _ []byte, _ int) modelhooks.Outcome {
-	h.limits <- cfg.Timeout()
-	<-ctx.Done()
-	return modelhooks.Outcome{Kind: modelhooks.OutcomeProceed}
+// assertLimit fails unless got, a time left on a call's deadline, is just under want.
+func assertLimit(t *testing.T, got, want time.Duration) {
+	t.Helper()
+	if got > want || got < want-5*time.Second {
+		t.Fatalf("want a limit of about %s, got %s", want, got)
+	}
 }
 
 func TestATimeoutCountsAsAFailedAttempt(t *testing.T) {
 	store := &memStore{}
-	c := &hangingCaller{limits: make(chan time.Duration, 8)}
+	c := blockingCaller{}
 	s := testSender(c, 1)
 	s.attempts, s.dead = 2, store
 	d := sampleDelivery("slow", "a")
@@ -214,15 +235,14 @@ func TestATimeoutCountsAsAFailedAttempt(t *testing.T) {
 }
 
 func TestAHookWithNoTimeoutGetsTheAfterHookDefault(t *testing.T) {
-	c := &hangingCaller{limits: make(chan time.Duration, 1)}
+	c := blockingCaller{started: make(chan struct{}, 1), deadlines: make(chan time.Duration, 1)}
 	s := testSender(c, 1)
 	s.attempts = 1
-	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	go func() { <-c.started; cancel() }()
 	_ = s.sendAll(ctx, []Delivery{sampleDelivery("fn", "a")})
-	if got := <-c.limits; got != AfterHookTimeout {
-		t.Fatalf("want the default %s, got %s", AfterHookTimeout, got)
-	}
+	assertLimit(t, <-c.deadlines, AfterHookTimeout)
 }
 
 func TestAnOversizePayloadIsRecordedWithoutIt(t *testing.T) {
@@ -310,11 +330,7 @@ func TestReplaySkipsAPayloadThatWasNotKept(t *testing.T) {
 }
 
 func TestReplayIsBoundedPerRequest(t *testing.T) {
-	var ids []string
-	for i := 0; i < MaxReplayBatch+5; i++ {
-		ids = append(ids, fmt.Sprintf("d%d", i))
-	}
-	svc, store := replayRig(t, &recordingCaller{}, ids...)
+	svc, store := replayRig(t, &recordingCaller{}, deliveryIDs(MaxReplayBatch+5)...)
 	report, err := svc.Replay(context.Background(), Selector{Function: "fn"})
 	if err != nil {
 		t.Fatal(err)
@@ -346,31 +362,28 @@ func TestDiscardRemovesTheSelection(t *testing.T) {
 }
 
 func TestReplayUsesTheHooksCurrentTimeout(t *testing.T) {
-	c := &hangingCaller{limits: make(chan time.Duration, 1)}
+	c := blockingCaller{started: make(chan struct{}, 1), deadlines: make(chan time.Duration, 1)}
 	svc, _ := replayRig(t, c, "d1")
-	svc.timeout = func(table, event string) int { return 45000 }
-	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
-	defer cancel()
-	_, _ = svc.Replay(ctx, Selector{Function: "fn"})
-	if got := <-c.limits; got != 45*time.Second {
-		t.Fatalf("a hook given more time since must get it on replay, got %s", got)
+	svc.hooks = func() map[string]modelhooks.TableHooksView {
+		return map[string]modelhooks.TableHooksView{"orders": {modelhooks.EventAfterChange: {TimeoutMs: 45000}}}
 	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() { <-c.started; cancel() }()
+	_, _ = svc.Replay(ctx, Selector{Function: "fn"})
+	assertLimit(t, <-c.deadlines, 45*time.Second)
 }
 
 func TestListIsOrderedAndBounded(t *testing.T) {
-	var ids []string
-	for i := 0; i < MaxListLimit+10; i++ {
-		ids = append(ids, fmt.Sprintf("d%d", i))
-	}
-	svc, _ := replayRig(t, &recordingCaller{}, ids...)
-	page, err := svc.List(context.Background(), ListFilter{Limit: 100000})
+	svc, _ := replayRig(t, &recordingCaller{}, deliveryIDs(MaxListLimit+10)...)
+	page, err := svc.List(context.Background(), ListFilter{Limit: 100000}.Bounded())
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(page) != MaxListLimit || page[0].ID != 1 || page[1].ID != 2 {
 		t.Fatalf("want %d oldest first, got %d", MaxListLimit, len(page))
 	}
-	next, _ := svc.List(context.Background(), ListFilter{After: page[len(page)-1].ID})
+	next, _ := svc.List(context.Background(), ListFilter{After: page[len(page)-1].ID}.Bounded())
 	if len(next) != 10 || next[0].ID != int64(MaxListLimit+1) {
 		t.Fatalf("the next page continues after the last id, got %d", len(next))
 	}

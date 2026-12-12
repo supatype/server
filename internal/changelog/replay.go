@@ -2,7 +2,6 @@ package changelog
 
 import (
 	"context"
-	"errors"
 	"fmt"
 
 	"github.com/supatype/server/internal/modelhooks"
@@ -35,29 +34,28 @@ type ReplayReport struct {
 
 // DeadLetters lists, replays and discards dead letters.
 type DeadLetters struct {
-	store DeadLetterStore
-	// run makes the calls, with the sender's timeout and failure wording.
-	run *sender
-	// timeout returns a hook's timeout as it is configured now, in milliseconds, or 0 for none. A
-	// hook replayed because it was too slow should get the longer limit that was set since.
-	timeout func(table, event string) int
+	store   DeadLetterStore
+	call    caller
+	resolve func(function string) (string, error)
+	// hooks returns the manifest's hooks as they are configured now. A hook replayed because it was
+	// too slow should get the longer limit that was set since. May be nil.
+	hooks func() map[string]modelhooks.TableHooksView
 }
 
-// NewDeadLetters builds the service. timeout may be nil.
-func NewDeadLetters(store DeadLetterStore, call caller, resolve func(string) (string, error), timeout func(table, event string) int) *DeadLetters {
-	return &DeadLetters{store: store, run: &sender{call: call, resolve: resolve}, timeout: timeout}
+// NewDeadLetters builds the service. hooks may be nil.
+func NewDeadLetters(store DeadLetterStore, call caller, resolve func(string) (string, error), hooks func() map[string]modelhooks.TableHooksView) *DeadLetters {
+	return &DeadLetters{store: store, call: call, resolve: resolve, hooks: hooks}
 }
 
-// List returns one page of dead letters, oldest first, without payloads.
+// List returns one page of dead letters, oldest first, without payloads. The filter's limit is read
+// as given: bound it first with ListFilter.Bounded.
 func (d *DeadLetters) List(ctx context.Context, f ListFilter) ([]DeadLetter, error) {
-	return d.store.List(ctx, f.bounded())
+	return d.store.List(ctx, f)
 }
 
-// Discard removes the selected dead letters and returns how many there were.
+// Discard removes the selected dead letters and returns how many there were. The selector is
+// validated at the boundary that read it, and again by the store before it deletes.
 func (d *DeadLetters) Discard(ctx context.Context, sel Selector) (int64, error) {
-	if err := sel.Validate(); err != nil {
-		return 0, err
-	}
 	return d.store.Delete(ctx, sel)
 }
 
@@ -66,7 +64,7 @@ func (d *DeadLetters) Discard(ctx context.Context, sel Selector) (int64, error) 
 // the attempt counted. At most MaxReplayBatch run. An error means the context ended or the store
 // failed, and the report holds what was done before it.
 func (d *DeadLetters) Replay(ctx context.Context, sel Selector) (ReplayReport, error) {
-	var report ReplayReport
+	report := ReplayReport{Results: []ReplayResult{}}
 	if err := sel.Validate(); err != nil {
 		return report, err
 	}
@@ -77,27 +75,37 @@ func (d *DeadLetters) Replay(ctx context.Context, sel Selector) (ReplayReport, e
 	if len(letters) > MaxReplayBatch {
 		letters, report.More = letters[:MaxReplayBatch], true
 	}
+	var hooks map[string]modelhooks.TableHooksView
+	if d.hooks != nil {
+		hooks = d.hooks()
+	}
 	for _, l := range letters {
 		if err := ctx.Err(); err != nil {
 			return report, err
 		}
-		report.Results = append(report.Results, d.replayOne(ctx, l))
+		report.Results = append(report.Results, d.replayOne(ctx, l, hooks))
 	}
 	return report, nil
 }
 
-// replayOne makes one attempt and settles the dead letter by the answer.
-func (d *DeadLetters) replayOne(ctx context.Context, l DeadLetter) ReplayResult {
+// replayOne makes one attempt and settles the dead letter by the answer. The payload is read just
+// before the call, so a replay holds one payload at a time.
+func (d *DeadLetters) replayOne(ctx context.Context, l DeadLetter, hooks map[string]modelhooks.TableHooksView) ReplayResult {
 	res := ReplayResult{ID: l.ID, DeliveryID: l.DeliveryID}
-	if l.Payload == nil {
+	if l.PayloadDropped {
 		res.Status, res.Error = ReplaySkipped, "the payload was too large to keep; discard this one"
 		return res
 	}
-	reason, done := d.run.try(ctx, d.delivery(l), Log())
+	payload, err := d.store.Payload(ctx, l.ID)
+	if err != nil {
+		res.Status, res.Error = ReplaySkipped, fmt.Sprintf("the payload could not be read: %v", err)
+		return res
+	}
+	reason, done := attemptOnce(ctx, d.call, d.resolve, delivery(l, payload, hooks), Log())
 	if !done {
 		res.Status, res.Error = ReplayFailed, reason
 		if err := d.store.RecordFailure(ctx, l.ID, reason); err != nil {
-			res.Error = errors.Join(errors.New(reason), err).Error()
+			res.Error = fmt.Sprintf("%s (and the attempt could not be counted: %v)", reason, err)
 		}
 		return res
 	}
@@ -110,16 +118,14 @@ func (d *DeadLetters) replayOne(ctx context.Context, l DeadLetter) ReplayResult 
 
 // delivery rebuilds the call the dead letter stands for, with the hook's current timeout if it has
 // one and the stored one otherwise.
-func (d *DeadLetters) delivery(l DeadLetter) Delivery {
+func delivery(l DeadLetter, payload []byte, hooks map[string]modelhooks.TableHooksView) Delivery {
 	view := modelhooks.HookConfigView{TimeoutMs: l.TimeoutMs, OnUnavailable: l.OnUnavailable}
-	if d.timeout != nil {
-		if ms := d.timeout(l.Table, l.Event); ms > 0 {
-			view.TimeoutMs = ms
-		}
+	if ms := hooks[l.Table][l.Event].TimeoutMs; ms > 0 {
+		view.TimeoutMs = ms
 	}
 	return Delivery{
 		Event: l.Event, Function: l.Function, View: view, Depth: l.Depth,
-		DeliveryID: l.DeliveryID, Body: l.Payload,
+		DeliveryID: l.DeliveryID, Body: payload,
 		Schema: l.Schema, Table: l.Table, Operation: l.Operation,
 	}
 }

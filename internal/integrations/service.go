@@ -358,7 +358,7 @@ func (s *Service) handout(w http.ResponseWriter, r *http.Request) {
 		rd, ok := pacer.Budgets().Reading(integration, tenant)
 		return connections.BudgetReading{Remaining: rd.Remaining, UpdatedAt: rd.UpdatedAt}, ok
 	}
-	connections.HandoutHandler(manager, s.serviceKey, connections.WithBudget(budget)).ServeHTTP(w, r)
+	connections.HandoutHandler(manager, s.serviceKey, connections.WithBudget(budget), connections.WithRenewer(manager.RenewTenant)).ServeHTTP(w, r)
 }
 
 // admit writes the 503 and returns false when the feature cannot answer.

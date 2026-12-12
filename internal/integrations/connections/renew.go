@@ -142,7 +142,7 @@ func (m *Manager) RenewDue(ctx context.Context) (RenewReport, error) {
 	var errs []error
 	for _, name := range names {
 		it := set.Integrations[name]
-		if it.Connection == nil || it.Connection.Renew == nil || it.Connection.Obtain == "static" {
+		if !renewable(it) {
 			continue
 		}
 		part, err := m.renewIntegration(ctx, it)
@@ -155,6 +155,39 @@ func (m *Manager) RenewDue(ctx context.Context) (RenewReport, error) {
 		}
 	}
 	return report, errors.Join(errs...)
+}
+
+// renewable says whether an integration has stored keys that can be renewed.
+func renewable(it spec.Integration) bool {
+	return it.Connection != nil && it.Connection.Renew != nil && it.Connection.Obtain != "static"
+}
+
+// ErrRenewalFailed is what RenewTenant returns when the renewal could not finish and will be tried
+// again later. It carries no cause: that may name the outside service's reply.
+var ErrRenewalFailed = errors.New("connections: renewal failed")
+
+// RenewTenant renews one tenant's stored key now, the way the periodic pass would: under the same
+// row lock, with the same backoff, and only when the key is within its renewal margin. A key that is
+// not due, is being renewed by another replica, or is waiting out a backoff is left as stored and
+// nil is returned, because the key still works. An integration with nothing to renew is also nil.
+// ErrNeedsReauth means the renewal was refused for good; ErrRenewalFailed means it failed and will
+// be retried.
+func (m *Manager) RenewTenant(ctx context.Context, integration, tenant string) error {
+	set := m.set()
+	if set == nil {
+		return nil
+	}
+	it, ok := set.Integration(integration)
+	if !ok || !renewable(it) {
+		return nil
+	}
+	switch m.renewOne(ctx, it, tenant) {
+	case outcomeReauth:
+		return ErrNeedsReauth
+	case outcomeRetrying:
+		return ErrRenewalFailed
+	}
+	return nil
 }
 
 func (m *Manager) renewIntegration(ctx context.Context, it spec.Integration) (RenewReport, error) {

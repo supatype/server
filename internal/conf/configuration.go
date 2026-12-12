@@ -510,6 +510,11 @@ type GlobalConfiguration struct {
 	// configuration (SUPATYPE_AUTH_SETTINGS_VERSION). Zero where nothing stamps one. The
 	// settings endpoint reports it so a caller can tell a reload picked the new file up.
 	AuthSettingsVersion int64 `json:"auth_settings_version" split_words:"true"`
+
+	// TrustedTokenIssuers lists the outside token issuers whose tokens the token_exchange grant
+	// swaps for a session. Set via SUPATYPE_TRUSTED_TOKEN_ISSUERS as a JSON array. Empty refuses
+	// the grant.
+	TrustedTokenIssuers TrustedTokenIssuers `json:"trusted_token_issuers" split_words:"true"`
 }
 
 type CORSConfiguration struct {
@@ -1514,6 +1519,7 @@ func (c *GlobalConfiguration) Validate() error {
 		&c.Hook,
 		&c.OAuthServer,
 		&c.JWT.Keys,
+		&c.TrustedTokenIssuers,
 	}
 
 	for _, validatable := range validatables {

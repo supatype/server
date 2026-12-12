@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"strings"
 )
 
 // Size limits for an inbound event body.
@@ -71,6 +72,9 @@ func (it Integration) templates() []string {
 		}
 		if c.Renew != nil {
 			out = append(out, literalValues(c.Renew.Form)...)
+		}
+		if c.Session != nil {
+			out = append(out, c.Session.Request.Path)
 		}
 	}
 	return out
@@ -203,6 +207,38 @@ func (c *Connection) validate() error {
 	}
 	if c.Budget != nil && !slices.Contains(budgetStyles, c.Budget.Style) {
 		return fmt.Errorf("connection.budget: unknown style %q", c.Budget.Style)
+	}
+	return c.Session.validate()
+}
+
+// SessionClaimPrefix starts every key of a session's claims: the values land in app_metadata only.
+const SessionClaimPrefix = "app_metadata."
+
+func (s *Session) validate() error {
+	if s == nil {
+		return nil
+	}
+	if s.Request.Path == "" {
+		return errors.New("connection.session.request.path is empty")
+	}
+	switch strings.ToUpper(s.Request.Method) {
+	case "", "GET", "POST":
+	default:
+		return fmt.Errorf("connection.session.request.method %q is not GET or POST", s.Request.Method)
+	}
+	if _, err := Placeholders(s.Request.Path); err != nil {
+		return fmt.Errorf("connection.session.request.path: %w", err)
+	}
+	if len(s.Claims) == 0 {
+		return errors.New("connection.session names no claims")
+	}
+	for claim, path := range s.Claims {
+		if !strings.HasPrefix(claim, SessionClaimPrefix) || len(claim) == len(SessionClaimPrefix) {
+			return fmt.Errorf("connection.session.claims: %q must be %s<name>", claim, SessionClaimPrefix)
+		}
+		if path == "" {
+			return fmt.Errorf("connection.session.claims: %q has no path", claim)
+		}
 	}
 	return nil
 }

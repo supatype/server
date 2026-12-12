@@ -118,6 +118,15 @@ type Connection struct {
 	BaseURL  string        `json:"baseUrl"`
 	Apply    Apply         `json:"apply"`
 	Budget   *Budget       `json:"budget,omitempty"`
+	Session  *Session      `json:"session,omitempty"`
+}
+
+// Session is a lookup made once after a sign-in, with the tenant's stored key, to learn values the
+// sign-in token does not carry. Each Claims key names a field of the user's app_metadata
+// ("app_metadata.<name>") and each value is the path in the answer that holds it.
+type Session struct {
+	Request RequestSpec       `json:"request"`
+	Claims  map[string]string `json:"claims"`
 }
 
 // ErasureRule is what an erasure topic does. Exactly one field is set.
@@ -165,6 +174,8 @@ type RequestSpec struct {
 	Path      string                     `json:"path"`
 	GraphQL   string                     `json:"graphql,omitempty"`
 	Variables map[string]json.RawMessage `json:"variables,omitempty"`
+	// Body is a JSON body sent as it is when GraphQL is empty.
+	Body json.RawMessage `json:"body,omitempty"`
 }
 
 // PageSpec says how a listing is paged. Which fields are set depends on Style.

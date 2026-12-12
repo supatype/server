@@ -3,6 +3,7 @@ package auth
 import (
 	"net/http"
 	"regexp"
+	"sync"
 	"time"
 
 	"github.com/rs/cors"
@@ -21,6 +22,7 @@ import (
 	"github.com/supatype/server/internal/auth/provider"
 	"github.com/supatype/server/internal/auth/storage"
 	"github.com/supatype/server/internal/auth/tokens"
+	"github.com/supatype/server/internal/auth/trustedtoken"
 	"github.com/supatype/server/internal/conf"
 	"github.com/supatype/server/internal/observability"
 	"github.com/supatype/server/internal/stff"
@@ -47,6 +49,18 @@ type API struct {
 	tokenService *tokens.Service
 	mailer       mailer.Mailer
 	oidcCache    *provider.OIDCProviderCache
+	// trustedTokens checks the tokens of the trusted outside issuers. It is built from the
+	// configuration, so a reload builds a new one.
+	trustedTokens *trustedtoken.Verifier
+	// trustedKeys holds the issuers' fetched key sets. A reload carries it over (WithTrustedTokenKeys).
+	trustedKeys *trustedtoken.KeyCache
+	// keyObtainer fetches an integration's connection key at sign-in. Nil when none is wired.
+	keyObtainer KeyObtainer
+	// issuerSource supplies trusted issuers from integration definitions. Nil when none is wired.
+	issuerSource IssuerSource
+	// warnedIssuers holds the names already warned about for being set twice, so a request does not
+	// repeat the warning.
+	warnedIssuers sync.Map
 
 	// overrideTime can be used to override the clock used by handlers. Should only be used in tests!
 	overrideTime func() time.Time
@@ -101,6 +115,10 @@ func NewAPIWithVersion(globalConfig *conf.GlobalConfiguration, db *storage.Conne
 	for _, o := range opt {
 		o.apply(api)
 	}
+	if api.trustedKeys == nil {
+		api.trustedKeys = trustedtoken.NewKeyCache(nil, nil)
+	}
+	api.trustedTokens = trustedtoken.NewVerifier(globalConfig.TrustedTokenIssuers, api.trustedKeys, api.Now)
 	if api.limiterOpts == nil {
 		api.limiterOpts = NewLimiterOptions(globalConfig)
 	}

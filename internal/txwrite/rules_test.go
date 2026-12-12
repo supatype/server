@@ -1,0 +1,81 @@
+package txwrite
+
+import (
+	"net/http"
+	"testing"
+
+	"github.com/jackc/pgx/v5/pgconn"
+)
+
+const (
+	conflictDetail  = `{"code":"version_conflict","table":"interface","key":"7","expected":"1.0.1","current":"1.0.2"}`
+	immutableDetail = `{"code":"immutable_column","table":"interface","column":"organization_id"}`
+	inheritDetail   = `{"code":"inherit_mismatch","table":"interface_field","column":"organization_id"}`
+)
+
+// The DETAIL code decides, whatever the SQLSTATE: the engine's PostgREST pin may not honour PT codes, and
+// the other two rules share 42501 with a plain permission refusal.
+func TestWriteRulesAreDecidedByTheDetailCodeNotTheSQLState(t *testing.T) {
+	for name, tc := range map[string]struct {
+		pg     pgconn.PgError
+		status int
+		code   string
+		column string
+	}{
+		"a stale save at PT409":         {pgconn.PgError{Code: "PT409", Message: "version_conflict", Detail: conflictDetail}, 409, CodeVersionConflict, ""},
+		"a stale save at another state": {pgconn.PgError{Code: "P0001", Message: "version_conflict", Detail: conflictDetail}, 409, CodeVersionConflict, ""},
+		"a fixed column":                {pgconn.PgError{Code: "42501", Message: "column cannot be changed", Detail: immutableDetail}, 403, CodeImmutableColumn, "organization_id"},
+		"a tenant that does not match":  {pgconn.PgError{Code: "42501", Message: "must match", Detail: inheritDetail}, 403, CodeInheritMismatch, "organization_id"},
+		"a fixed column at a odd state": {pgconn.PgError{Code: "P0001", Message: "m", Detail: immutableDetail}, 403, CodeImmutableColumn, "organization_id"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := MapError(&tc.pg, "7", "")
+			if e.Status != tc.status || e.Code != tc.code || e.Column != tc.column {
+				t.Fatalf("answer = %+v, want %d %s on %q", e, tc.status, tc.code, tc.column)
+			}
+		})
+	}
+}
+
+func TestAPlainPermissionRefusalStaysForbidden(t *testing.T) {
+	for _, detail := range []string{"", "not json", `{"code":"something_else"}`, `{"code":"version_conflict"`} {
+		e := MapError(&pgconn.PgError{Code: "42501", Message: "permission denied", Detail: detail}, "", "")
+		if e.Status != http.StatusForbidden || e.Code != CodeForbidden {
+			t.Errorf("detail %q: %+v, want 403 forbidden", detail, e)
+		}
+	}
+}
+
+func TestAVersionConflictNamesBothVersions(t *testing.T) {
+	e := MapError(&pgconn.PgError{Code: "PT409", Message: "version_conflict", Detail: conflictDetail}, "", "")
+	body := e.RuleBody()
+	want := map[string]string{
+		"code": "version_conflict", "message": "The record changed since it was read.",
+		"expected_version": "1.0.1", "current_version": "1.0.2",
+	}
+	if len(body) != len(want) {
+		t.Fatalf("body = %v, want %v", body, want)
+	}
+	for k, v := range want {
+		if body[k] != v {
+			t.Errorf("%s = %q, want %q", k, body[k], v)
+		}
+	}
+}
+
+func TestAFixedColumnAnswerRepeatsTheDatabasesMessage(t *testing.T) {
+	e := MapError(&pgconn.PgError{Code: "42501", Message: `column "organization_id" of "public.interface" cannot be changed after the row is created`, Detail: immutableDetail}, "", "")
+	body := e.RuleBody()
+	if body["code"] != CodeImmutableColumn || body["column"] != "organization_id" || body["message"] != `column "organization_id" of "public.interface" cannot be changed after the row is created` {
+		t.Errorf("body = %v", body)
+	}
+	if _, has := body["expected_version"]; has {
+		t.Errorf("a column answer names no version: %v", body)
+	}
+}
+
+func TestSetLocalIsOneStatementOfSetConfigs(t *testing.T) {
+	if got := settingsSQL(2); got != "SELECT pg_catalog.set_config($1, $2, true), pg_catalog.set_config($3, $4, true)" {
+		t.Errorf("sql = %s", got)
+	}
+}

@@ -46,6 +46,14 @@ type nestedBody struct {
 	Key      map[string]json.RawMessage `json:"key"`
 	Record   map[string]json.RawMessage `json:"record"`
 	Children map[string]nestedLists     `json:"children"`
+
+	VersionBump     string `json:"version_bump"`
+	ChangeSummary   string `json:"change_summary"`
+	ExpectedVersion string `json:"expected_version"`
+}
+
+func (b nestedBody) versions() versionSettings {
+	return versionSettings{bump: b.VersionBump, summary: b.ChangeSummary, expected: b.ExpectedVersion}
 }
 
 // nestedRelation is one declared relation the call writes, with the child model it resolved to.
@@ -68,6 +76,8 @@ type nestedCall struct {
 	keyText map[string]string
 	record  map[string]json.RawMessage
 	rels    []nestedRelation
+	// versions are the version settings the body carried, checked.
+	versions versionSettings
 }
 
 func (r nestedRelation) size() int {
@@ -108,7 +118,10 @@ func readNestedWith(r *http.Request, rules nestedRules, restSchema, table string
 	if ref := rules.mayWrite(); ref != nil {
 		return nil, ref
 	}
-	call := &nestedCall{rules: rules, op: body.Op, parent: parent, key: body.Key, record: body.Record}
+	if ref := checkVersionSettings(body.versions(), rules, parent.Versions); ref != nil {
+		return nil, ref
+	}
+	call := &nestedCall{rules: rules, op: body.Op, parent: parent, key: body.Key, record: body.Record, versions: body.versions()}
 	if ref := call.readKey(); ref != nil {
 		return nil, ref
 	}
@@ -197,8 +210,11 @@ func resolveRelation(restSchema string, c *nestedCall, name string, lists nested
 		schema = restSchema
 	}
 	model, ok := c.rules.model(schema, link.Table)
-	rel := nestedRelation{name: name, link: link, model: model, lists: lists, keyCols: link.KeyColumns(model.Key)}
-	if !ok || model.Drafts || len(rel.keyCols) == 0 || len(link.ForeignKey) == 0 || len(link.ForeignKey) != len(link.References) {
+	rel := nestedRelation{name: name, link: link, model: model, lists: lists, keyCols: childKeyColumns(link, model)}
+	if !ok || model.Drafts || (len(rel.keyCols) == 0 && !link.IsHasOne()) || len(link.ForeignKey) == 0 || len(link.ForeignKey) != len(link.References) {
+		return nestedRelation{}, refuse
+	}
+	if link.IsHasOne() && (!c.rules.hasOne() || len(lists.Delete) > 0) {
 		return nestedRelation{}, refuse
 	}
 	if c.op == opCreate && (len(lists.Update) > 0 || len(lists.Delete) > 0) {
@@ -213,6 +229,15 @@ func resolveRelation(restSchema string, c *nestedCall, name string, lists nested
 		return nestedRelation{}, refuse
 	}
 	return rel, nil
+}
+
+// childKeyColumns are the child columns that name one child under its parent. A has-one is named by the
+// parent alone, so it has none: its row is found by the foreign key, whatever key the child table has.
+func childKeyColumns(link proxy.AppMCPChild, model proxy.AppMCPModel) []string {
+	if link.IsHasOne() {
+		return nil
+	}
+	return link.KeyColumns(model.Key)
 }
 
 // check holds the call's rows to the caps, the fields and the one-key-once rule. It runs before any
@@ -280,7 +305,7 @@ func (r nestedRelation) checkFields(rules nestedRules) *appRefusal {
 func (r nestedRelation) checkNamed(rules nestedRules) *appRefusal {
 	for _, e := range r.lists.Update {
 		fields := r.fieldsOf(e)
-		if _, ok := scalarKey(e, r.keyCols); !ok || len(fields) == 0 {
+		if _, ok := scalarKey(e, r.keyCols); (!ok && !r.link.IsHasOne()) || len(fields) == 0 {
 			return invalidBody()
 		}
 		if ref := rules.unwritable(r.model, fields); ref != nil {

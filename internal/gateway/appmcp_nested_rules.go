@@ -20,6 +20,10 @@ type nestedRules interface {
 	unwritable(m proxy.AppMCPModel, rows ...map[string]json.RawMessage) *appRefusal
 	// mayWrite refuses a caller that may not write, nil when it may.
 	mayWrite() *appRefusal
+	// hasOne says whether a has-one relation may be written through this route.
+	hasOne() bool
+	// versionSettings says whether the body may carry version_bump, change_summary and expected_version.
+	versionSettings() bool
 }
 
 // mcpRules are the app MCP's rules: the exposure the developer declared in mcp_app with the runtime
@@ -40,6 +44,11 @@ func (m mcpRules) unwritable(model proxy.AppMCPModel, rows ...map[string]json.Ra
 }
 
 func (m mcpRules) mayWrite() *appRefusal { return requireWrite(m.scopes) }
+
+// The app MCP offers lists only, and a version has no place in its tools: the CLI refuses a model that
+// sets mcp.children beside a has-one child, and the route holds to the same.
+func (mcpRules) hasOne() bool          { return false }
+func (mcpRules) versionSettings() bool { return false }
 
 // modelRules are the rules of an ordinary caller, read from the route manifest's models map. A model is
 // open to whatever its own table's rules let the signed-in user do, as a REST write of it would be, so
@@ -70,6 +79,9 @@ func (modelRules) unwritable(proxy.AppMCPModel, ...map[string]json.RawMessage) *
 
 func (modelRules) mayWrite() *appRefusal { return nil }
 
+func (modelRules) hasOne() bool          { return true }
+func (modelRules) versionSettings() bool { return true }
+
 // modelOf is a models map entry as the shared nested code reads a model. It has no schema, so the table
 // is in the profile schema of the request, as every model of the map is.
 func modelOf(name string, meta proxy.ModelMeta) proxy.AppMCPModel {
@@ -79,6 +91,6 @@ func modelOf(name string, meta proxy.ModelMeta) proxy.AppMCPModel {
 	}
 	return proxy.AppMCPModel{
 		Model: name, Table: meta.TableName(name), Operations: nestedOps, Key: slices.Clone(meta.KeyColumns()),
-		Fields: fields, Versions: meta.Versions, Drafts: meta.Drafts, Children: meta.Children,
+		Fields: fields, Versions: meta.Versioned(), Drafts: meta.Drafts, Children: meta.Children,
 	}
 }

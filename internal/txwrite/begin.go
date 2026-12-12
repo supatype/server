@@ -88,6 +88,19 @@ func (t *Tx) SetWrite(ctx context.Context, method, path string) error {
 	return err
 }
 
+// SetLocal puts transaction-local settings in place, in one statement. It does nothing for none.
+func (t *Tx) SetLocal(ctx context.Context, settings []Setting) error {
+	if len(settings) == 0 {
+		return nil
+	}
+	list := make([]setting, len(settings))
+	for i, s := range settings {
+		list[i] = setting{s.Name, s.Value}
+	}
+	_, err := t.tx.Exec(ctx, settingsSQL(len(list)), settingsArgs(list)...)
+	return err
+}
+
 // Close rolls back what is still open and returns the connection. A connection whose transaction did
 // not end cleanly is destroyed, not returned.
 func (t *Tx) Close() {

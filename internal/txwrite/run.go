@@ -89,6 +89,9 @@ func (e *Executor) transact(ctx context.Context, id Identity, plan Plan, works [
 
 	tctx, cancel := context.WithTimeout(ctx, maxTxTime)
 	defer cancel()
+	if err := tx.SetLocal(tctx, plan.Settings); err != nil {
+		return nil, e.mapErr(err, "", own)
+	}
 	if plan.Guard != nil {
 		if err := plan.Guard(tctx, tx.Pgx()); err != nil {
 			return nil, e.mapErr(err, "", own)

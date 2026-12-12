@@ -37,6 +37,8 @@ type Deps struct {
 	DSN string
 	// ServiceRoleKey returns the project's service role key, for the routes that require it.
 	ServiceRoleKey func() string
+	// Schema is the Postgres schema the model tables live in (config SQLSchema). Empty means public.
+	Schema string
 	// PerTenant is true when one process answers for many projects. One service cannot follow many
 	// databases, so the feature is off there, as it is for the after-hook listener.
 	PerTenant bool
@@ -312,8 +314,8 @@ func (s *Service) Handler() http.Handler {
 	mux.HandleFunc("POST /events/v1/{integration}", s.eventsRoute())
 	mux.HandleFunc("POST /integrations/v1/connections/{integration}/key", s.handout)
 	mux.HandleFunc("POST /integrations/v1/events/replay", s.stub("S7", true))
-	mux.HandleFunc("POST /erasure/v1/subject", s.stub("S10", true))
-	mux.HandleFunc("POST /erasure/v1/tenant", s.stub("S10", true))
+	mux.HandleFunc("POST /erasure/v1/subject", s.erasureRoute)
+	mux.HandleFunc("POST /erasure/v1/tenant", s.erasureRoute)
 	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found", "no such integrations route")
 	})

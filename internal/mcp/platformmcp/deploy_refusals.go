@@ -34,6 +34,8 @@ var deployAdvice = map[string]string{
 	"not_a_draft":           "That id is not an open draft. It may be published already: stage the files again for a new draft.",
 	"not_publishable":       "That deployment cannot be used as it is now. Stage the files again and publish the new draft.",
 	"blobs_missing":         "Some stored files are gone. Stage the draft's files again.",
+	"precompressed_refused": "A file ending .br or .gz cannot be sent here: it would be served in place of the file without that ending. Send the plain file; the site is compressed for the visitor.",
+	"precompressed_sibling": "A file you changed has a .br or .gz file beside it that visitors would be sent instead. Call stage_site_files with the draft id and remove listing those files, then call publish_site again.",
 	"invalid_path":          "A file path was refused: use relative paths under the site root, with no .. segments and no .env files.",
 	"site_file_too_large":   "A file is over 3 MiB. Ask the user to deploy this site from the CLI.",
 	"site_too_large":        "The site is over 20 MiB or the tier's limit. Ask the user to deploy it from the CLI.",
@@ -45,7 +47,6 @@ var deployAdvice = map[string]string{
 	"pointer_not_pushed":    "The new site is recorded but is not serving yet. Call again with the same arguments to retry.",
 	"retry":                 "A stored file was cleaned up while the call ran. Send the same call again.",
 	"too_many_drafts":       "This environment already has 3 open drafts. Publish one of them, or call stage_site_files with a draft id to add to one; an unpublished draft expires an hour after its last call.",
-	"precompressed_refused": "A file ending .br or .gz cannot be sent here: it would be served in place of the file without that ending. Send the plain file; the site is compressed for the visitor.",
 }
 
 // deployRefusalBody is a deploy route's refusal: a code, a message, and for a failed compile where.

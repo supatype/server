@@ -29,6 +29,7 @@ var dataPlaneRules = []proxyRule{
 	{http.MethodPatch, "/rest/v1/posts?id=eq.1", true, true, true},
 	{http.MethodDelete, "/rest/v1/posts?id=eq.1", true, true, true},
 	{http.MethodPost, "/rest/v1/rpc/db_stats", true, true, true},
+	{http.MethodPost, "/nested/v1/posts", true, true, true},
 	{http.MethodPost, "/graphql/v1", true, true, true},
 	{http.MethodGet, "/storage/v1/object/media/a.png", true, true, true},
 	{http.MethodPost, "/storage/v1/object/media/a.png", true, true, true},

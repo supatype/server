@@ -8,6 +8,7 @@ import (
 	jwt "github.com/golang-jwt/jwt/v5"
 	"github.com/supatype/server/internal/config"
 	"github.com/supatype/server/internal/data"
+	"github.com/supatype/server/internal/proxy"
 	"github.com/supatype/server/internal/studiobootstrap"
 	"github.com/supatype/server/internal/studioctx"
 	"github.com/supatype/server/internal/studiomembers"
@@ -68,6 +69,9 @@ type Config struct {
 	// proxy's own checks stand down (write_guard.go). Nil reads the pushed schema's marker
 	// through Resources; with no database either, the answer is no.
 	DatabaseGuard func(ctx context.Context) (bool, bool)
+	// Manifest is the route manifest of the request's project. The write guard reads it to resolve the
+	// child tables a nested write names (write_guard_nested.go). Nil means a nested write cannot be checked.
+	Manifest func(*http.Request) *proxy.RouteManifest
 }
 
 // StudioRoleLookup returns the Studio role recorded for a user id. The second

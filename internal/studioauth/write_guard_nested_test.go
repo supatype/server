@@ -1,0 +1,143 @@
+package studioauth
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"testing"
+
+	"github.com/supatype/server/internal/proxy"
+	"github.com/supatype/server/internal/studiobootstrap"
+)
+
+// These pin that a nested write through the Studio proxy (POST /nested/v1/{table}) meets the same
+// protected-column rules as a REST write, for the parent and for every child table it names.
+
+var nestedManifest = &proxy.RouteManifest{Models: map[string]proxy.ModelMeta{
+	"todo": {Children: []proxy.AppMCPChild{{
+		Field: "items", Table: "todo_item", ForeignKey: []string{"todo_id"}, References: []string{"id"},
+		Ops: []string{"create", "update", "delete"},
+	}}},
+	"todo_item": {},
+}}
+
+var nestedTables = map[string]studiobootstrap.TableProtection{
+	"todo":      todoProtection,
+	"todo_item": {Owners: []string{"created_by"}, Keys: []string{"id"}, KeyGenerated: true, Managed: []string{"created_at"}},
+}
+
+func nestedConfig(role string, manifest *proxy.RouteManifest) Config {
+	cfg := guardConfig(role)
+	cfg.WriteProtection = func(context.Context) (map[string]studiobootstrap.TableProtection, bool) {
+		return nestedTables, true
+	}
+	cfg.Manifest = func(*http.Request) *proxy.RouteManifest { return manifest }
+	return cfg
+}
+
+func sendNested(t *testing.T, up *guardUpstream, cfg Config, body string) int {
+	t.Helper()
+	return guardSendConfig(t, up, cfg, "", http.MethodPost, "/nested/v1/todo", body, func(*http.Request) {}).Code
+}
+
+func forwardedNested(t *testing.T, up *guardUpstream) map[string]json.RawMessage {
+	t.Helper()
+	w := up.writes()
+	if len(w) != 1 {
+		t.Fatalf("want one forwarded write, got %d (%v)", len(w), up.calls)
+	}
+	var call map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(w[0].body), &call); err != nil {
+		t.Fatalf("forwarded body %q: %v", w[0].body, err)
+	}
+	return call
+}
+
+func TestNestedCreateGuardsTheParentAndEveryChild(t *testing.T) {
+	up := &guardUpstream{}
+	body := `{"op":"create","record":{"title":"x","created_by":"someone-else","created_at":"2001-01-01T00:00:00Z"},` +
+		`"children":{"items":{"create":[{"name":"a","created_by":"x","created_at":"2001"},{"name":"b","id":"y"}]}}}`
+	if code := sendNested(t, up, nestedConfig("editor", nestedManifest), body); code != http.StatusOK {
+		t.Fatalf("got %d", code)
+	}
+	call := forwardedNested(t, up)
+	var record map[string]any
+	_ = json.Unmarshal(call["record"], &record)
+	if record["created_by"] != guardCaller || record["created_at"] != nil || record["title"] != "x" {
+		t.Errorf("parent not guarded: %v", record)
+	}
+	var children map[string]struct{ Create []map[string]any }
+	_ = json.Unmarshal(call["children"], &children)
+	rows := children["items"].Create
+	if len(rows) != 2 {
+		t.Fatalf("children: %v", children)
+	}
+	for _, row := range rows {
+		if row["created_by"] != guardCaller || row["created_at"] != nil || row["id"] != nil {
+			t.Errorf("child not guarded: %v", row)
+		}
+	}
+}
+
+func TestNestedUpdateRefusesAChangedProtectedColumnOnAChild(t *testing.T) {
+	up := &guardUpstream{rows: `[{"created_by":"owner-1"}]`}
+	body := `{"op":"update","key":{"id":"p1"},"record":{"title":"x"},` +
+		`"children":{"items":{"update":[{"id":"c1","created_by":"someone-else"}]}}}`
+	if code := sendNested(t, up, nestedConfig("editor", nestedManifest), body); code != http.StatusBadRequest {
+		t.Fatalf("got %d", code)
+	}
+	if len(up.writes()) != 0 {
+		t.Errorf("a refused write was forwarded: %v", up.calls)
+	}
+}
+
+func TestNestedUpdateRefusesAChangedProtectedColumnOnTheParent(t *testing.T) {
+	up := &guardUpstream{rows: `[{"created_by":"owner-1"}]`}
+	body := `{"op":"update","key":{"id":"p1"},"record":{"created_by":"someone-else"},"children":{"items":{"delete":[{"id":"c1"}]}}}`
+	if code := sendNested(t, up, nestedConfig("editor", nestedManifest), body); code != http.StatusBadRequest {
+		t.Fatalf("got %d", code)
+	}
+	if len(up.writes()) != 0 {
+		t.Errorf("a refused write was forwarded: %v", up.calls)
+	}
+}
+
+func TestNestedUpdatePassesAnUnchangedProtectedColumn(t *testing.T) {
+	up := &guardUpstream{rows: `[{"created_by":"owner-1","id":"c1"}]`}
+	body := `{"op":"update","key":{"id":"p1"},"record":{"title":"x"},` +
+		`"children":{"items":{"update":[{"id":"c1","created_by":"owner-1","name":"n"}]}}}`
+	if code := sendNested(t, up, nestedConfig("editor", nestedManifest), body); code != http.StatusOK {
+		t.Fatalf("got %d", code)
+	}
+}
+
+func TestNestedRefusesWhatItCannotResolve(t *testing.T) {
+	cases := map[string]struct {
+		manifest *proxy.RouteManifest
+		body     string
+	}{
+		"no manifest":      {nil, `{"op":"create","record":{},"children":{"items":{"create":[{}]}}}`},
+		"unknown relation": {nestedManifest, `{"op":"create","record":{},"children":{"nope":{"create":[{}]}}}`},
+		"unknown child table": {&proxy.RouteManifest{Models: map[string]proxy.ModelMeta{
+			"todo": nestedManifest.Models["todo"],
+		}}, `{"op":"create","record":{},"children":{"items":{"create":[{}]}}}`},
+		"not an object": {nestedManifest, `[1]`},
+	}
+	for name, c := range cases {
+		up := &guardUpstream{}
+		if code := sendNested(t, up, nestedConfig("editor", c.manifest), c.body); code < 400 {
+			t.Errorf("%s: got %d", name, code)
+		}
+		if len(up.writes()) != 0 {
+			t.Errorf("%s: forwarded %v", name, up.calls)
+		}
+	}
+}
+
+func TestNestedIsRefusedForARoleThatCannotWrite(t *testing.T) {
+	up := &guardUpstream{}
+	body := `{"op":"create","record":{},"children":{"items":{"create":[{}]}}}`
+	if code := sendNested(t, up, nestedConfig("viewer", nestedManifest), body); code != http.StatusForbidden {
+		t.Fatalf("got %d", code)
+	}
+}

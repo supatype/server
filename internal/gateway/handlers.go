@@ -168,7 +168,9 @@ func buildStudioModels(d *Deps) http.Handler {
 // buildStudioProxy fronts every other service on this router, which is why it
 // needs the router itself.
 func buildStudioProxy(d *Deps) http.Handler {
-	return studioauth.ProxyHandler(d.Router, d.Studio)
+	cfg := d.Studio
+	cfg.Manifest = d.ManifestFor
+	return studioauth.ProxyHandler(d.Router, cfg)
 }
 
 // buildStudioConfig serves the engine's generated admin config to Studio.

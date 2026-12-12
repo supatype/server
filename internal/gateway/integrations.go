@@ -20,6 +20,7 @@ func newIntegrationsService(cfg *config.Config, manifest func() *proxy.RouteMani
 		Manifest:             orEmptyManifest(manifest),
 		DSN:                  cfg.SQLDSN(),
 		ServiceRoleKey:       func() string { return cfg.ServiceRoleKey },
+		Schema:               cfg.SQLSchema,
 		PerTenant:            perTenant,
 		EventRetention:       cfg.IntegrationsEventRetention,
 		FailedEventRetention: cfg.IntegrationsFailedEventRetention,

@@ -62,6 +62,9 @@ func TestEveryStubRouteAnswers501WhenReady(t *testing.T) {
 	s := newTestService(t, Deps{})
 	s.setState(Ready, "")
 	for _, r := range stubRoutes {
+		if strings.HasPrefix(r.path, "/erasure/") {
+			continue // built by S10: see erasure_routes_test.go
+		}
 		code, body, _ := call(t, s, http.MethodPost, r.path, r.serviceRole)
 		if code != http.StatusNotImplemented || body.Code != "not_implemented" || body.Message == "" {
 			t.Errorf("POST %s = %d %+v, want 501 not_implemented", r.path, code, body)

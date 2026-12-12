@@ -60,12 +60,6 @@ type TrustedTokenIssuer struct {
 	// ClockSkewSeconds is the allowance for clock differences on exp, nbf and iat. Zero means 30.
 	ClockSkewSeconds int `json:"clock_skew_seconds,omitempty"`
 
-	// issuerRe is Issuer compiled once by validate. An entry that was never validated compiles on
-	// each use instead.
-	issuerRe *regexp.Regexp
-	// tenantRe is TenantPattern anchored and compiled once by validate.
-	tenantRe *regexp.Regexp
-
 	// MaxLifetimeSeconds refuses a token that expires further ahead than this. Zero means 600, so a
 	// token that never really expires cannot be swapped for a session.
 	MaxLifetimeSeconds int `json:"max_lifetime_seconds,omitempty"`
@@ -86,8 +80,8 @@ const (
 )
 
 var (
-	hmacAlgs = map[string]bool{"HS256": true, "HS384": true, "HS512": true}
-	// minSecretBytes is the shortest shared secret an HS algorithm accepts: the size of its hash.
+	// minSecretBytes is the shortest shared secret an HS algorithm accepts: the size of its hash. Its
+	// keys are the HS algorithms.
 	minSecretBytes = map[string]int{"HS256": 32, "HS384": 48, "HS512": 64}
 	asymAlgs       = map[string]bool{"RS256": true, "RS384": true, "RS512": true, "PS256": true, "PS384": true, "PS512": true, "ES256": true, "ES384": true, "ES512": true, "EdDSA": true}
 	nameRe         = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]*$`)
@@ -103,18 +97,6 @@ func (e *TrustedTokenIssuer) ClockSkew() time.Duration {
 		return defaultTrustedClockSkew
 	}
 	return time.Duration(e.ClockSkewSeconds) * time.Second
-}
-
-// TenantMatches reports whether a tenant value matches the entry's tenant pattern as a whole.
-func (e *TrustedTokenIssuer) TenantMatches(tenant string) bool {
-	re := e.tenantRe
-	if re == nil {
-		var err error
-		if re, err = compileTenantPattern(e.TenantPattern); err != nil {
-			return false
-		}
-	}
-	return re.MatchString(tenant)
 }
 
 // MaxLifetime is the furthest ahead a token's exp may be, with the default applied.
@@ -134,18 +116,11 @@ func (e *TrustedTokenIssuer) SessionLifetime() time.Duration {
 }
 
 // UsesSecret reports whether the entry checks signatures with a shared secret.
-func (e *TrustedTokenIssuer) UsesSecret() bool { return hmacAlgs[e.Alg] }
+func (e *TrustedTokenIssuer) UsesSecret() bool { return isHMAC(e.Alg) }
 
-// IssuerMatches reports whether iss matches the entry's issuer pattern as a whole.
-func (e *TrustedTokenIssuer) IssuerMatches(iss string) bool {
-	re := e.issuerRe
-	if re == nil {
-		var err error
-		if re, err = compileIssuerPattern(e.Issuer); err != nil {
-			return false
-		}
-	}
-	return re.MatchString(iss)
+func isHMAC(alg string) bool {
+	_, ok := minSecretBytes[alg]
+	return ok
 }
 
 // MarshalJSON writes the entry without its secret, so a configuration that is serialised for
@@ -204,11 +179,9 @@ func (e *TrustedTokenIssuer) validate() error {
 	if err := e.validateVerify(); err != nil {
 		return err
 	}
-	re, err := compileIssuerPattern(e.Issuer)
-	if err != nil {
+	if _, err := CompileIssuerPattern(e.Issuer); err != nil {
 		return err
 	}
-	e.issuerRe = re
 	if e.Audience == "" {
 		return errors.New("audience is required")
 	}
@@ -226,7 +199,7 @@ func (e *TrustedTokenIssuer) validate() error {
 
 func (e *TrustedTokenIssuer) validateVerify() error {
 	switch {
-	case hmacAlgs[e.Alg]:
+	case isHMAC(e.Alg):
 		if len(e.Secret) < minSecretBytes[e.Alg] || e.JWKSURL != "" {
 			return fmt.Errorf("%s needs a secret of at least %d bytes and no jwks_url", e.Alg, minSecretBytes[e.Alg])
 		}
@@ -274,12 +247,8 @@ func (e *TrustedTokenIssuer) validateTenant() error {
 	if err := validatePath(e.Tenant); err != nil {
 		return fmt.Errorf("tenant: %w", err)
 	}
-	re, err := compileTenantPattern(e.TenantPattern)
-	if err != nil {
-		return err
-	}
-	e.tenantRe = re
-	return nil
+	_, err := CompileTenantPattern(e.TenantPattern)
+	return err
 }
 
 func (e *TrustedTokenIssuer) validateClaims() error {
@@ -310,11 +279,12 @@ func validatePath(p string) error {
 	return nil
 }
 
-// compileIssuerPattern turns an issuer pattern into an anchored expression. Everything but a
+// CompileIssuerPattern turns an issuer pattern into an anchored expression. Everything but a
 // wildcard is literal. A single * stays inside one dot or slash delimited part, so
 // https://*.example.com/admin cannot match https://a.b.example.com/admin or
-// https://evil.test/x.example.com/admin.
-func compileIssuerPattern(pattern string) (*regexp.Regexp, error) {
+// https://evil.test/x.example.com/admin. Validate checks every entry with it, and the token checker
+// compiles each entry with it once.
+func CompileIssuerPattern(pattern string) (*regexp.Regexp, error) {
 	if pattern == "" || strings.HasPrefix(pattern, "*") || strings.Contains(pattern, "***") {
 		return nil, errors.New("issuer pattern must start with literal text and use * or ** only")
 	}
@@ -372,8 +342,8 @@ func checkDoubleStars(pattern string) error {
 	return nil
 }
 
-// compileTenantPattern anchors a tenant pattern at both ends, so it must match the whole value.
-func compileTenantPattern(pattern string) (*regexp.Regexp, error) {
+// CompileTenantPattern anchors a tenant pattern at both ends, so it must match the whole value.
+func CompileTenantPattern(pattern string) (*regexp.Regexp, error) {
 	if pattern == "" {
 		return nil, errors.New("tenant_pattern is required when tenant is set")
 	}

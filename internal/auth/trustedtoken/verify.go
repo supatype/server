@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
+	"github.com/sirupsen/logrus"
 
 	"github.com/supatype/server/internal/conf"
 )
@@ -30,27 +31,46 @@ type Result struct {
 	SessionLifetime time.Duration
 }
 
-// Verifier checks tokens against configured entries. It keeps fetched key sets between calls.
+// Verifier checks tokens against the entries it was built with. It keeps fetched key sets between
+// calls, in a KeyCache that outlives it when the caller passes one in.
 type Verifier struct {
-	keys *KeyCache
-	now  func() time.Time
+	entries []*entry
+	// broken is set when an entry could not be compiled. Every token is then refused, so a
+	// misconfigured entry never matches loosely.
+	broken error
+	keys   *KeyCache
+	now    func() time.Time
 }
 
-// NewVerifier builds a Verifier. A nil keys or now takes the default.
-func NewVerifier(keys *KeyCache, now func() time.Time) *Verifier {
+// NewVerifier compiles the entries once and builds a Verifier over them. A nil keys or now takes
+// the default. If any entry does not compile the Verifier refuses every token.
+func NewVerifier(entries conf.TrustedTokenIssuers, keys *KeyCache, now func() time.Time) *Verifier {
 	if now == nil {
 		now = time.Now
 	}
 	if keys == nil {
 		keys = NewKeyCache(nil, now)
 	}
-	return &Verifier{keys: keys, now: now}
+	v := &Verifier{keys: keys, now: now}
+	for _, src := range entries {
+		e, err := compileEntry(src)
+		if err != nil {
+			logrus.WithError(err).Error("trusted token issuer cannot be used, so every token exchange is refused")
+			v.broken, v.entries = err, nil
+			return v
+		}
+		v.entries = append(v.entries, e)
+	}
+	return v
 }
 
 // Verify checks raw against the entries whose issuer pattern matches the token's iss, and returns
 // the first entry's result that passes every check. The unverified iss only picks which entries to
 // try; each candidate then checks the issuer again on the verified payload.
-func (v *Verifier) Verify(ctx context.Context, entries conf.TrustedTokenIssuers, raw string) (*Result, error) {
+func (v *Verifier) Verify(ctx context.Context, raw string) (*Result, error) {
+	if v.broken != nil {
+		return nil, refuse(ReasonEntry, v.broken)
+	}
 	if raw == "" || len(raw) > maxTokenBytes {
 		return nil, refuse(ReasonMalformed, errors.New("token is empty or too large"))
 	}
@@ -59,9 +79,8 @@ func (v *Verifier) Verify(ctx context.Context, entries conf.TrustedTokenIssuers,
 		return nil, err
 	}
 	var first error
-	for i := range entries {
-		e := &entries[i]
-		if !e.IssuerMatches(iss) {
+	for _, e := range v.entries {
+		if !e.issuerRe.MatchString(iss) {
 			continue
 		}
 		res, err := v.tryEntry(ctx, e, alg, raw)
@@ -80,7 +99,7 @@ func (v *Verifier) Verify(ctx context.Context, entries conf.TrustedTokenIssuers,
 
 // tryEntry refuses a token whose algorithm is not the entry's before any key is looked up, so a
 // token cannot make the entry fetch or use a key for an algorithm the entry did not choose.
-func (v *Verifier) tryEntry(ctx context.Context, e *conf.TrustedTokenIssuer, alg, raw string) (*Result, error) {
+func (v *Verifier) tryEntry(ctx context.Context, e *entry, alg, raw string) (*Result, error) {
 	if alg != e.Alg {
 		return nil, &Refusal{Reason: ReasonAlgorithm, Integration: e.Name}
 	}
@@ -104,7 +123,7 @@ func peek(raw string) (iss, alg string, err error) {
 	return iss, alg, nil
 }
 
-func (v *Verifier) verifyWith(ctx context.Context, e *conf.TrustedTokenIssuer, raw string) (*Result, error) {
+func (v *Verifier) verifyWith(ctx context.Context, e *entry, raw string) (*Result, error) {
 	claims := jwt.MapClaims{}
 	parser := jwt.NewParser(
 		jwt.WithValidMethods([]string{e.Alg}),
@@ -118,7 +137,7 @@ func (v *Verifier) verifyWith(ctx context.Context, e *conf.TrustedTokenIssuer, r
 	if _, err := parser.ParseWithClaims(raw, claims, v.keyFunc(ctx, e)); err != nil {
 		return nil, classify(err, e.Name)
 	}
-	if iss, _ := claims["iss"].(string); !e.IssuerMatches(iss) {
+	if iss, _ := claims["iss"].(string); !e.issuerRe.MatchString(iss) {
 		return nil, &Refusal{Reason: ReasonIssuer, Integration: e.Name}
 	}
 	if err := v.checkLifetime(e, claims); err != nil {
@@ -129,7 +148,7 @@ func (v *Verifier) verifyWith(ctx context.Context, e *conf.TrustedTokenIssuer, r
 
 // keyFunc picks the key from the entry, never from the token. The token's algorithm is checked
 // against the entry's once more here, and its jku, x5u and embedded jwk headers are not read.
-func (v *Verifier) keyFunc(ctx context.Context, e *conf.TrustedTokenIssuer) jwt.Keyfunc {
+func (v *Verifier) keyFunc(ctx context.Context, e *entry) jwt.Keyfunc {
 	return func(t *jwt.Token) (any, error) {
 		if t.Method.Alg() != e.Alg {
 			return nil, errAlgorithm
@@ -144,7 +163,7 @@ func (v *Verifier) keyFunc(ctx context.Context, e *conf.TrustedTokenIssuer) jwt.
 
 var errAlgorithm = errors.New("token algorithm is not the one the entry allows")
 
-func (v *Verifier) checkLifetime(e *conf.TrustedTokenIssuer, claims jwt.MapClaims) error {
+func (v *Verifier) checkLifetime(e *entry, claims jwt.MapClaims) error {
 	exp, err := claims.GetExpirationTime()
 	if err != nil || exp == nil {
 		return &Refusal{Reason: ReasonMalformed, Integration: e.Name, Err: err}
@@ -175,7 +194,7 @@ func classify(err error, name string) *Refusal {
 }
 
 // extract reads the identity and the claims to copy from the verified payload.
-func extract(e *conf.TrustedTokenIssuer, claims map[string]any) (*Result, error) {
+func extract(e *entry, claims map[string]any) (*Result, error) {
 	res := &Result{Integration: e.Name, SessionLifetime: e.SessionLifetime(), AppMetadata: map[string]any{}, UserMetadata: map[string]any{}}
 	subject, ok := subjectKeys(e, claims)
 	if !ok {
@@ -196,13 +215,13 @@ func extract(e *conf.TrustedTokenIssuer, claims map[string]any) (*Result, error)
 	return res, nil
 }
 
-func tenantOf(e *conf.TrustedTokenIssuer, claims map[string]any) (string, error) {
-	v, found := lookup(claims, e.Tenant)
+func tenantOf(e *entry, claims map[string]any) (string, error) {
+	v, found := lookup(claims, e.tenantPath)
 	if !found {
 		return "", &Refusal{Reason: ReasonTenant, Integration: e.Name}
 	}
 	s, ok := v.(string)
-	if !ok || !plainText(s) || strings.Contains(s, subjectJoiner) || !e.TenantMatches(s) {
+	if !ok || !plainText(s) || strings.Contains(s, subjectJoiner) || !e.tenantRe.MatchString(s) {
 		return "", &Refusal{Reason: ReasonTenant, Integration: e.Name}
 	}
 	return s, nil

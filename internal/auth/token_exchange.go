@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"time"
+	"reflect"
 
 	"github.com/supatype/server/internal/auth/apierrors"
 	"github.com/supatype/server/internal/auth/metering"
@@ -22,6 +22,11 @@ const TokenExchangeProviderPrefix = "token_exchange:"
 
 // tokenExchangeGrantType is the RFC 8693 name of the grant, also accepted.
 const tokenExchangeGrantType = "urn:ietf:params:oauth:grant-type:token-exchange"
+
+// isTokenExchangeGrant reports whether a grant_type names the token exchange grant, by either name.
+func isTokenExchangeGrant(grant string) bool {
+	return grant == "token_exchange" || grant == tokenExchangeGrantType
+}
 
 // TokenExchangeGrantParams are the parameters the TokenExchangeGrant method accepts. The tenant
 // and subject are not parameters: they come only from the checked token.
@@ -44,7 +49,7 @@ func (a *API) TokenExchangeGrant(ctx context.Context, w http.ResponseWriter, r *
 		return apierrors.NewOAuthError("invalid_request", "subject_token required")
 	}
 
-	res, err := a.trustedTokens.Verify(ctx, config.TrustedTokenIssuers, params.SubjectToken)
+	res, err := a.trustedTokens.Verify(ctx, params.SubjectToken)
 	if err != nil {
 		return a.refuseExchange(r, err)
 	}
@@ -73,7 +78,7 @@ func (a *API) completeExchange(ctx context.Context, w http.ResponseWriter, r *ht
 
 	user, token, created, err := a.signInExchange(db, w, r, &userData, providerType, res)
 	if err != nil {
-		return exchangeError(err)
+		return a.exchangeError(r, err)
 	}
 	if created {
 		if err := a.triggerAfterUserCreated(r, db, user); err != nil {
@@ -101,7 +106,11 @@ func exchangeIdentity(res *trustedtoken.Result) provider.UserProvidedData {
 func (a *API) signInExchange(db *storage.Connection, w http.ResponseWriter, r *http.Request, userData *provider.UserProvidedData, providerType string, res *trustedtoken.Result) (*models.User, *AccessTokenResponse, bool, error) {
 	var grantParams models.GrantParams
 	grantParams.FillGrantParams(r)
-	grantParams.SessionNotAfter = exchangeSessionEnd(time.Now(), res)
+	// The end is stored as the session's not_after, which refreshing never moves, so the session ends
+	// this long after creation. A global session time box is checked separately on every refresh, so
+	// the shorter of the two wins.
+	sessionEnd := a.Now().Add(res.SessionLifetime)
+	grantParams.SessionNotAfter = &sessionEnd
 
 	var user *models.User
 	var token *AccessTokenResponse
@@ -116,14 +125,6 @@ func (a *API) signInExchange(db *storage.Connection, w http.ResponseWriter, r *h
 		return terr
 	})
 	return user, token, created, err
-}
-
-// exchangeSessionEnd is when a session made now by this exchange stops working. It is stored as the
-// session's not_after, which refreshing never moves, so the session ends that long after creation.
-// A global session time box is checked separately on every refresh, so the shorter of the two wins.
-func exchangeSessionEnd(now time.Time, res *trustedtoken.Result) *time.Time {
-	end := now.Add(res.SessionLifetime)
-	return &end
 }
 
 // exchangeUser finds or creates the user for the identity and writes the token's claims to it. No
@@ -142,44 +143,59 @@ func (a *API) exchangeUser(tx *storage.Connection, r *http.Request, userData *pr
 	return user, decision == models.CreateAccount, nil
 }
 
-// errTenantMismatch means the user the identity resolves to belongs to another tenant than the
-// token names. The identity key already holds the tenant, so this is a second line of defence: it
-// stops an exchange from moving a user between tenants whatever else goes wrong.
-var errTenantMismatch = errors.New("the user's stored tenant differs from the token's tenant")
-
 // checkStoredTenant refuses an exchange whose token names a tenant other than the one stored on
-// the user the identity resolves to. A user with no stored tenant yet takes the token's.
+// the user the identity resolves to. The identity key already holds the tenant, so this is a second
+// line of defence: it stops an exchange from moving a user between tenants whatever else goes
+// wrong. A user with no stored tenant yet takes the token's.
 func checkStoredTenant(user *models.User, res *trustedtoken.Result) error {
 	if res.Tenant == "" {
 		return nil
 	}
 	stored, _ := user.AppMetaData["tenant"].(string)
 	if stored != "" && stored != res.Tenant {
-		return errTenantMismatch
+		return &trustedtoken.Refusal{
+			Reason:      trustedtoken.ReasonTenantMoved,
+			Integration: res.Integration,
+			Err:         errors.New("the user's stored tenant differs from the token's tenant"),
+		}
 	}
 	return nil
 }
 
+// applyExchangeMetadata writes the token's claims to the user, and writes nothing for a map whose
+// values the user already holds.
 func applyExchangeMetadata(tx *storage.Connection, user *models.User, res *trustedtoken.Result) error {
-	if len(res.AppMetadata) > 0 {
+	if !metadataHolds(user.AppMetaData, res.AppMetadata) {
 		if err := user.UpdateAppMetaData(tx, res.AppMetadata); err != nil {
 			return err
 		}
 	}
-	if len(res.UserMetadata) > 0 {
+	if !metadataHolds(user.UserMetaData, res.UserMetadata) {
 		return user.UpdateUserMetaData(tx, res.UserMetadata)
 	}
 	return nil
 }
 
-func exchangeError(err error) error {
-	if errors.Is(err, errTenantMismatch) {
-		return apierrors.NewOAuthError("invalid_grant", "Invalid subject token").WithInternalError(err)
+// metadataHolds reports whether every key in updates is already in stored with an equal value.
+// Values are compared exactly (reflect.DeepEqual), so a number the database returned in another
+// Go type than the token's counts as different and is written again: a write is never skipped when
+// the values differ.
+func metadataHolds(stored, updates map[string]any) bool {
+	for key, value := range updates {
+		current, ok := stored[key]
+		if !ok || !reflect.DeepEqual(current, value) {
+			return false
+		}
 	}
-	switch err.(type) {
-	case *storage.CommitWithError, *HTTPError:
-		return err
-	default:
-		return apierrors.NewOAuthError("server_error", "Internal Server Error").WithInternalError(err)
+	return true
+}
+
+// exchangeError answers an error from the sign-in transaction. A refusal (the stored tenant
+// differs) is answered and logged like any other, and the rest is the shared transaction answer.
+func (a *API) exchangeError(r *http.Request, err error) error {
+	var refusal *trustedtoken.Refusal
+	if errors.As(err, &refusal) {
+		return a.refuseExchange(r, err)
 	}
+	return transactionError(err)
 }

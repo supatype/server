@@ -45,7 +45,14 @@ func TestTokenExchange(t *testing.T) {
 func (ts *TokenExchangeTestSuite) SetupTest() {
 	models.TruncateAll(ts.API.db)
 	ts.Config.DisableSignup = false
-	ts.Config.TrustedTokenIssuers = conf.TrustedTokenIssuers{exchangeEntry("acme")}
+	ts.trust(exchangeEntry("acme"))
+}
+
+// trust sets the trusted issuers and rebuilds the API's verifier over them, as a configuration
+// reload does.
+func (ts *TokenExchangeTestSuite) trust(entries ...conf.TrustedTokenIssuer) {
+	ts.Config.TrustedTokenIssuers = conf.TrustedTokenIssuers(entries)
+	ts.API.trustedTokens = trustedtoken.NewVerifier(ts.Config.TrustedTokenIssuers, ts.API.trustedKeys, ts.API.Now)
 }
 
 func exchangeEntry(name string) conf.TrustedTokenIssuer {
@@ -105,13 +112,20 @@ func (ts *TokenExchangeTestSuite) decode(w *httptest.ResponseRecorder) AccessTok
 	return resp
 }
 
+type errorResponse struct {
+	Error       string `json:"error"`
+	Description string `json:"error_description"`
+}
+
+func (ts *TokenExchangeTestSuite) errorBody(w *httptest.ResponseRecorder) errorResponse {
+	var body errorResponse
+	require.NoError(ts.T(), json.NewDecoder(w.Result().Body).Decode(&body))
+	return body
+}
+
 func (ts *TokenExchangeTestSuite) requireRefused(w *httptest.ResponseRecorder, name string) {
 	require.Equal(ts.T(), http.StatusBadRequest, w.Code, name)
-	var body struct {
-		Error       string `json:"error"`
-		Description string `json:"error_description"`
-	}
-	require.NoError(ts.T(), json.NewDecoder(w.Result().Body).Decode(&body))
+	body := ts.errorBody(w)
 	require.Equal(ts.T(), "invalid_grant", body.Error, name)
 	require.Equal(ts.T(), "Invalid subject token", body.Description, name+": the reason is logged, never sent")
 }
@@ -149,26 +163,26 @@ func (ts *TokenExchangeTestSuite) sessionOf(resp AccessTokenResponse) *models.Se
 	return session
 }
 
-func (ts *TokenExchangeTestSuite) TestTheSessionEndsOneDayAfterItWasCreatedByDefault() {
-	before := time.Now()
-	resp := ts.decode(ts.exchangeToken(ts.signed(exchangeClaims("acme.example.com", "user-1"), exchangeSecret)))
+func (ts *TokenExchangeTestSuite) TestTheSessionEndsAfterTheEntrysSessionLength() {
+	cases := map[string]struct {
+		seconds int
+		want    time.Duration
+	}{
+		"one day by default":    {0, 24 * time.Hour},
+		"set per entry to 1 hr": {3600, time.Hour},
+	}
+	for name, tc := range cases {
+		entry := exchangeEntry("acme")
+		entry.SessionLifetimeSeconds = tc.seconds
+		ts.trust(entry)
 
-	session := ts.sessionOf(resp)
-	require.NotNil(ts.T(), session.NotAfter)
-	require.WithinDuration(ts.T(), before.Add(24*time.Hour), *session.NotAfter, time.Minute)
-}
+		before := time.Now()
+		resp := ts.decode(ts.exchangeToken(ts.signed(exchangeClaims("acme.example.com", "user-1"), exchangeSecret)))
 
-func (ts *TokenExchangeTestSuite) TestTheSessionLengthIsSetPerEntry() {
-	entry := exchangeEntry("acme")
-	entry.SessionLifetimeSeconds = 3600
-	ts.Config.TrustedTokenIssuers = conf.TrustedTokenIssuers{entry}
-
-	before := time.Now()
-	resp := ts.decode(ts.exchangeToken(ts.signed(exchangeClaims("acme.example.com", "user-1"), exchangeSecret)))
-
-	session := ts.sessionOf(resp)
-	require.NotNil(ts.T(), session.NotAfter)
-	require.WithinDuration(ts.T(), before.Add(time.Hour), *session.NotAfter, time.Minute)
+		session := ts.sessionOf(resp)
+		require.NotNil(ts.T(), session.NotAfter, name)
+		require.WithinDuration(ts.T(), before.Add(tc.want), *session.NotAfter, time.Minute, name)
+	}
 }
 
 func (ts *TokenExchangeTestSuite) TestASignInRecordsTheUsersLastSignIn() {
@@ -178,12 +192,6 @@ func (ts *TokenExchangeTestSuite) TestASignInRecordsTheUsersLastSignIn() {
 	require.NoError(ts.T(), err)
 	require.NotNil(ts.T(), user.LastSignInAt)
 	require.WithinDuration(ts.T(), time.Now(), *user.LastSignInAt, time.Minute)
-}
-
-func TestExchangeSessionEnd(t *testing.T) {
-	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
-	res := &trustedtoken.Result{SessionLifetime: 90 * time.Minute}
-	require.Equal(t, now.Add(90*time.Minute), *exchangeSessionEnd(now, res))
 }
 
 func (ts *TokenExchangeTestSuite) TestTheGrantIsAlsoReachableByItsStandardName() {
@@ -213,7 +221,7 @@ func (ts *TokenExchangeTestSuite) TestAnotherTenantOrSubjectIsAnotherUser() {
 func (ts *TokenExchangeTestSuite) TestTheSameSubjectUnderAnotherTenantIsAnotherUserWhenTheTenantIsNotListed() {
 	entry := exchangeEntry("acme")
 	entry.Subject = []string{"sub"}
-	ts.Config.TrustedTokenIssuers = conf.TrustedTokenIssuers{entry}
+	ts.trust(entry)
 
 	first := ts.decode(ts.exchangeToken(ts.signed(exchangeClaims("acme.example.com", "user-1"), exchangeSecret)))
 	second := ts.decode(ts.exchangeToken(ts.signed(exchangeClaims("beta.example.com", "user-1"), exchangeSecret)))
@@ -246,7 +254,7 @@ func (ts *TokenExchangeTestSuite) TestAnExistingUsersStoredTenantMustMatchTheTok
 func (ts *TokenExchangeTestSuite) TestTheSameSubjectInAnotherEntryIsAnotherUser() {
 	second := exchangeEntry("globex")
 	second.Issuer = "https://*.example.org/admin"
-	ts.Config.TrustedTokenIssuers = conf.TrustedTokenIssuers{exchangeEntry("acme"), second}
+	ts.trust(exchangeEntry("acme"), second)
 
 	claims := exchangeClaims("acme.example.com", "user-1")
 	first := ts.decode(ts.exchangeToken(ts.signed(claims, exchangeSecret)))
@@ -295,33 +303,22 @@ func (ts *TokenExchangeTestSuite) TestTenantAndSubjectComeOnlyFromTheToken() {
 }
 
 func (ts *TokenExchangeTestSuite) TestRefusals() {
-	good := func() jwt.MapClaims { return exchangeClaims("acme.example.com", "user-1") }
+	// refused signs a good token after the edit has changed it.
+	refused := func(edit func(jwt.MapClaims)) string {
+		claims := exchangeClaims("acme.example.com", "user-1")
+		edit(claims)
+		return ts.signed(claims, exchangeSecret)
+	}
 	cases := map[string]string{
-		"wrong audience": ts.signed(func() jwt.MapClaims { c := good(); c["aud"] = "other"; return c }(), exchangeSecret),
-		"expired": ts.signed(func() jwt.MapClaims {
-			c := good()
-			c["exp"] = time.Now().Add(-time.Hour).Unix()
-			return c
-		}(), exchangeSecret),
-		"not yet valid": ts.signed(func() jwt.MapClaims {
-			c := good()
-			c["nbf"] = time.Now().Add(time.Hour).Unix()
-			return c
-		}(), exchangeSecret),
-		"wrong secret": ts.signed(good(), "another-secret-another-secret-0000"),
-		"lookalike issuer": ts.signed(func() jwt.MapClaims {
-			c := good()
-			c["iss"] = "https://acme.example.com.evil.test/admin"
-			return c
-		}(), exchangeSecret),
-		"multi label issuer": ts.signed(func() jwt.MapClaims {
-			c := good()
-			c["iss"] = "https://a.b.example.com/admin"
-			return c
-		}(), exchangeSecret),
-		"missing subject": ts.signed(func() jwt.MapClaims { c := good(); delete(c, "sub"); return c }(), exchangeSecret),
-		"missing tenant":  ts.signed(func() jwt.MapClaims { c := good(); delete(c, "dest"); return c }(), exchangeSecret),
-		"not a token":     "abc",
+		"wrong audience":     refused(func(c jwt.MapClaims) { c["aud"] = "other" }),
+		"expired":            refused(func(c jwt.MapClaims) { c["exp"] = time.Now().Add(-time.Hour).Unix() }),
+		"not yet valid":      refused(func(c jwt.MapClaims) { c["nbf"] = time.Now().Add(time.Hour).Unix() }),
+		"wrong secret":       ts.signed(exchangeClaims("acme.example.com", "user-1"), "another-secret-another-secret-0000"),
+		"lookalike issuer":   refused(func(c jwt.MapClaims) { c["iss"] = "https://acme.example.com.evil.test/admin" }),
+		"multi label issuer": refused(func(c jwt.MapClaims) { c["iss"] = "https://a.b.example.com/admin" }),
+		"missing subject":    refused(func(c jwt.MapClaims) { delete(c, "sub") }),
+		"missing tenant":     refused(func(c jwt.MapClaims) { delete(c, "dest") }),
+		"not a token":        "abc",
 	}
 	for name, tok := range cases {
 		ts.requireRefused(ts.exchangeToken(tok), name)
@@ -344,22 +341,14 @@ func (ts *TokenExchangeTestSuite) TestARefusedTokenCreatesNoUser() {
 func (ts *TokenExchangeTestSuite) TestMissingTokenIsABadRequest() {
 	w := ts.exchange(map[string]any{}, "http://localhost/token?grant_type=token_exchange")
 	require.Equal(ts.T(), http.StatusBadRequest, w.Code)
-	var body struct {
-		Error string `json:"error"`
-	}
-	require.NoError(ts.T(), json.NewDecoder(w.Result().Body).Decode(&body))
-	require.Equal(ts.T(), "invalid_request", body.Error)
+	require.Equal(ts.T(), "invalid_request", ts.errorBody(w).Error)
 }
 
 func (ts *TokenExchangeTestSuite) TestNothingTrustedMeansTheGrantIsOff() {
-	ts.Config.TrustedTokenIssuers = nil
+	ts.trust()
 	w := ts.exchangeToken(ts.signed(exchangeClaims("acme.example.com", "user-1"), exchangeSecret))
 	require.Equal(ts.T(), http.StatusBadRequest, w.Code)
-	var body struct {
-		Error string `json:"error"`
-	}
-	require.NoError(ts.T(), json.NewDecoder(w.Result().Body).Decode(&body))
-	require.Equal(ts.T(), "unsupported_grant_type", body.Error)
+	require.Equal(ts.T(), "unsupported_grant_type", ts.errorBody(w).Error)
 }
 
 func (ts *TokenExchangeTestSuite) TestSignupDisabledStopsANewUserButNotAKnownOne() {
@@ -386,4 +375,27 @@ func (ts *TokenExchangeTestSuite) TestABannedUserIsRefused() {
 
 	w := ts.exchangeToken(tok)
 	require.NotEqual(ts.T(), http.StatusOK, w.Code)
+}
+
+func TestMetadataHolds(t *testing.T) {
+	cases := []struct {
+		name    string
+		stored  map[string]any
+		updates map[string]any
+		want    bool
+	}{
+		{"nothing to write", map[string]any{"a": "x"}, map[string]any{}, true},
+		{"nothing stored, nothing to write", nil, nil, true},
+		{"same string", map[string]any{"a": "x", "b": 1.0}, map[string]any{"a": "x"}, true},
+		{"same boolean", map[string]any{"a": true}, map[string]any{"a": true}, true},
+		{"different string", map[string]any{"a": "x"}, map[string]any{"a": "y"}, false},
+		{"key not stored", map[string]any{"b": "x"}, map[string]any{"a": "x"}, false},
+		{"nothing stored", nil, map[string]any{"a": "x"}, false},
+		{"one of two differs", map[string]any{"a": "x", "b": "y"}, map[string]any{"a": "x", "b": "z"}, false},
+		{"a number of another Go type is written again", map[string]any{"n": 42.0}, map[string]any{"n": json.Number("42")}, false},
+		{"a different type is different", map[string]any{"a": "true"}, map[string]any{"a": true}, false},
+	}
+	for _, tc := range cases {
+		require.Equal(t, tc.want, metadataHolds(tc.stored, tc.updates), tc.name)
+	}
 }

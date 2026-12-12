@@ -16,7 +16,7 @@ import (
 
 func verify(t *testing.T, entries conf.TrustedTokenIssuers, token string) (*Result, error) {
 	t.Helper()
-	return newVerifier().Verify(context.Background(), entries, token)
+	return newVerifier(entries).Verify(context.Background(), token)
 }
 
 func TestVerifyAcceptsAGoodToken(t *testing.T) {
@@ -221,11 +221,10 @@ func TestVerifyRefusesAnyAlgorithmTheEntryDoesNotName(t *testing.T) {
 func TestVerifyRefusesAlgorithmConfusion(t *testing.T) {
 	priv := rsaKey(t)
 	keys := &fakeKeys{body: keySetBody(t, publicJWK(t, &priv.PublicKey, "k1", "RS256"))}
-	v := NewVerifier(NewKeyCache(keys.fetch, fixedNow), fixedNow)
+	v := verifierWith(keys, &testClock{testNow}, jwksEntry("RS256"))
 
-	pubBytes := []byte(keys.body)
-	forged := signWith(t, jwt.SigningMethodHS256, pubBytes, goodClaims(), map[string]any{"kid": "k1"})
-	_, err := v.Verify(context.Background(), conf.TrustedTokenIssuers{jwksEntry("RS256")}, forged)
+	forged := signWith(t, jwt.SigningMethodHS256, keys.body, goodClaims(), map[string]any{"kid": "k1"})
+	_, err := v.Verify(context.Background(), forged)
 	require.Equal(t, ReasonAlgorithm, reasonOf(t, err))
 	require.Zero(t, keys.calls, "a token with the wrong algorithm must not cause a key fetch")
 }
@@ -243,10 +242,10 @@ func TestVerifyIgnoresKeyAddressesAndKeysNamedByTheToken(t *testing.T) {
 
 	priv := rsaKey(t)
 	keys := &fakeKeys{body: keySetBody(t, publicJWK(t, &priv.PublicKey, "k1", "RS256"))}
-	v := NewVerifier(NewKeyCache(keys.fetch, fixedNow), fixedNow)
+	v := verifierWith(keys, &testClock{testNow}, jwksEntry("RS256"))
 	headers = map[string]any{"jku": "https://evil.example.net/jwks.json", "kid": "k1"}
 	ok := signWith(t, jwt.SigningMethodRS256, priv, goodClaims(), headers)
-	_, err = v.Verify(context.Background(), conf.TrustedTokenIssuers{jwksEntry("RS256")}, ok)
+	_, err = v.Verify(context.Background(), ok)
 	require.NoError(t, err)
 	require.Equal(t, []string{"https://keys.example.com/jwks.json"}, keys.urls, "only the configured address is fetched")
 }
@@ -375,4 +374,39 @@ func TestVerifyReadsADottedPathByNestingOnly(t *testing.T) {
 	res, err := verify(t, conf.TrustedTokenIssuers{entry}, signHS256(t, claims))
 	require.NoError(t, err)
 	require.Equal(t, "nested", res.Subject, "a top-level claim named with a dot is never read")
+}
+
+func TestVerifierRefusesEveryTokenWhenAnEntryDoesNotCompile(t *testing.T) {
+	badIssuer := secretEntry()
+	badIssuer.Name = "bad-issuer"
+	badIssuer.Issuer = "*.example.com"
+	badTenant := secretEntry()
+	badTenant.Name = "bad-tenant"
+	badTenant.TenantPattern = "(a"
+
+	for name, bad := range map[string]conf.TrustedTokenIssuer{"issuer pattern": badIssuer, "tenant pattern": badTenant} {
+		_, err := verify(t, conf.TrustedTokenIssuers{secretEntry(), bad}, signHS256(t, goodClaims()))
+		require.Equal(t, ReasonEntry, reasonOf(t, err), name+": a good entry beside it does not make it safe")
+	}
+}
+
+func TestEntriesAreCompiledOnceWhenTheVerifierIsBuilt(t *testing.T) {
+	v := newVerifier(conf.TrustedTokenIssuers{secretEntry()})
+	require.Len(t, v.entries, 1)
+	compiled := v.entries[0]
+	issuerRe, tenantRe := compiled.issuerRe, compiled.tenantRe
+	require.NotNil(t, issuerRe)
+	require.NotNil(t, tenantRe)
+	require.Equal(t, []string{"dest", "host"}, compiled.tenantPath)
+	require.Len(t, compiled.subject, 2)
+	require.True(t, compiled.subject[0].isTenant)
+	require.Len(t, compiled.claims, 2)
+
+	for i := 0; i < 3; i++ {
+		_, err := v.Verify(context.Background(), signHS256(t, goodClaims()))
+		require.NoError(t, err)
+	}
+	require.Same(t, compiled, v.entries[0])
+	require.Same(t, issuerRe, v.entries[0].issuerRe, "checking a token reuses the compiled pattern")
+	require.Same(t, tenantRe, v.entries[0].tenantRe)
 }

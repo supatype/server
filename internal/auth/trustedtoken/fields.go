@@ -6,8 +6,6 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
-
-	"github.com/supatype/server/internal/conf"
 )
 
 const (
@@ -21,9 +19,9 @@ const (
 // lookup finds a token field by dotted path, walking nested objects one part at a time. A
 // top-level claim whose own name contains dots is never matched by its whole name, so a path
 // means one thing only.
-func lookup(claims map[string]any, path string) (any, bool) {
+func lookup(claims map[string]any, path []string) (any, bool) {
 	var cur any = claims
-	for _, part := range strings.Split(path, ".") {
+	for _, part := range path {
 		m, ok := cur.(map[string]any)
 		if !ok {
 			return nil, false
@@ -37,16 +35,7 @@ func lookup(claims map[string]any, path string) (any, bool) {
 
 // plainText reports whether s is a non-empty string of sane size with no control characters.
 func plainText(s string) bool {
-	return s != "" && len(s) <= maxScalarBytes && !hasControl(s)
-}
-
-func hasControl(s string) bool {
-	for _, r := range s {
-		if unicode.IsControl(r) {
-			return true
-		}
-	}
-	return false
+	return s != "" && len(s) <= maxScalarBytes && strings.IndexFunc(s, unicode.IsControl) < 0
 }
 
 // exactInt reads a number written as a plain integer within int64 and returns its canonical text.
@@ -92,12 +81,12 @@ func mappedValue(v any) (any, bool) {
 }
 
 func numberFits(n json.Number) bool {
+	if _, ok := exactInt(n); ok {
+		return true
+	}
 	s := n.String()
 	if s == "" || len(s) > maxScalarBytes {
 		return false
-	}
-	if _, err := strconv.ParseInt(s, 10, 64); err == nil {
-		return true
 	}
 	f, err := strconv.ParseFloat(s, 64)
 	return err == nil && !math.IsInf(f, 0) && !math.IsNaN(f)
@@ -106,18 +95,17 @@ func numberFits(n json.Number) bool {
 // copyClaims fills the metadata the entry maps from the token. A mapped field the token lacks, or
 // holds as anything but a plain value, refuses the token: the entry said these fields are part of
 // the session, so a session without them is not what the project configured.
-func copyClaims(e *conf.TrustedTokenIssuer, claims map[string]any, res *Result) error {
-	for target, source := range e.Claims {
-		v, found := lookup(claims, source)
+func copyClaims(e *entry, claims map[string]any, res *Result) error {
+	for _, c := range e.claims {
+		v, found := lookup(claims, c.path)
 		val, ok := mappedValue(v)
 		if !found || !ok {
 			return &Refusal{Reason: ReasonClaim, Integration: e.Name}
 		}
-		area, key, _ := strings.Cut(target, ".")
-		if area == "app_metadata" {
-			res.AppMetadata[key] = val
+		if c.appMetadata {
+			res.AppMetadata[c.key] = val
 		} else {
-			res.UserMetadata[key] = val
+			res.UserMetadata[c.key] = val
 		}
 	}
 	return nil
@@ -125,10 +113,10 @@ func copyClaims(e *conf.TrustedTokenIssuer, claims map[string]any, res *Result) 
 
 // subjectKeys resolves the entry's subject fields in order. The tenant field is skipped, because
 // the tenant leads the identity key on its own, but it is still required to be present.
-func subjectKeys(e *conf.TrustedTokenIssuer, claims map[string]any) ([]string, bool) {
-	parts := make([]string, 0, len(e.Subject))
-	for _, p := range e.Subject {
-		v, ok := lookup(claims, p)
+func subjectKeys(e *entry, claims map[string]any) ([]string, bool) {
+	parts := make([]string, 0, len(e.subject))
+	for _, f := range e.subject {
+		v, ok := lookup(claims, f.path)
 		if !ok {
 			return nil, false
 		}
@@ -136,7 +124,7 @@ func subjectKeys(e *conf.TrustedTokenIssuer, claims map[string]any) ([]string, b
 		if !ok {
 			return nil, false
 		}
-		if e.Tenant != "" && p == e.Tenant {
+		if f.isTenant {
 			continue
 		}
 		parts = append(parts, k)

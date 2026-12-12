@@ -1,5 +1,5 @@
 // Package trustedtoken checks tokens from outside issuers a project has chosen to trust. It holds
-// no database access: it takes a token and the configured entries and answers with the identity and
+// no database access: it takes a token and the entries it was built with and answers with the identity and
 // claims the token proves, or a refusal that says why.
 package trustedtoken
 
@@ -23,6 +23,8 @@ const (
 	ReasonSubject     Reason = "subject_missing"
 	ReasonTenant      Reason = "tenant_missing"
 	ReasonClaim       Reason = "claim_missing"
+	ReasonEntry       Reason = "entry_not_usable"
+	ReasonTenantMoved Reason = "tenant_changed"
 )
 
 // Refusal is the error Verify returns for a token it will not accept.

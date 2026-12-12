@@ -48,8 +48,11 @@ type API struct {
 	tokenService *tokens.Service
 	mailer       mailer.Mailer
 	oidcCache    *provider.OIDCProviderCache
-	// trustedTokens checks the tokens of the trusted outside issuers and keeps their key sets.
+	// trustedTokens checks the tokens of the trusted outside issuers. It is built from the
+	// configuration, so a reload builds a new one.
 	trustedTokens *trustedtoken.Verifier
+	// trustedKeys holds the issuers' fetched key sets. A reload carries it over (WithTrustedTokenKeys).
+	trustedKeys *trustedtoken.KeyCache
 
 	// overrideTime can be used to override the clock used by handlers. Should only be used in tests!
 	overrideTime func() time.Time
@@ -100,11 +103,14 @@ func NewAPIWithVersion(globalConfig *conf.GlobalConfiguration, db *storage.Conne
 	}
 
 	api.oidcCache = provider.NewOIDCProviderCache(globalConfig.External.OIDCProviderCacheTTL)
-	api.trustedTokens = trustedtoken.NewVerifier(nil, api.Now)
 
 	for _, o := range opt {
 		o.apply(api)
 	}
+	if api.trustedKeys == nil {
+		api.trustedKeys = trustedtoken.NewKeyCache(nil, nil)
+	}
+	api.trustedTokens = trustedtoken.NewVerifier(globalConfig.TrustedTokenIssuers, api.trustedKeys, api.Now)
 	if api.limiterOpts == nil {
 		api.limiterOpts = NewLimiterOptions(globalConfig)
 	}

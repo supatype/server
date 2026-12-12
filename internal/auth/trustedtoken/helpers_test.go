@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"encoding/json"
+	"errors"
 	"testing"
 	"time"
 
@@ -74,17 +75,14 @@ func signHS256(t *testing.T, claims jwt.MapClaims) string {
 	return signWith(t, jwt.SigningMethodHS256, []byte(testSecret), claims, nil)
 }
 
-func newVerifier() *Verifier {
-	return NewVerifier(NewKeyCache(func(context.Context, string) ([]byte, error) {
+// newVerifier builds a Verifier over entries that never fetches a key set.
+func newVerifier(entries conf.TrustedTokenIssuers) *Verifier {
+	return NewVerifier(entries, NewKeyCache(func(context.Context, string) ([]byte, error) {
 		return nil, errNoFetch
 	}, fixedNow), fixedNow)
 }
 
-type fetchError string
-
-func (e fetchError) Error() string { return string(e) }
-
-const errNoFetch = fetchError("no key set fetch expected")
+var errNoFetch = errors.New("no key set fetch expected")
 
 // fakeKeys serves a key set body and counts the fetches. Tests that use it do not run in parallel.
 type fakeKeys struct {
@@ -132,9 +130,9 @@ func rsaKey(t *testing.T) *rsa.PrivateKey {
 	return k
 }
 
-func ecKey(t *testing.T) *ecdsa.PrivateKey {
+func ecKey(t *testing.T, curve elliptic.Curve) *ecdsa.PrivateKey {
 	t.Helper()
-	k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	k, err := ecdsa.GenerateKey(curve, rand.Reader)
 	require.NoError(t, err)
 	return k
 }

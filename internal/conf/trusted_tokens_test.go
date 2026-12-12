@@ -159,8 +159,9 @@ func TestTrustedTokenIssuerMatchesIssuer(t *testing.T) {
 		{"empty iss", "https://auth.example.com", "", false},
 	}
 	for _, tc := range cases {
-		e := TrustedTokenIssuer{Issuer: tc.pattern}
-		require.Equal(t, tc.want, e.IssuerMatches(tc.iss), tc.name)
+		re, err := CompileIssuerPattern(tc.pattern)
+		require.NoError(t, err, tc.name)
+		require.Equal(t, tc.want, re.MatchString(tc.iss), tc.name)
 	}
 }
 
@@ -175,40 +176,45 @@ func TestTrustedTokenIssuerNeverMarshalsItsSecret(t *testing.T) {
 	require.False(t, strings.Contains(string(out), testSecret))
 }
 
-func TestTrustedTokenIssuerTenantMatchesAsAWhole(t *testing.T) {
-	list := TrustedTokenIssuers{validEntry()}
-	require.NoError(t, list.Validate())
-	e := &list[0]
-	require.True(t, e.TenantMatches("acme.example.com"))
-	require.False(t, e.TenantMatches("acme.example.com.evil.test"), "not anchored at the end")
-	require.False(t, e.TenantMatches("x/acme.example.com"), "not anchored at the start")
-	require.False(t, e.TenantMatches("acme.example.com\n"))
-
-	alternation := validEntry()
-	alternation.TenantPattern = "a|b"
-	require.True(t, alternation.TenantMatches("a"))
-	require.False(t, alternation.TenantMatches("ab"), "an alternation is still anchored as a whole")
+func TestTenantPatternMatchesAsAWhole(t *testing.T) {
+	cases := []struct {
+		name    string
+		pattern string
+		tenant  string
+		want    bool
+	}{
+		{"whole value", validEntry().TenantPattern, "acme.example.com", true},
+		{"not anchored at the end", validEntry().TenantPattern, "acme.example.com.evil.test", false},
+		{"not anchored at the start", validEntry().TenantPattern, "x/acme.example.com", false},
+		{"trailing newline", validEntry().TenantPattern, "acme.example.com\n", false},
+		{"alternation first branch", "a|b", "a", true},
+		{"an alternation is still anchored as a whole", "a|b", "ab", false},
+	}
+	for _, tc := range cases {
+		re, err := CompileTenantPattern(tc.pattern)
+		require.NoError(t, err, tc.name)
+		require.Equal(t, tc.want, re.MatchString(tc.tenant), tc.name)
+	}
 }
 
-func TestTrustedTokenIssuerLifetimeDefault(t *testing.T) {
-	e := TrustedTokenIssuer{}
-	require.Equal(t, 600*time.Second, e.MaxLifetime())
-	e.MaxLifetimeSeconds = 120
-	require.Equal(t, 120*time.Second, e.MaxLifetime())
-}
-
-func TestTrustedTokenIssuerSessionLifetimeDefault(t *testing.T) {
-	e := TrustedTokenIssuer{}
-	require.Equal(t, 24*time.Hour, e.SessionLifetime())
-	e.SessionLifetimeSeconds = 7200
-	require.Equal(t, 2*time.Hour, e.SessionLifetime())
-}
-
-func TestTrustedTokenIssuerClockSkewDefault(t *testing.T) {
-	e := TrustedTokenIssuer{}
-	require.Equal(t, 30*time.Second, e.ClockSkew())
-	e.ClockSkewSeconds = 10
-	require.Equal(t, 10*time.Second, e.ClockSkew())
+func TestTrustedTokenIssuerDefaults(t *testing.T) {
+	cases := []struct {
+		name      string
+		get       func(*TrustedTokenIssuer) time.Duration
+		set       func(*TrustedTokenIssuer)
+		byDefault time.Duration
+		afterSet  time.Duration
+	}{
+		{"max lifetime", (*TrustedTokenIssuer).MaxLifetime, func(e *TrustedTokenIssuer) { e.MaxLifetimeSeconds = 120 }, 600 * time.Second, 120 * time.Second},
+		{"session lifetime", (*TrustedTokenIssuer).SessionLifetime, func(e *TrustedTokenIssuer) { e.SessionLifetimeSeconds = 7200 }, 24 * time.Hour, 2 * time.Hour},
+		{"clock skew", (*TrustedTokenIssuer).ClockSkew, func(e *TrustedTokenIssuer) { e.ClockSkewSeconds = 10 }, 30 * time.Second, 10 * time.Second},
+	}
+	for _, tc := range cases {
+		e := TrustedTokenIssuer{}
+		require.Equal(t, tc.byDefault, tc.get(&e), tc.name+" default")
+		tc.set(&e)
+		require.Equal(t, tc.afterSet, tc.get(&e), tc.name+" set")
+	}
 }
 
 func TestTrustedTokenIssuersAreReadFromTheEnvironment(t *testing.T) {
@@ -227,15 +233,4 @@ func TestTrustedTokenIssuersAreReadFromTheEnvironment(t *testing.T) {
 	t.Setenv("SUPATYPE_TRUSTED_TOKEN_ISSUERS", `[{"name":"acme","alg":"none","issuer":"https://x.example.com","audience":"a","subject":["sub"]}]`)
 	_, err = LoadGlobalFromEnv()
 	require.Error(t, err, "an entry that could accept an unsigned token stops the server starting")
-}
-
-func TestTrustedTokenIssuerCompilesItsIssuerPatternOnce(t *testing.T) {
-	list := TrustedTokenIssuers{validEntry()}
-	require.NoError(t, list.Validate())
-	compiled := list[0].issuerRe
-	require.NotNil(t, compiled, "validation compiles the pattern")
-
-	require.True(t, list[0].IssuerMatches("https://acme.example.com/admin"))
-	require.False(t, list[0].IssuerMatches("https://acme.example.org/admin"))
-	require.Same(t, compiled, list[0].issuerRe, "matching reuses the compiled pattern")
 }

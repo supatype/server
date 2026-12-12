@@ -165,12 +165,10 @@ func (c *KeyCache) load(ctx context.Context, address string) (jwk.Set, error) {
 	return set, nil
 }
 
+// hasKey reports whether pick would choose a key from the set for this key id.
 func hasKey(set jwk.Set, kid string) bool {
-	if kid == "" {
-		return set.Len() == 1
-	}
-	_, ok := set.LookupKeyID(kid)
-	return ok
+	_, err := pick(set, kid)
+	return err == nil
 }
 
 // pick chooses the key by id. A token with no key id is only accepted when the set holds exactly

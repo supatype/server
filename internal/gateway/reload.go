@@ -6,9 +6,10 @@ package gateway
 // restarting the pod, so the auth service is rebuilt in place: the background
 // worker is told, a new API is built over the same database, and the handler
 // every request goes through is swapped to it. The database connection, the
-// template cache and the rate limiters are deliberately carried over — rebuilt
-// ones would drop every open connection, re-read every template and reset every
-// limiter's window on each edit.
+// template cache, the rate limiters and the trusted token key cache are
+// deliberately carried over, because rebuilt ones would drop every open
+// connection, re-read every template, reset every limiter's window and fetch
+// every issuer's keys again on each edit.
 
 import (
 	"github.com/sirupsen/logrus"
@@ -16,6 +17,7 @@ import (
 	"github.com/supatype/server/internal/auth/apiworker"
 	"github.com/supatype/server/internal/auth/mailer/templatemailer"
 	"github.com/supatype/server/internal/auth/storage"
+	"github.com/supatype/server/internal/auth/trustedtoken"
 	"github.com/supatype/server/internal/conf"
 	"github.com/supatype/server/internal/reloader"
 	"github.com/supatype/server/internal/utilities"
@@ -27,6 +29,7 @@ type apiReloader struct {
 	db        *storage.Connection
 	templates *templatemailer.Cache
 	limiters  *auth.LimiterOptions
+	keys      *trustedtoken.KeyCache
 }
 
 // Apply rebuilds the auth service over a new configuration and swaps it in.
@@ -38,5 +41,6 @@ func (r *apiReloader) Apply(latest *conf.GlobalConfiguration) {
 		latest, r.db, utilities.Version,
 		auth.WithMailer(templatemailer.FromConfig(latest, r.templates)),
 		r.limiters,
+		auth.WithTrustedTokenKeys(r.keys),
 	))
 }

@@ -235,7 +235,7 @@ func TestVerifyBindsEachECDSAAlgorithmToItsCurve(t *testing.T) {
 }
 
 func TestVerifyRefusesAnRSAKeyUnder2048Bits(t *testing.T) {
-	small, err := rsa.GenerateKey(rand.Reader, 1024)
+	small, err := rsa.GenerateKey(rand.Reader, 1024) // #nosec G403 -- the test needs a key under the 2048-bit floor to prove it is refused
 	require.NoError(t, err)
 	keys := &fakeKeys{body: keySetBody(t, publicJWK(t, &small.PublicKey, "k1", "RS256"))}
 	tok := signWith(t, jwt.SigningMethodRS256, small, goodClaims(), map[string]any{"kid": "k1"})

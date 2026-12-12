@@ -51,7 +51,6 @@ var stubRoutes = []struct {
 	path        string
 	serviceRole bool
 }{
-	{"/events/v1/acme", false},
 	{"/integrations/v1/connections/acme/key", true},
 	{"/integrations/v1/events/replay", true},
 	{"/erasure/v1/subject", true},

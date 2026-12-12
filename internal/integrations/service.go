@@ -18,6 +18,7 @@ import (
 	"github.com/sirupsen/logrus"
 
 	"github.com/supatype/server/internal/config"
+	"github.com/supatype/server/internal/integrations/events"
 	"github.com/supatype/server/internal/integrations/spec"
 	"github.com/supatype/server/internal/integrations/store"
 	"github.com/supatype/server/internal/modes"
@@ -42,6 +43,9 @@ type Deps struct {
 	FailedEventRetention time.Duration
 	// Secrets reads definition secrets. Nil means the environment (spec.EnvSecrets).
 	Secrets spec.Secrets
+	// Connected says whether a tenant has a stored connection. Nil means none do, so no unsigned
+	// event tenant is accepted until the connection store supplies one.
+	Connected events.Connected
 	// Now is the clock the retry pacing reads. Nil means time.Now; tests move it.
 	Now func() time.Time
 }
@@ -231,7 +235,7 @@ func (s *Service) firstSighting(m *proxy.RouteManifest) bool {
 // /erasure/v1 without stripping the prefix.
 func (s *Service) Handler() http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("POST /events/v1/{integration}", s.stub("S2", false))
+	mux.HandleFunc("POST /events/v1/{integration}", s.eventsRoute())
 	mux.HandleFunc("POST /integrations/v1/connections/{integration}/key", s.stub("S5", true))
 	mux.HandleFunc("POST /integrations/v1/events/replay", s.stub("S7", true))
 	mux.HandleFunc("POST /erasure/v1/subject", s.stub("S10", true))

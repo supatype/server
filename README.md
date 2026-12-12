@@ -59,7 +59,7 @@ Set `SUPATYPE_MODE` to control gateway behavior:
 
 ### Prerequisites
 
-- Go 1.26.11+
+- Go 1.26.12+
 - Docker (for local Postgres with the provided compose file)
 
 ### 1) Configure environment

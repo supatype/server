@@ -2,9 +2,11 @@ package gateway
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/supatype/server/internal/apiconfig"
@@ -112,5 +114,58 @@ func TestTheRequestPathReadsBackFromTheManifestsPostgREST(t *testing.T) {
 	rows, err := newAfterRows(d).Reader.ByKeys(context.Background(), req, "posts", []string{"id"}, []map[string]string{{"id": "1"}})
 	if err != nil || len(rows) != 1 || auth != "Bearer service" {
 		t.Fatalf("rows %v err %v auth %q", rows, err, auth)
+	}
+}
+
+// Dead letters are kept only where there is a SQL login to keep them over, and a pool that cannot
+// open leaves deliveries logged, as they were before dead letters existed.
+func TestTheDeadLetterStoreOpensOnlyOnAUsableSQLLogin(t *testing.T) {
+	if store, closeStore := newDeadLetterStore(&config.Config{}); store != nil || closeStore != nil {
+		t.Fatal("no SQL DSN, no store")
+	}
+	if store, closeStore := openDeadLetterStore("postgres://u:p@host:notaport/db", deadLetterPoolConns); store != nil || closeStore != nil {
+		t.Fatal("a connection string that does not parse must leave no store")
+	}
+	if store, closeStore := openDeadLetterStore("postgres://u:p@127.0.0.1:1/db", 0); store != nil || closeStore != nil {
+		t.Fatal("a pool that cannot hold a connection must leave no store")
+	}
+	store, closeStore := openDeadLetterStore("postgres://u:p@127.0.0.1:1/db", deadLetterPoolConns)
+	if store == nil || closeStore == nil {
+		t.Fatal("a valid DSN opens a store without connecting, since the pool is lazy")
+	}
+	closeStore()
+}
+
+// idleLetters is a dead-letter store holding one letter, enough to answer a listing.
+type idleLetters struct{}
+
+func (idleLetters) Save(context.Context, changelog.DeadLetter) error { return nil }
+
+func (idleLetters) List(context.Context, changelog.ListFilter) ([]changelog.DeadLetter, error) {
+	return []changelog.DeadLetter{{ID: 1, Function: "fn"}}, nil
+}
+
+func (idleLetters) Select(context.Context, changelog.Selector, int) ([]changelog.DeadLetter, error) {
+	return nil, nil
+}
+
+func (idleLetters) Payload(context.Context, int64) (json.RawMessage, error) { return nil, nil }
+
+func (idleLetters) RecordFailure(context.Context, int64, string) error { return nil }
+
+func (idleLetters) Delete(context.Context, changelog.Selector) (int64, error) { return 0, nil }
+
+// The admin API reaches the dead letters through the listener, which is supplied by option after the
+// handler is built, and answers 503 where there is no listener.
+func TestTheAdminAPIServesDeadLettersFromTheListener(t *testing.T) {
+	without := newRig(t, "dev")
+	if rec := without.do(http.MethodGet, "/admin/v1/hooks/dead-letters", asServiceRole); rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("no listener: %d %s, want 503", rec.Code, rec.Body)
+	}
+	listener := changelog.New(changelog.Config{DeadLetters: idleLetters{}})
+	with := newRigWith(t, "dev", nil, []DepsOption{WithAfterHookListener(listener)})
+	rec := with.do(http.MethodGet, "/admin/v1/hooks/dead-letters", asServiceRole)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"function":"fn"`) {
+		t.Fatalf("with a listener: %d %s, want the stored letter", rec.Code, rec.Body)
 	}
 }

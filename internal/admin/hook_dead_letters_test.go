@@ -3,6 +3,7 @@ package admin
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 	"testing"
@@ -18,17 +19,19 @@ import (
 type letterStore struct {
 	letters  []changelog.DeadLetter
 	lastList changelog.ListFilter
+	// err, when set, is what List, Select and Delete fail with.
+	err error
 }
 
 func (s *letterStore) Save(context.Context, changelog.DeadLetter) error { return nil }
 
 func (s *letterStore) List(_ context.Context, f changelog.ListFilter) ([]changelog.DeadLetter, error) {
 	s.lastList = f
-	return s.letters, nil
+	return s.letters, s.err
 }
 
 func (s *letterStore) Select(context.Context, changelog.Selector, int) ([]changelog.DeadLetter, error) {
-	return s.letters, nil
+	return s.letters, s.err
 }
 
 func (s *letterStore) Payload(context.Context, int64) (json.RawMessage, error) {
@@ -38,6 +41,9 @@ func (s *letterStore) Payload(context.Context, int64) (json.RawMessage, error) {
 func (s *letterStore) RecordFailure(context.Context, int64, string) error { return nil }
 
 func (s *letterStore) Delete(_ context.Context, sel changelog.Selector) (int64, error) {
+	if s.err != nil {
+		return 0, s.err
+	}
 	n := int64(len(s.letters))
 	s.letters = nil
 	return n, nil
@@ -117,6 +123,30 @@ func TestListDeadLettersRejectsABadCursor(t *testing.T) {
 	h := deadLetterHandler(&config.Config{ServiceRoleKey: "srk"}, &letterStore{})
 	if rec := call(t, h, http.MethodGet, "/hooks/dead-letters?after=x", "srk", ""); rec.Code != http.StatusBadRequest {
 		t.Fatalf("want 400, got %d", rec.Code)
+	}
+}
+
+func TestListDeadLettersRejectsABadLimit(t *testing.T) {
+	h := deadLetterHandler(&config.Config{ServiceRoleKey: "srk"}, &letterStore{})
+	if rec := call(t, h, http.MethodGet, "/hooks/dead-letters?limit=x", "srk", ""); rec.Code != http.StatusBadRequest {
+		t.Fatalf("want 400, got %d", rec.Code)
+	}
+}
+
+func TestDeadLetterActionsAnswer502WhenTheStoreFails(t *testing.T) {
+	h := deadLetterHandler(&config.Config{ServiceRoleKey: "srk"}, &letterStore{letters: sampleLetters(1), err: errors.New("store down")})
+	for _, c := range []struct{ method, path, body string }{
+		{http.MethodGet, "/hooks/dead-letters", ""},
+		{http.MethodPost, "/hooks/dead-letters/replay", `{"function":"fn"}`},
+		{http.MethodPost, "/hooks/dead-letters/discard", `{"function":"fn"}`},
+	} {
+		rec := call(t, h, c.method, c.path, "srk", c.body)
+		if rec.Code != http.StatusBadGateway {
+			t.Errorf("%s: want 502, got %d", c.path, rec.Code)
+		}
+		if !strings.Contains(rec.Body.String(), "store down") {
+			t.Errorf("%s: the store's reason should reach the caller: %s", c.path, rec.Body)
+		}
 	}
 }
 

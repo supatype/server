@@ -74,12 +74,22 @@ func newDeadLetterStore(cfg *config.Config) (changelog.DeadLetterStore, func()) 
 	if dsn == "" {
 		return nil, nil
 	}
+	return openDeadLetterStore(dsn, deadLetterPoolConns)
+}
+
+// deadLetterPoolConns is how many connections the dead-letter pool may hold. Dead letters are rare
+// and written one at a time, so two is plenty.
+const deadLetterPoolConns = 2
+
+// openDeadLetterStore opens the dead-letter pool on dsn, holding at most maxConns connections. The
+// pool connects lazily, so a database that is down surfaces on first use, not here.
+func openDeadLetterStore(dsn string, maxConns int32) (changelog.DeadLetterStore, func()) {
 	pc, err := pgxpool.ParseConfig(dsn)
 	if err != nil {
 		changelog.Log().WithError(err).Warn("cannot keep after-hook dead letters: the SQL connection string is not valid")
 		return nil, nil
 	}
-	pc.MaxConns = 2
+	pc.MaxConns = maxConns
 	pool, err := pgxpool.NewWithConfig(context.Background(), pc)
 	if err != nil {
 		changelog.Log().WithError(err).Warn("cannot keep after-hook dead letters: the pool did not open")

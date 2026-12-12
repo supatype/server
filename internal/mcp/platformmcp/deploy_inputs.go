@@ -69,6 +69,8 @@ type planBody struct {
 	Entry   string          `json:"entry,omitempty" jsonschema:"the schema entry file, when it is not the one get_schema_source returned"`
 	Renames json.RawMessage `json:"renames,omitempty" jsonschema:"renames the change makes, so a rename is not planned as a drop and a create"`
 	Hooks   []hookSource    `json:"hooks,omitempty" jsonschema:"the source of every hook handler that is new or changed"`
+
+	AllowDestructive bool `json:"allow_destructive,omitempty" jsonschema:"true only when the person asked for a change that drops or rewrites data (a removed table or column, a column rewrite). Without it such a change is refused. With it the plan marks those operations destructive: preview and staging then apply it when you call apply_schema_plan, and production still waits for a person to approve it in Studio, who sees them on their own"`
 }
 
 type planSchemaInput struct {
@@ -85,6 +87,13 @@ type planRef struct {
 type planInput struct {
 	onEnvironment
 	planRef
+}
+
+// rollbackSchemaInput takes the choice to plan a rollback, or the id of a rollback plan to apply.
+type rollbackSchemaInput struct {
+	onEnvironment
+	AllowDestructive bool   `json:"allow_destructive,omitempty" jsonschema:"true only when the person asked to roll back the environment's latest migration, which drops what it created. Send this or plan, not both"`
+	Plan             string `json:"plan,omitempty" jsonschema:"the plan id a production rollback returned, to roll back once a person has approved it. Send this or allow_destructive, not both"`
 }
 
 type functionSourceInput struct {

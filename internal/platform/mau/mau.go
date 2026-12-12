@@ -38,7 +38,7 @@ func Eligible(method, path, grantType string) bool {
 		return true
 	case "/auth/v1/token":
 		switch grantType {
-		case "password", "id_token", "pkce":
+		case "password", "id_token", "pkce", "token_exchange":
 			return true
 		}
 	}

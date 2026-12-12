@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -135,5 +136,65 @@ func TestTheRuleRewriteComposesWithAnEarlierRewrite(t *testing.T) {
 	resp := &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(""))}
 	if err := o.ModifyResponse(resp); err != nil || !called {
 		t.Fatalf("the earlier rewrite was dropped: called=%v err=%v", called, err)
+	}
+}
+
+// An earlier rewrite that fails stops the chain: its error is the proxy's, and the rule rewrite never runs.
+func TestTheRuleRewriteStopsAtAnEarlierRewritesError(t *testing.T) {
+	o := proxy.ProxyOpts{}
+	boom := errors.New("earlier rewrite failed")
+	o.ModifyResponse = func(*http.Response) error { return boom }
+	withWriteRuleAnswers()(&o)
+	resp := ruleResponse(io.NopCloser(strings.NewReader(pgrestFixed)))
+	if err := o.ModifyResponse(resp); !errors.Is(err, boom) {
+		t.Fatalf("err = %v, want the earlier rewrite's", err)
+	}
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Errorf("status = %d, want PostgREST's 400 left alone", resp.StatusCode)
+	}
+}
+
+// ruleResponse is a failed PATCH answered with JSON, the shape a write rule's error comes back in.
+func ruleResponse(body io.ReadCloser) *http.Response {
+	return &http.Response{
+		StatusCode: http.StatusBadRequest,
+		Header:     http.Header{"Content-Type": {"application/json"}},
+		Body:       body,
+		Request:    httptest.NewRequest(http.MethodPatch, "/rest/v1/interface", nil),
+	}
+}
+
+// A body too long to be a rule's error, or not JSON at all, reaches the caller whole.
+func TestTheRuleRewriteLeavesALongOrUnreadableBodyWhole(t *testing.T) {
+	long := `{"message":"` + strings.Repeat("x", maxRuleErrorBody) + `"}`
+	for name, body := range map[string]string{"too long": long, "not json": "<html>bad gateway</html>"} {
+		t.Run(name, func(t *testing.T) {
+			resp := ruleResponse(io.NopCloser(strings.NewReader(body)))
+			if err := rewriteWriteRule(resp); err != nil {
+				t.Fatal(err)
+			}
+			got, err := io.ReadAll(resp.Body)
+			if err != nil || string(got) != body || resp.StatusCode != http.StatusBadRequest {
+				t.Errorf("answer = %d %.40q (%v), want 400 and the body unchanged", resp.StatusCode, got, err)
+			}
+		})
+	}
+}
+
+// failingBody fails every read and every close, as a connection dropped mid-answer does.
+type failingBody struct{ err error }
+
+func (f failingBody) Read([]byte) (int, error) { return 0, f.err }
+func (f failingBody) Close() error             { return f.err }
+
+// A body that cannot be read, or closed once read, fails the rewrite with that error.
+func TestTheRuleRewriteReportsABodyThatFails(t *testing.T) {
+	broken := errors.New("connection reset")
+	if err := rewriteWriteRule(ruleResponse(failingBody{broken})); !errors.Is(err, broken) {
+		t.Errorf("a failed read: err = %v, want %v", err, broken)
+	}
+	resp := ruleResponse(readAndClose{Reader: strings.NewReader(pgrestFixed), Closer: failingBody{broken}})
+	if err := rewriteWriteRule(resp); !errors.Is(err, broken) {
+		t.Errorf("a failed close: err = %v, want %v", err, broken)
 	}
 }

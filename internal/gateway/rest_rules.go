@@ -70,10 +70,8 @@ func isRuleCandidate(resp *http.Response) bool {
 
 // replaceResponse swaps the response for the write rule's answer.
 func replaceResponse(resp *http.Response, e *txwrite.Error) error {
-	body, err := json.Marshal(e.RuleBody())
-	if err != nil {
-		return err
-	}
+	// A map of strings always marshals.
+	body, _ := json.Marshal(e.RuleBody())
 	if err := resp.Body.Close(); err != nil {
 		return err
 	}

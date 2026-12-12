@@ -225,3 +225,60 @@ func TestNestedRefusesAKeyInTheWrongCase(t *testing.T) {
 		}
 	}
 }
+
+// A body the guard cannot read as a nested write is refused before anything is forwarded.
+func TestNestedRefusesABodyItCannotRead(t *testing.T) {
+	for name, c := range map[string]struct {
+		cfg  Config
+		body string
+	}{
+		"a record that is not an object": {nestedConfig("editor", nestedManifest), `{"op":"create","record":[1]}`},
+		"an update with no key":          {nestedConfig("editor", nestedManifest), `{"op":"update","record":{"title":"x"}}`},
+		"an operation it does not know":  {nestedConfig("editor", nestedManifest), `{"op":"delete","record":{}}`},
+		"children that are not lists":    {nestedConfig("editor", nestedManifest), `{"op":"create","record":{},"children":[1]}`},
+		"a child update with no key": {nestedConfig("editor", nestedManifest),
+			`{"op":"update","key":{"id":"p1"},"children":{"items":{"update":[{"name":"n"}]}}}`},
+		"a detail update with no parent key": {detailConfig("editor"),
+			`{"op":"update","key":{"other":"p1"},"children":{"detail":{"update":[{"notes":"n"}]}}}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			up := &guardUpstream{rows: `[{"created_by":"owner-1"}]`}
+			if code := sendNested(t, up, c.cfg, c.body); code != http.StatusBadRequest {
+				t.Errorf("got %d, want 400", code)
+			}
+			if len(up.writes()) != 0 {
+				t.Errorf("forwarded %v", up.calls)
+			}
+		})
+	}
+}
+
+// A call with no children, and tables with nothing to protect, pass through as they were sent.
+func TestNestedPassesWhatHasNothingToGuard(t *testing.T) {
+	childOpen := nestedConfig("editor", nestedManifest)
+	childOpen.WriteProtection = func(context.Context) (map[string]studiobootstrap.TableProtection, bool) {
+		return map[string]studiobootstrap.TableProtection{"todo": todoProtection}, true
+	}
+	allOpen := nestedConfig("editor", nestedManifest)
+	allOpen.WriteProtection = func(context.Context) (map[string]studiobootstrap.TableProtection, bool) {
+		return map[string]studiobootstrap.TableProtection{}, true
+	}
+	for name, c := range map[string]struct {
+		cfg  Config
+		body string
+	}{
+		"no children":           {nestedConfig("editor", nestedManifest), `{"op":"create","record":{"title":"x"}}`},
+		"an unprotected child":  {childOpen, `{"op":"create","record":{},"children":{"items":{"create":[{"created_by":"x"}]}}}`},
+		"an unprotected parent": {allOpen, `{"op":"create","record":{"created_by":"x"},"children":{"items":{"create":[{}]}}}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			up := &guardUpstream{}
+			if code := sendNested(t, up, c.cfg, c.body); code != http.StatusOK {
+				t.Fatalf("got %d, want 200", code)
+			}
+			if len(up.writes()) != 1 {
+				t.Errorf("want the write forwarded once, got %v", up.calls)
+			}
+		})
+	}
+}

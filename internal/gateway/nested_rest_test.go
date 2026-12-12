@@ -3,6 +3,7 @@ package gateway
 import (
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -200,5 +201,13 @@ func TestNestedAPIIsNotOpenToAnAppMCPToken(t *testing.T) {
 	rec := a.do(http.MethodPost, nestedAPIPrefix+"interface", proven(signApp(t, appClaims(withScope(rw))), testMCPKey, createFields))
 	if rec.Code != http.StatusUnauthorized {
 		t.Errorf("an app MCP token: %d %s, want 401", rec.Code, rec.Body)
+	}
+}
+
+// A project with no route manifest yet has no models, so every table reads as no model and is refused.
+func TestNestedAPIHasNoModelsWithoutAManifest(t *testing.T) {
+	n := nestedAPI{manifestFor: func(*http.Request) *proxy.RouteManifest { return nil }}
+	if got := n.models(httptest.NewRequest(http.MethodPost, nestedAPIPrefix+"interface", nil)); got != nil {
+		t.Errorf("models = %v, want none", got)
 	}
 }

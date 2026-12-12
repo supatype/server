@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"slices"
 	"strings"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -89,14 +88,14 @@ func approvalResult(t deployTool, a answer) *sdk.CallToolResult {
 		return mcpserver.ToolError(refusal{message: "The account service asked for approval without a plan this server could read. Try again shortly."})
 	}
 	url := sum.ApprovalURL
-	text := approvalText(t.name, sum, url) + "\n\nplan: " + string(plan)
+	text := approvalText(t, sum, url) + "\n\nplan: " + string(plan)
 	return &sdk.CallToolResult{
 		Content:           []sdk.Content{&sdk.TextContent{Text: text}},
 		StructuredContent: approvalStructured{Status: "approval_required", ApprovalURL: url, PlanID: sum.ID, Plan: plan},
 	}
 }
 
-func approvalText(tool string, sum planSummary, url string) string {
+func approvalText(t deployTool, sum planSummary, url string) string {
 	var b strings.Builder
 	b.WriteString("approval_required: this change to production is planned and stored, and has not been applied. A person must approve it in Studio first.\n")
 	if url == "" {
@@ -104,17 +103,15 @@ func approvalText(tool string, sum planSummary, url string) string {
 	} else {
 		b.WriteString("Show the person this link and ask them to approve: " + url + "\n")
 	}
-	fmt.Fprintf(&b, "When they say they approved, call %s again with %s. The plan expires at %s. Do not call it again before then, and do not try to approve it yourself.", tool, againWith(tool, sum.ID), sum.ExpiresAt)
+	fmt.Fprintf(&b, "When they say they approved, call %s again with %s. The plan expires at %s. Do not call it again before then, and do not try to approve it yourself.", t.name, againWith(t, sum.ID), sum.ExpiresAt)
 	return b.String()
 }
 
 // againWith is what the agent repeats to apply an approved plan: the plan id for the schema and function
 // tools, and for a site tool the same arguments, because the plan is found again from them.
-func againWith(tool, planID string) string {
-	if slices.Contains(siteToolNames, tool) {
+func againWith(t deployTool, planID string) string {
+	if t.reappliesByArguments {
 		return "the same arguments (plan " + planID + ")"
 	}
 	return fmt.Sprintf("plan %q", planID)
 }
-
-var siteToolNames = []string{"publish_site", "rollback_site"}

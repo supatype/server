@@ -27,6 +27,9 @@ type deployTool struct {
 	hints                    *sdk.ToolAnnotations
 	input                    *jsonschema.Schema
 	request                  func(raw json.RawMessage) (deployRequest, error)
+	// reappliesByArguments is true for a tool that applies an approved plan by being called again with the same
+	// arguments, because it finds the plan from them; the others are called again with the plan id.
+	reappliesByArguments bool
 }
 
 // deployHints are the hints of a tool: reads are read only, a plan is a write that touches no project,
@@ -74,12 +77,12 @@ func deploySchema[In any]() *jsonschema.Schema {
 	return s
 }
 
-// deployTools are the thirteen tools, in the order they are listed: the schema and function tools, then the site tools.
+// deployTools are the tools, in the order they are listed: the schema and function tools, then the site tools.
 func deployTools() []deployTool {
 	return append(schemaAndFunctionTools(), siteTools()...)
 }
 
-// schemaAndFunctionTools are the ten tools of phases 1 to 3.
+// schemaAndFunctionTools are the schema and function tools.
 func schemaAndFunctionTools() []deployTool {
 	return []deployTool{
 		newDeployTool("get_schema_source", "Get schema source",

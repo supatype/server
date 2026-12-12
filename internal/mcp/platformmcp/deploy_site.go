@@ -3,7 +3,6 @@ package platformmcp
 import (
 	"errors"
 	"net/http"
-	"slices"
 	"strings"
 )
 
@@ -64,7 +63,7 @@ func stageSiteRequest(in stageSiteInput) (deployRequest, error) {
 	if len(in.Files) == 0 && len(in.Remove) == 0 && in.Spa == nil {
 		return deployRequest{}, errors.New("files is required: send the files to add, or remove to take files out of the draft")
 	}
-	if in.Base != "" && !slices.Contains([]string{"live", "empty"}, in.Base) {
+	if in.Base != "" && in.Base != "live" && in.Base != "empty" {
 		return deployRequest{}, errors.New("base must be live or empty")
 	}
 	if err := siteIDOf("draft", in.Draft, false); err != nil {
@@ -116,17 +115,24 @@ func siteFilesOf(files []siteFile) error {
 	return nil
 }
 
-// siteTools are the three static site tools, listed after the schema and function tools.
+// siteTools are the static site tools, listed after the schema and function tools.
 func siteTools() []deployTool {
 	return []deployTool{
 		newDeployTool("stage_site_files", "Stage site files",
 			"Add finished static files to a draft of an environment's site, which is not live until publish_site. Without a draft it opens one from the files now live (or from nothing with base empty); with the draft id an earlier call returned it adds to that draft, so a larger site is sent over several calls. The server hashes every file and picks content types from the extensions. A draft expires an hour after the last call."+siteRules,
 			deployHints(false, false), stageSiteRequest),
-		newDeployTool("publish_site", "Publish a site draft",
+		reappliedByArguments(newDeployTool("publish_site", "Publish a site draft",
 			"Make a staged draft the live site of one environment, replacing the files that are live. Preview and staging go live at once; production answers approval_required until a person has approved exactly these files in Studio, then call again with the same draft. A draft changed since the plan was made needs a new approval. The environment's previous site is kept for rollback_site."+siteRules,
-			deployHints(false, true), publishSiteRequest),
-		newDeployTool("rollback_site", "Roll back a site",
+			deployHints(false, true), publishSiteRequest)),
+		reappliedByArguments(newDeployTool("rollback_site", "Roll back a site",
 			"Go back to the previous live site of one environment, or to a deployment named by id. This replaces the files that are live. Preview and staging roll back at once; production answers approval_required until a person approves it in Studio."+siteRules,
-			deployHints(false, true), rollbackSiteRequest),
+			deployHints(false, true), rollbackSiteRequest)),
 	}
+}
+
+// reappliedByArguments marks a tool that applies an approved plan when it is called again with the same
+// arguments, which is how the agent is told to call it again.
+func reappliedByArguments(t deployTool) deployTool {
+	t.reappliesByArguments = true
+	return t
 }

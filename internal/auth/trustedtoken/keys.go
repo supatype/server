@@ -50,6 +50,10 @@ type KeyCache struct {
 	now     func() time.Time
 	entries map[string]*cachedSet
 	flight  singleflight.Group
+
+	// fingerprint is the digest of the entry list the cache last served, set once synced (see Sync).
+	fingerprint string
+	synced      bool
 }
 
 // NewKeyCache builds a cache. A nil fetch or now takes the default.

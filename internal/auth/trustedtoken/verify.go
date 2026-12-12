@@ -51,6 +51,7 @@ func NewVerifier(entries conf.TrustedTokenIssuers, keys *KeyCache, now func() ti
 	if keys == nil {
 		keys = NewKeyCache(nil, now)
 	}
+	keys.Sync(entries)
 	v := &Verifier{keys: keys, now: now}
 	for _, src := range entries {
 		e, err := compileEntry(src)

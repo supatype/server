@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/supatype/server/internal/auth/grants"
 	"github.com/supatype/server/internal/data/keyspace"
 )
 
@@ -41,6 +42,7 @@ func Eligible(method, path, grantType string) bool {
 		case "password", "id_token", "pkce":
 			return true
 		}
+		return grants.IsTokenExchange(grantType)
 	}
 	return false
 }

@@ -162,7 +162,10 @@ func buildRequest(ctx context.Context, conn spec.Connection, key connections.Key
 
 func requestBody(req spec.RequestSpec) (io.Reader, error) {
 	if req.GraphQL == "" {
-		return nil, nil
+		if len(req.Body) == 0 {
+			return nil, nil
+		}
+		return bytes.NewReader(req.Body), nil
 	}
 	raw, err := json.Marshal(struct {
 		Query     string                     `json:"query"`

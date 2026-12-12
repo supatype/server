@@ -125,6 +125,12 @@ func (c *Connection) clone() *Connection {
 		budget := *c.Budget
 		out.Budget = &budget
 	}
+	if c.Session != nil {
+		session := *c.Session
+		session.Request = c.Session.Request.clone()
+		session.Claims = maps.Clone(c.Session.Claims)
+		out.Session = &session
+	}
 	return &out
 }
 
@@ -156,6 +162,7 @@ func cloneChildren(in []Child) []Child {
 }
 
 func (r RequestSpec) clone() RequestSpec {
+	r.Body = slices.Clone(r.Body)
 	r.Variables = maps.Clone(r.Variables)
 	for k, v := range r.Variables {
 		r.Variables[k] = slices.Clone(v)

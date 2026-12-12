@@ -9,6 +9,7 @@ import (
 	"github.com/supatype/server/internal/auth/apierrors"
 	"github.com/supatype/server/internal/auth/models"
 	"github.com/supatype/server/internal/auth/shared"
+	"github.com/supatype/server/internal/auth/storage"
 	"github.com/supatype/server/internal/conf"
 	"github.com/supatype/server/internal/security"
 
@@ -17,6 +18,18 @@ import (
 
 func sendJSON(w http.ResponseWriter, status int, obj interface{}) error {
 	return shared.SendJSON(w, status, obj)
+}
+
+// transactionError is the answer to an error from a sign-in transaction. An error that already
+// says what to send (a committed-with-error or an HTTP error) goes out as it is, and anything else
+// is a server error that hides its cause from the caller.
+func transactionError(err error) error {
+	switch err.(type) {
+	case *storage.CommitWithError, *HTTPError:
+		return err
+	default:
+		return apierrors.NewOAuthError("server_error", "Internal Server Error").WithInternalError(err)
+	}
 }
 
 func isAdmin(u *models.User, config *conf.GlobalConfiguration) bool {
@@ -64,6 +77,7 @@ type RequestParams interface {
 		SingleSignOnParams |
 		SmsParams |
 		Web3GrantParams |
+		TokenExchangeGrantParams |
 		UserUpdateParams |
 		VerifyFactorParams |
 		VerifyParams |

@@ -57,7 +57,10 @@ func (a *API) Token(w http.ResponseWriter, r *http.Request) error {
 		handler = a.Web3Grant
 		limiter = a.limiterOpts.Web3
 	default:
-		return apierrors.NewBadRequestError(apierrors.ErrorCodeInvalidCredentials, "unsupported_grant_type")
+		if !isTokenExchangeGrant(grantType) {
+			return apierrors.NewBadRequestError(apierrors.ErrorCodeInvalidCredentials, "unsupported_grant_type")
+		}
+		handler = a.TokenExchangeGrant
 	}
 
 	if err := a.performRateLimiting(limiter, r); err != nil {

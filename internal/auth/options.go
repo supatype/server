@@ -8,6 +8,7 @@ import (
 	"github.com/didip/tollbooth/v5/limiter"
 	"github.com/supatype/server/internal/auth/mailer"
 	"github.com/supatype/server/internal/auth/tokens"
+	"github.com/supatype/server/internal/auth/trustedtoken"
 	"github.com/supatype/server/internal/conf"
 	"github.com/supatype/server/internal/ratelimit"
 )
@@ -29,6 +30,15 @@ func WithMailer(m mailer.Mailer) Option {
 func WithTokenService(service *tokens.Service) Option {
 	return optionFunc(func(a *API) {
 		a.tokenService = service
+	})
+}
+
+// WithTrustedTokenKeys sets the cache of trusted issuers' key sets. A caller that rebuilds the API
+// on a configuration change passes the same cache each time, so the fetched keys carry over.
+// A nil cache is ignored and the API makes its own.
+func WithTrustedTokenKeys(keys *trustedtoken.KeyCache) Option {
+	return optionFunc(func(a *API) {
+		a.trustedKeys = keys
 	})
 }
 

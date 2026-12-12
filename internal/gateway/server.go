@@ -27,12 +27,14 @@ import (
 	"github.com/supatype/server/internal/auth/provider"
 	smsprovider "github.com/supatype/server/internal/auth/sms_provider"
 	"github.com/supatype/server/internal/auth/storage"
+	"github.com/supatype/server/internal/auth/trustedtoken"
 	"github.com/supatype/server/internal/conf"
 	"github.com/supatype/server/internal/config"
 	"github.com/supatype/server/internal/corsorigins"
 	"github.com/supatype/server/internal/data"
 	"github.com/supatype/server/internal/data/keyspace"
 	"github.com/supatype/server/internal/deno"
+	"github.com/supatype/server/internal/integrations"
 	"github.com/supatype/server/internal/observability"
 	"github.com/supatype/server/internal/outerhealth"
 	"github.com/supatype/server/internal/platform"
@@ -139,9 +141,15 @@ func NewWithApp(ctx context.Context) (http.Handler, http.Handler, func(), error)
 
 	mrCache := templatemailer.NewCache()
 	limiterOpts := auth.NewLimiterOptions(authCfg)
+	trustedKeys := trustedtoken.NewKeyCache(nil, nil)
+	// The integrations service needs the live manifest, which is loaded later, so the sign-in hook is
+	// made now and bound to the service once it exists.
+	signInKeys := integrations.NewSignIn()
 	initialAPI := auth.NewAPIWithVersion(
 		authCfg, db, utilities.Version,
 		limiterOpts,
+		auth.WithTrustedTokenKeys(trustedKeys),
+		auth.WithKeyObtainer(signInKeys),
 		auth.WithMailer(templatemailer.FromConfig(authCfg, mrCache)),
 	)
 	logrus.WithField("version", initialAPI.Version()).Info("auth API initialised")
@@ -273,6 +281,7 @@ func NewWithApp(ctx context.Context) (http.Handler, http.Handler, func(), error)
 	if err != nil {
 		return fail(fmt.Errorf("serve: %w", err))
 	}
+	signInKeys.Bind(integ)
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
@@ -372,6 +381,8 @@ func NewWithApp(ctx context.Context) (http.Handler, http.Handler, func(), error)
 				db:        db,
 				templates: mrCache,
 				limiters:  limiterOpts,
+				keys:      trustedKeys,
+				obtainer:  signInKeys,
 			}
 
 			rl := reloader.NewReloader(rc, WatchDir)

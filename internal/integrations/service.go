@@ -248,9 +248,11 @@ func (s *Service) serviceKey() string {
 	return s.deps.ServiceRoleKey()
 }
 
+// writeError replies in the error shape every other route of the server uses (see writeJSONError in
+// internal/modes): {"code": "...", "message": "..."}.
 func writeError(w http.ResponseWriter, status int, code, message string) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(map[string]string{"error": code, "message": message})
+	_ = json.NewEncoder(w).Encode(map[string]string{"code": code, "message": message})
 }

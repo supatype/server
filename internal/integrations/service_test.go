@@ -27,7 +27,7 @@ func newTestService(t *testing.T, deps Deps) *Service {
 }
 
 type answer struct {
-	Error   string `json:"error"`
+	Code    string `json:"code"`
 	Message string `json:"message"`
 }
 
@@ -63,7 +63,7 @@ func TestEveryStubRouteAnswers501WhenReady(t *testing.T) {
 	s.setState(Ready, "")
 	for _, r := range stubRoutes {
 		code, body, _ := call(t, s, http.MethodPost, r.path, r.serviceRole)
-		if code != http.StatusNotImplemented || body.Error != "not_implemented" || body.Message == "" {
+		if code != http.StatusNotImplemented || body.Code != "not_implemented" || body.Message == "" {
 			t.Errorf("POST %s = %d %+v, want 501 not_implemented", r.path, code, body)
 		}
 	}
@@ -77,7 +77,7 @@ func TestTheServiceRoleRoutesRefuseACallerWithoutTheKey(t *testing.T) {
 			continue
 		}
 		code, body, _ := call(t, s, http.MethodPost, r.path, false)
-		if code != http.StatusUnauthorized || body.Error != "service_role_required" {
+		if code != http.StatusUnauthorized || body.Code != "service_role_required" {
 			t.Errorf("POST %s without the key = %d %+v, want 401 service_role_required", r.path, code, body)
 		}
 	}
@@ -108,10 +108,25 @@ func TestEveryRouteAnswers503WhileTheFeatureIsOff(t *testing.T) {
 			// Without the key too: the answer about availability comes first, and a platform
 			// retries on 503.
 			code, body, hdr := call(t, s, http.MethodPost, r.path, false)
-			if code != http.StatusServiceUnavailable || body.Error != "integrations_unavailable" || hdr.Get("Retry-After") == "" {
+			if code != http.StatusServiceUnavailable || body.Code != "integrations_unavailable" || hdr.Get("Retry-After") == "" {
 				t.Errorf("state %d POST %s = %d %+v", state, r.path, code, body)
 			}
 		}
+	}
+}
+
+func TestErrorsUseTheServersCodeAndMessageShape(t *testing.T) {
+	s := newTestService(t, Deps{})
+	s.setState(Unavailable, "off")
+	req := httptest.NewRequest(http.MethodPost, "/events/v1/acme", strings.NewReader("{}"))
+	rec := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, req)
+	var raw map[string]string
+	if err := json.Unmarshal(rec.Body.Bytes(), &raw); err != nil {
+		t.Fatalf("body is not a JSON object of strings: %q", rec.Body.String())
+	}
+	if len(raw) != 2 || raw["code"] != "integrations_unavailable" || raw["message"] == "" {
+		t.Errorf("body = %v, want exactly code and message", raw)
 	}
 }
 
@@ -134,7 +149,7 @@ func TestAnUnknownRouteOrMethodIsAJSON404(t *testing.T) {
 		{http.MethodPost, "/integrations/v1/nothing"},
 	} {
 		code, body, _ := call(t, s, c.method, c.path, true)
-		if code != http.StatusNotFound || body.Error != "not_found" {
+		if code != http.StatusNotFound || body.Code != "not_found" {
 			t.Errorf("%s %s = %d %+v, want 404 not_found", c.method, c.path, code, body)
 		}
 	}
@@ -153,7 +168,7 @@ func TestPerTenantModeAndNoDSNTurnTheFeatureOffWithoutStoppingAnything(t *testin
 		if state != Unavailable || reason == "" {
 			t.Errorf("%s: state = %d, reason %q", name, state, reason)
 		}
-		if code, body, _ := call(t, s, http.MethodPost, "/events/v1/acme", false); code != http.StatusServiceUnavailable || body.Error != "integrations_unavailable" {
+		if code, body, _ := call(t, s, http.MethodPost, "/events/v1/acme", false); code != http.StatusServiceUnavailable || body.Code != "integrations_unavailable" {
 			t.Errorf("%s: route answered %d %+v", name, code, body)
 		}
 	}

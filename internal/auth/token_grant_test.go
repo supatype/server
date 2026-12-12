@@ -23,6 +23,12 @@ func grantRequest(query string, form url.Values) *http.Request {
 	return req
 }
 
+// tokenAPI is an API with no database and no limiters, which is all Token needs to refuse a grant:
+// it reads the limiter set before it looks at the grant, so the set must exist.
+func tokenAPI() *API {
+	return &API{limiterOpts: &LimiterOptions{}}
+}
+
 func requireUnsupportedGrant(t *testing.T, err error) {
 	t.Helper()
 	var httpErr *apierrors.HTTPError
@@ -37,7 +43,7 @@ func requireUnsupportedGrant(t *testing.T, err error) {
 func TestTokenIgnoresGrantTypeInFormBody(t *testing.T) {
 	req := grantRequest("", url.Values{"grant_type": {"password"}})
 
-	err := (&API{}).Token(httptest.NewRecorder(), req)
+	err := tokenAPI().Token(httptest.NewRecorder(), req)
 
 	requireUnsupportedGrant(t, err)
 }
@@ -47,7 +53,7 @@ func TestTokenIgnoresGrantTypeInFormBody(t *testing.T) {
 func TestTokenGrantTypeFromQueryWinsOverBody(t *testing.T) {
 	req := grantRequest("grant_type=nonsense", url.Values{"grant_type": {"password"}})
 
-	err := (&API{}).Token(httptest.NewRecorder(), req)
+	err := tokenAPI().Token(httptest.NewRecorder(), req)
 
 	requireUnsupportedGrant(t, err)
 }

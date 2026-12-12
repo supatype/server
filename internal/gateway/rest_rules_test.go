@@ -77,6 +77,25 @@ func TestTheRESTProxyAnswersAStaleSaveWith409AndTheContractBodyWhateverPostgREST
 	}
 }
 
+func TestTheRESTProxyAnswersAVisibilityRefusalWith403(t *testing.T) {
+	for name, tc := range map[string]struct {
+		upstream string
+		want     map[string]any
+	}{
+		"a record the writer cannot read": {
+			`{"code":"42501","details":"{\"code\":\"record_not_visible\",\"table\":\"interface\",\"key\":\"7\"}","hint":null,"message":"record 7 cannot be read"}`,
+			map[string]any{"code": "record_not_visible", "message": "record 7 cannot be read", "key": "7"}},
+		"a parent the writer cannot see": {
+			`{"code":"42501","details":"{\"code\":\"parent_not_visible\",\"table\":\"f\",\"column\":\"interface_id\"}","hint":null,"message":"names a row that cannot be read"}`,
+			map[string]any{"code": "parent_not_visible", "message": "names a row that cannot be read", "column": "interface_id"}},
+	} {
+		rec, _ := restThrough(t, http.MethodPost, postgrestError(403, tc.upstream), nil)
+		if got := bodyOf(rec.Body.Bytes()); rec.Code != http.StatusForbidden || !sameJSON(got, tc.want) {
+			t.Errorf("%s: %d %v, want 403 %v", name, rec.Code, got, tc.want)
+		}
+	}
+}
+
 func TestTheRESTProxyAnswersAFixedColumnWith403AndTheContractBody(t *testing.T) {
 	rec, _ := restThrough(t, http.MethodPatch, postgrestError(403, pgrestFixed), nil)
 	want := map[string]any{"code": "immutable_column", "message": "column cannot be changed", "column": "organization_id"}

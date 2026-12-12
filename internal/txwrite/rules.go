@@ -3,6 +3,7 @@ package txwrite
 import (
 	"encoding/json"
 	"net/http"
+	"slices"
 )
 
 // The codes the engine's write rules raise (Write-Rules-And-Aggregate-Versions-Plan section 8). The engine
@@ -12,7 +13,15 @@ const (
 	CodeVersionConflict = "version_conflict"
 	CodeImmutableColumn = "immutable_column"
 	CodeInheritMismatch = "inherit_mismatch"
+	// CodeRecordNotVisible is a write to a versioned record its writer cannot read (DETAIL names the key),
+	// and CodeParentNotVisible an inherited column whose parent row the writer cannot see (DETAIL names the
+	// link column). Both are 42501 and answer 403.
+	CodeRecordNotVisible = "record_not_visible"
+	CodeParentNotVisible = "parent_not_visible"
 )
+
+// ruleCodes are the codes a write rule's DETAIL may carry.
+var ruleCodes = []string{CodeVersionConflict, CodeImmutableColumn, CodeInheritMismatch, CodeRecordNotVisible, CodeParentNotVisible}
 
 // versionConflictMessage is the sentence a version_conflict answer carries.
 const versionConflictMessage = "The record changed since it was read."
@@ -34,11 +43,10 @@ func ParseRuleDetail(detail string) (RuleDetail, bool) {
 	if detail == "" || json.Unmarshal([]byte(detail), &d) != nil {
 		return RuleDetail{}, false
 	}
-	switch d.Code {
-	case CodeVersionConflict, CodeImmutableColumn, CodeInheritMismatch:
-		return d, true
+	if !slices.Contains(ruleCodes, d.Code) {
+		return RuleDetail{}, false
 	}
-	return RuleDetail{}, false
+	return d, true
 }
 
 // Status is the HTTP status the rule answers with: 409 for a stale save, 403 for a refused column.
@@ -58,6 +66,9 @@ func (d RuleDetail) Error(key, message string) *Error {
 		return e
 	}
 	e.Column = d.Column
+	if d.Code == CodeRecordNotVisible {
+		e.Key = d.Key
+	}
 	return e
 }
 
@@ -65,19 +76,16 @@ func (d RuleDetail) Error(key, message string) *Error {
 // code, message and, by rule, the versions or the column.
 func (e *Error) RuleBody() map[string]string {
 	body := map[string]string{"code": e.Code, "message": e.Message}
-	if e.Code == CodeVersionConflict {
+	switch e.Code {
+	case CodeVersionConflict:
 		body["expected_version"], body["current_version"] = e.Expected, e.Current
-	} else {
+	case CodeRecordNotVisible:
+		body["key"] = e.Key
+	default:
 		body["column"] = e.Column
 	}
 	return body
 }
 
 // IsRule says the error is one of the write rules' answers, which carry the body of RuleBody.
-func (e *Error) IsRule() bool {
-	switch e.Code {
-	case CodeVersionConflict, CodeImmutableColumn, CodeInheritMismatch:
-		return true
-	}
-	return false
-}
+func (e *Error) IsRule() bool { return slices.Contains(ruleCodes, e.Code) }

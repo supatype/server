@@ -214,6 +214,10 @@ func TestWriteRuleErrorsAnswerWithTheContractBody(t *testing.T) {
 			map[string]any{"code": "immutable_column", "message": "m", "column": "organization_id"}},
 		{&txwrite.Error{Status: 403, Code: txwrite.CodeInheritMismatch, Message: "m", Column: "organization_id"}, 403,
 			map[string]any{"code": "inherit_mismatch", "message": "m", "column": "organization_id"}},
+		{&txwrite.Error{Status: 403, Code: txwrite.CodeRecordNotVisible, Message: "m", Key: "7"}, 403,
+			map[string]any{"code": "record_not_visible", "message": "m", "key": "7"}},
+		{&txwrite.Error{Status: 403, Code: txwrite.CodeParentNotVisible, Message: "m", Column: "interface_id"}, 403,
+			map[string]any{"code": "parent_not_visible", "message": "m", "column": "interface_id"}},
 	} {
 		for _, withPath := range []bool{true, false} {
 			rec := &recorderWriter{header: http.Header{}}

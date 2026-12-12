@@ -93,3 +93,41 @@ func TestRequestHeadersNameTheAppMCPOnlyForItsCallers(t *testing.T) {
 		t.Error("a direct caller carries x-supatype-via")
 	}
 }
+
+const (
+	notReadableDetail = `{"code":"record_not_visible","table":"interface","key":"7"}`
+	noParentDetail    = `{"code":"parent_not_visible","table":"interface_field","column":"interface_id"}`
+)
+
+// A writer who cannot read the record, or the parent an inherited column comes from, is refused 403 with a
+// body that names the key or the link column, whatever the SQLSTATE.
+func TestVisibilityRefusalsAreForbiddenAndNameTheKeyOrTheColumn(t *testing.T) {
+	for name, tc := range map[string]struct {
+		pg   pgconn.PgError
+		code string
+		body map[string]string
+	}{
+		"a record the writer cannot read": {pgconn.PgError{Code: "42501", Message: "record 7 does not exist or cannot be read", Detail: notReadableDetail},
+			CodeRecordNotVisible, map[string]string{"code": CodeRecordNotVisible, "message": "record 7 does not exist or cannot be read", "key": "7"}},
+		"a parent the writer cannot see": {pgconn.PgError{Code: "42501", Message: "names a row that cannot be read", Detail: noParentDetail},
+			CodeParentNotVisible, map[string]string{"code": CodeParentNotVisible, "message": "names a row that cannot be read", "column": "interface_id"}},
+		"a parent at another state": {pgconn.PgError{Code: "P0001", Message: "m", Detail: noParentDetail},
+			CodeParentNotVisible, map[string]string{"code": CodeParentNotVisible, "message": "m", "column": "interface_id"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := MapError(&tc.pg, "", "")
+			if e.Status != http.StatusForbidden || e.Code != tc.code || !e.IsRule() {
+				t.Fatalf("answer = %+v, want 403 %s", e, tc.code)
+			}
+			body := e.RuleBody()
+			if len(body) != len(tc.body) {
+				t.Fatalf("body = %v, want %v", body, tc.body)
+			}
+			for k, v := range tc.body {
+				if body[k] != v {
+					t.Errorf("%s = %q, want %q", k, body[k], v)
+				}
+			}
+		})
+	}
+}

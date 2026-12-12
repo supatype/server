@@ -54,6 +54,10 @@ type TrustedTokenIssuer struct {
 	// ClockSkewSeconds is the allowance for clock differences on exp, nbf and iat. Zero means 30.
 	ClockSkewSeconds int `json:"clock_skew_seconds,omitempty"`
 
+	// issuerRe is Issuer compiled once by validate. An entry that was never validated compiles on
+	// each use instead.
+	issuerRe *regexp.Regexp
+
 	// MaxLifetimeSeconds, when above zero, refuses a token that expires further ahead than this.
 	MaxLifetimeSeconds int `json:"max_lifetime_seconds,omitempty"`
 }
@@ -66,11 +70,13 @@ const (
 )
 
 var (
-	hmacAlgs  = map[string]bool{"HS256": true, "HS384": true, "HS512": true}
-	asymAlgs  = map[string]bool{"RS256": true, "RS384": true, "RS512": true, "PS256": true, "PS384": true, "PS512": true, "ES256": true, "ES384": true, "ES512": true, "EdDSA": true}
-	nameRe    = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]*$`)
-	targetRe  = regexp.MustCompile(`^(app_metadata|user_metadata)\.([A-Za-z][A-Za-z0-9_]{0,63})$`)
-	reservedK = map[string]bool{"provider": true, "providers": true, "tenant": true}
+	hmacAlgs = map[string]bool{"HS256": true, "HS384": true, "HS512": true}
+	asymAlgs = map[string]bool{"RS256": true, "RS384": true, "RS512": true, "PS256": true, "PS384": true, "PS512": true, "ES256": true, "ES384": true, "ES512": true, "EdDSA": true}
+	nameRe   = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]*$`)
+	targetRe = regexp.MustCompile(`^(app_metadata|user_metadata)\.([A-Za-z][A-Za-z0-9_]{0,63})$`)
+	// reservedK are app_metadata keys an outside token can never set. role and roles are read by
+	// other parts of the server to grant access, so a token must not be able to write them.
+	reservedK = map[string]bool{"provider": true, "providers": true, "tenant": true, "role": true, "roles": true}
 )
 
 // ClockSkew is the allowance for clock differences, with the default applied.
@@ -86,9 +92,12 @@ func (e *TrustedTokenIssuer) UsesSecret() bool { return hmacAlgs[e.Alg] }
 
 // IssuerMatches reports whether iss matches the entry's issuer pattern as a whole.
 func (e *TrustedTokenIssuer) IssuerMatches(iss string) bool {
-	re, err := compileIssuerPattern(e.Issuer)
-	if err != nil {
-		return false
+	re := e.issuerRe
+	if re == nil {
+		var err error
+		if re, err = compileIssuerPattern(e.Issuer); err != nil {
+			return false
+		}
 	}
 	return re.MatchString(iss)
 }
@@ -149,9 +158,11 @@ func (e *TrustedTokenIssuer) validate() error {
 	if err := e.validateVerify(); err != nil {
 		return err
 	}
-	if _, err := compileIssuerPattern(e.Issuer); err != nil {
+	re, err := compileIssuerPattern(e.Issuer)
+	if err != nil {
 		return err
 	}
+	e.issuerRe = re
 	if e.Audience == "" {
 		return errors.New("audience is required")
 	}
@@ -242,6 +253,9 @@ func compileIssuerPattern(pattern string) (*regexp.Regexp, error) {
 	if pattern == "" || strings.HasPrefix(pattern, "*") || strings.Contains(pattern, "***") {
 		return nil, errors.New("issuer pattern must start with literal text and use * or ** only")
 	}
+	if err := checkDoubleStars(pattern); err != nil {
+		return nil, err
+	}
 	var b strings.Builder
 	b.WriteString("^")
 	for i := 0; i < len(pattern); {
@@ -263,4 +277,32 @@ func compileIssuerPattern(pattern string) (*regexp.Regexp, error) {
 	}
 	b.WriteString("$")
 	return regexp.Compile(b.String())
+}
+
+// checkDoubleStars allows ** only straight after a slash that follows the host, so a ** can match
+// the rest of a path but can never stretch the host: https://auth.example.com** would otherwise
+// match https://auth.example.com.evil.test/x.
+func checkDoubleStars(pattern string) error {
+	if !strings.Contains(pattern, "**") {
+		return nil
+	}
+	start := 0
+	if i := strings.Index(pattern, "://"); i >= 0 {
+		start = i + 3
+	}
+	hostEnd := strings.Index(pattern[start:], "/")
+	if hostEnd < 0 {
+		return errors.New("issuer pattern may use ** only after a / that follows the host")
+	}
+	hostEnd += start
+	for i := 0; i+1 < len(pattern); i++ {
+		if pattern[i] != '*' || pattern[i+1] != '*' {
+			continue
+		}
+		if i-1 < hostEnd || pattern[i-1] != '/' {
+			return errors.New("issuer pattern may use ** only after a / that follows the host")
+		}
+		i++
+	}
+	return nil
 }

@@ -55,36 +55,44 @@ func TestTrustedTokenIssuersValidate(t *testing.T) {
 		edit    func(*TrustedTokenIssuer)
 		wantErr string
 	}{
-		"valid secret entry":      {func(e *TrustedTokenIssuer) {}, ""},
-		"valid jwks entry":        {jwks, ""},
-		"alg none":                {func(e *TrustedTokenIssuer) { e.Alg = "none" }, "not supported"},
-		"alg empty":               {func(e *TrustedTokenIssuer) { e.Alg = "" }, "not supported"},
-		"alg unknown":             {func(e *TrustedTokenIssuer) { e.Alg = "HS999" }, "not supported"},
-		"short secret":            {func(e *TrustedTokenIssuer) { e.Secret = "short" }, "secret of at least"},
-		"hmac with jwks":          {func(e *TrustedTokenIssuer) { e.JWKSURL = "https://k.example.com/j" }, "no jwks_url"},
-		"asym with secret":        {func(e *TrustedTokenIssuer) { jwks(e); e.Secret = testSecret }, "no secret"},
-		"jwks over http":          {func(e *TrustedTokenIssuer) { jwks(e); e.JWKSURL = "http://k.example.com/j" }, "https"},
-		"jwks with credentials":   {func(e *TrustedTokenIssuer) { jwks(e); e.JWKSURL = "https://u:p@k.example.com/j" }, "https"},
-		"jwks no host":            {func(e *TrustedTokenIssuer) { jwks(e); e.JWKSURL = "https:///j" }, "https"},
-		"jwks missing":            {func(e *TrustedTokenIssuer) { jwks(e); e.JWKSURL = "" }, "https"},
-		"name uppercase":          {func(e *TrustedTokenIssuer) { e.Name = "Acme" }, "name must"},
-		"name empty":              {func(e *TrustedTokenIssuer) { e.Name = "" }, "name must"},
-		"name with colon":         {func(e *TrustedTokenIssuer) { e.Name = "a:b" }, "name must"},
-		"issuer empty":            {func(e *TrustedTokenIssuer) { e.Issuer = "" }, "issuer pattern"},
-		"issuer starts wildcard":  {func(e *TrustedTokenIssuer) { e.Issuer = "*.example.com" }, "issuer pattern"},
-		"issuer triple star":      {func(e *TrustedTokenIssuer) { e.Issuer = "https://***.example.com" }, "issuer pattern"},
-		"audience empty":          {func(e *TrustedTokenIssuer) { e.Audience = "" }, "audience"},
-		"no subject":              {func(e *TrustedTokenIssuer) { e.Subject = nil }, "subject"},
-		"subject empty path":      {func(e *TrustedTokenIssuer) { e.Subject = []string{"a..b"} }, "empty part"},
-		"tenant empty part":       {func(e *TrustedTokenIssuer) { e.Tenant = "a." }, "empty part"},
-		"claim bad destination":   {func(e *TrustedTokenIssuer) { e.Claims = map[string]string{"role": "sub"} }, "destination"},
-		"claim nested key":        {func(e *TrustedTokenIssuer) { e.Claims = map[string]string{"app_metadata.a.b": "sub"} }, "destination"},
-		"claim reserved provider": {func(e *TrustedTokenIssuer) { e.Claims = map[string]string{"app_metadata.provider": "sub"} }, "reserved"},
-		"claim reserved tenant":   {func(e *TrustedTokenIssuer) { e.Claims = map[string]string{"app_metadata.tenant": "sub"} }, "reserved"},
-		"claim bad source":        {func(e *TrustedTokenIssuer) { e.Claims = map[string]string{"user_metadata.x": ""} }, "empty"},
-		"skew negative":           {func(e *TrustedTokenIssuer) { e.ClockSkewSeconds = -1 }, "clock_skew"},
-		"skew too large":          {func(e *TrustedTokenIssuer) { e.ClockSkewSeconds = 3600 }, "clock_skew"},
-		"lifetime negative":       {func(e *TrustedTokenIssuer) { e.MaxLifetimeSeconds = -5 }, "max_lifetime"},
+		"valid secret entry":               {func(e *TrustedTokenIssuer) {}, ""},
+		"valid jwks entry":                 {jwks, ""},
+		"alg none":                         {func(e *TrustedTokenIssuer) { e.Alg = "none" }, "not supported"},
+		"alg empty":                        {func(e *TrustedTokenIssuer) { e.Alg = "" }, "not supported"},
+		"alg unknown":                      {func(e *TrustedTokenIssuer) { e.Alg = "HS999" }, "not supported"},
+		"short secret":                     {func(e *TrustedTokenIssuer) { e.Secret = "short" }, "secret of at least"},
+		"hmac with jwks":                   {func(e *TrustedTokenIssuer) { e.JWKSURL = "https://k.example.com/j" }, "no jwks_url"},
+		"asym with secret":                 {func(e *TrustedTokenIssuer) { jwks(e); e.Secret = testSecret }, "no secret"},
+		"jwks over http":                   {func(e *TrustedTokenIssuer) { jwks(e); e.JWKSURL = "http://k.example.com/j" }, "https"},
+		"jwks with credentials":            {func(e *TrustedTokenIssuer) { jwks(e); e.JWKSURL = "https://u:p@k.example.com/j" }, "https"},
+		"jwks no host":                     {func(e *TrustedTokenIssuer) { jwks(e); e.JWKSURL = "https:///j" }, "https"},
+		"jwks missing":                     {func(e *TrustedTokenIssuer) { jwks(e); e.JWKSURL = "" }, "https"},
+		"name uppercase":                   {func(e *TrustedTokenIssuer) { e.Name = "Acme" }, "name must"},
+		"name empty":                       {func(e *TrustedTokenIssuer) { e.Name = "" }, "name must"},
+		"name with colon":                  {func(e *TrustedTokenIssuer) { e.Name = "a:b" }, "name must"},
+		"issuer empty":                     {func(e *TrustedTokenIssuer) { e.Issuer = "" }, "issuer pattern"},
+		"issuer starts wildcard":           {func(e *TrustedTokenIssuer) { e.Issuer = "*.example.com" }, "issuer pattern"},
+		"issuer triple star":               {func(e *TrustedTokenIssuer) { e.Issuer = "https://***.example.com" }, "issuer pattern"},
+		"audience empty":                   {func(e *TrustedTokenIssuer) { e.Audience = "" }, "audience"},
+		"no subject":                       {func(e *TrustedTokenIssuer) { e.Subject = nil }, "subject"},
+		"subject empty path":               {func(e *TrustedTokenIssuer) { e.Subject = []string{"a..b"} }, "empty part"},
+		"tenant empty part":                {func(e *TrustedTokenIssuer) { e.Tenant = "a." }, "empty part"},
+		"claim bad destination":            {func(e *TrustedTokenIssuer) { e.Claims = map[string]string{"role": "sub"} }, "destination"},
+		"claim nested key":                 {func(e *TrustedTokenIssuer) { e.Claims = map[string]string{"app_metadata.a.b": "sub"} }, "destination"},
+		"claim reserved provider":          {func(e *TrustedTokenIssuer) { e.Claims = map[string]string{"app_metadata.provider": "sub"} }, "reserved"},
+		"claim reserved tenant":            {func(e *TrustedTokenIssuer) { e.Claims = map[string]string{"app_metadata.tenant": "sub"} }, "reserved"},
+		"claim reserved providers":         {func(e *TrustedTokenIssuer) { e.Claims = map[string]string{"app_metadata.providers": "sub"} }, "reserved"},
+		"claim reserved role":              {func(e *TrustedTokenIssuer) { e.Claims = map[string]string{"app_metadata.role": "sub"} }, "reserved"},
+		"claim reserved roles":             {func(e *TrustedTokenIssuer) { e.Claims = map[string]string{"app_metadata.roles": "sub"} }, "reserved"},
+		"user_metadata role is fine":       {func(e *TrustedTokenIssuer) { e.Claims = map[string]string{"user_metadata.role": "sub"} }, ""},
+		"double star on the host":          {func(e *TrustedTokenIssuer) { e.Issuer = "https://auth.example.com**" }, "after a /"},
+		"double star in the host":          {func(e *TrustedTokenIssuer) { e.Issuer = "https://auth.**.com/x" }, "after a /"},
+		"double star not after a slash":    {func(e *TrustedTokenIssuer) { e.Issuer = "https://auth.example.com/a**" }, "after a /"},
+		"double star after the path slash": {func(e *TrustedTokenIssuer) { e.Issuer = "https://auth.example.com/**" }, ""},
+		"claim bad source":                 {func(e *TrustedTokenIssuer) { e.Claims = map[string]string{"user_metadata.x": ""} }, "empty"},
+		"skew negative":                    {func(e *TrustedTokenIssuer) { e.ClockSkewSeconds = -1 }, "clock_skew"},
+		"skew too large":                   {func(e *TrustedTokenIssuer) { e.ClockSkewSeconds = 3600 }, "clock_skew"},
+		"lifetime negative":                {func(e *TrustedTokenIssuer) { e.MaxLifetimeSeconds = -5 }, "max_lifetime"},
 	}
 	for name, tc := range cases {
 		e := validEntry()
@@ -131,6 +139,8 @@ func TestTrustedTokenIssuerMatchesIssuer(t *testing.T) {
 		{"double star crosses on purpose", "https://auth.example.com/**", "https://auth.example.com/a/b", true},
 		{"double star still needs text", "https://auth.example.com/**", "https://auth.example.com/", false},
 		{"double star stops at whitespace", "https://auth.example.com/**", "https://auth.example.com/a b", false},
+		{"double star does not stretch the host", "https://auth.example.com/**", "https://auth.example.com.evil.test/x", false},
+		{"double star after a deeper slash", "https://auth.example.com/a/**", "https://auth.example.com/a/b/c", true},
 		{"empty iss", "https://auth.example.com", "", false},
 	}
 	for _, tc := range cases {
@@ -173,4 +183,15 @@ func TestTrustedTokenIssuersAreReadFromTheEnvironment(t *testing.T) {
 	t.Setenv("SUPATYPE_TRUSTED_TOKEN_ISSUERS", `[{"name":"acme","alg":"none","issuer":"https://x.example.com","audience":"a","subject":["sub"]}]`)
 	_, err = LoadGlobalFromEnv()
 	require.Error(t, err, "an entry that could accept an unsigned token stops the server starting")
+}
+
+func TestTrustedTokenIssuerCompilesItsIssuerPatternOnce(t *testing.T) {
+	list := TrustedTokenIssuers{validEntry()}
+	require.NoError(t, list.Validate())
+	compiled := list[0].issuerRe
+	require.NotNil(t, compiled, "validation compiles the pattern")
+
+	require.True(t, list[0].IssuerMatches("https://acme.example.com/admin"))
+	require.False(t, list[0].IssuerMatches("https://acme.example.org/admin"))
+	require.Same(t, compiled, list[0].issuerRe, "matching reuses the compiled pattern")
 }

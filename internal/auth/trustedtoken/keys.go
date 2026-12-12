@@ -8,8 +8,6 @@ import (
 	"crypto/rsa"
 	"errors"
 	"fmt"
-	"io"
-	"net/http"
 	"strings"
 	"sync"
 	"time"
@@ -17,8 +15,6 @@ import (
 	"github.com/lestrrat-go/jwx/v2/jwa"
 	"github.com/lestrrat-go/jwx/v2/jwk"
 	"golang.org/x/sync/singleflight"
-
-	"github.com/supatype/server/internal/utilities"
 )
 
 const (
@@ -35,34 +31,8 @@ const (
 	MaxStale = time.Hour
 )
 
-// Fetcher returns the body of a key set address. The default checks the address is https and does
-// not lead to a private network, and caps time and size.
+// Fetcher returns the body of a key set address. The default is FetchKeySet.
 type Fetcher func(ctx context.Context, address string) ([]byte, error)
-
-// FetchKeySet is the default Fetcher.
-func FetchKeySet(ctx context.Context, address string) ([]byte, error) {
-	resp, err := utilities.FetchURLWithTimeout(ctx, address, FetchTimeout)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	return readCapped(resp, MaxKeySetBytes)
-}
-
-// readCapped reads a successful response body of at most limit bytes.
-func readCapped(resp *http.Response, limit int64) ([]byte, error) {
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("key set request answered %d", resp.StatusCode)
-	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
-	if err != nil {
-		return nil, fmt.Errorf("reading key set: %w", err)
-	}
-	if int64(len(body)) > limit {
-		return nil, errors.New("key set is larger than the size cap")
-	}
-	return body, nil
-}
 
 // cachedSet is the state of one address. Its own lock guards the fields, and is never held while
 // the address is being fetched.

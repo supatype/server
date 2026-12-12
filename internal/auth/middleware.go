@@ -230,6 +230,10 @@ func isIgnoreCaptchaRoute(req *http.Request) bool {
 	case "id_token":
 		return true
 
+	case "token_exchange", tokenExchangeGrantType:
+		// The outside issuer's signature is the proof; there is no person to show a challenge to.
+		return true
+
 	case "password":
 		return false
 

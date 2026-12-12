@@ -21,6 +21,7 @@ import (
 	"github.com/supatype/server/internal/auth/provider"
 	"github.com/supatype/server/internal/auth/storage"
 	"github.com/supatype/server/internal/auth/tokens"
+	"github.com/supatype/server/internal/auth/trustedtoken"
 	"github.com/supatype/server/internal/conf"
 	"github.com/supatype/server/internal/observability"
 	"github.com/supatype/server/internal/stff"
@@ -47,6 +48,8 @@ type API struct {
 	tokenService *tokens.Service
 	mailer       mailer.Mailer
 	oidcCache    *provider.OIDCProviderCache
+	// trustedTokens checks the tokens of the trusted outside issuers and keeps their key sets.
+	trustedTokens *trustedtoken.Verifier
 
 	// overrideTime can be used to override the clock used by handlers. Should only be used in tests!
 	overrideTime func() time.Time
@@ -97,6 +100,7 @@ func NewAPIWithVersion(globalConfig *conf.GlobalConfiguration, db *storage.Conne
 	}
 
 	api.oidcCache = provider.NewOIDCProviderCache(globalConfig.External.OIDCProviderCacheTTL)
+	api.trustedTokens = trustedtoken.NewVerifier(nil, api.Now)
 
 	for _, o := range opt {
 		o.apply(api)

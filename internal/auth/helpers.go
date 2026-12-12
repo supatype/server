@@ -64,6 +64,7 @@ type RequestParams interface {
 		SingleSignOnParams |
 		SmsParams |
 		Web3GrantParams |
+		TokenExchangeGrantParams |
 		UserUpdateParams |
 		VerifyFactorParams |
 		VerifyParams |

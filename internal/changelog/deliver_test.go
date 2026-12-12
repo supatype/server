@@ -143,3 +143,13 @@ func TestSenderReportsAnAbortSoTheSlotStays(t *testing.T) {
 		t.Fatal("a shutdown mid-retry must be reported, so the slot does not move past an undelivered change")
 	}
 }
+
+// recordingCaller proceeds on every call and hands each body to onCall.
+type recordingCaller struct{ onCall func(body []byte) }
+
+func (r *recordingCaller) Call(_ context.Context, _, _ string, _ modelhooks.HookConfigView, body []byte, _ int) modelhooks.Outcome {
+	if r.onCall != nil {
+		r.onCall(body)
+	}
+	return modelhooks.Outcome{Kind: modelhooks.OutcomeProceed}
+}

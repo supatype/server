@@ -11,6 +11,9 @@ const (
 	// failLogEvery is the least time between two logged failures, so a schema that stays missing does
 	// not fill the log.
 	failLogEvery = 10 * time.Minute
+	// attemptTimeout bounds one retry, so a database that hangs on connect holds the request that
+	// triggered it for at most this long. The pool does not keep this context once it is open.
+	attemptTimeout = 10 * time.Second
 )
 
 // setOff records why the feature is off and whether that can clear without a config change.
@@ -42,7 +45,9 @@ func (s *Service) maybeRetry() {
 	if !s.claimAttempt() {
 		return
 	}
-	ok := s.attempt(s.baseContext())
+	ctx, cancel := context.WithTimeout(s.baseContext(), attemptTimeout)
+	ok := s.attempt(ctx)
+	cancel()
 	s.mu.Lock()
 	s.attempting = false
 	s.mu.Unlock()

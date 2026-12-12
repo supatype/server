@@ -107,6 +107,11 @@ type Service struct {
 	// leading is whether this replica holds the lease, for the admin list to read from request goroutines.
 	leading atomic.Bool
 
+	// compiled is the manifest's schedules as last compiled, see compiledJobs. Read by the clock and by
+	// the admin list, so it has its own lock.
+	compiledMu sync.Mutex
+	compiled   compiledJobs
+
 	mu      sync.Mutex
 	running map[string]bool
 	results map[string]LastResult
@@ -222,7 +227,7 @@ func (s *Service) lead(ctx context.Context) bool {
 
 // currentJobs compiles the manifest's schedules, reporting each entry that is left out once.
 func (s *Service) currentJobs() []*spec.Job {
-	jobs, errs := spec.Jobs(s.schedulesNow())
+	jobs, errs := s.compiledJobs()
 	if joined := errors.Join(errs...); joined != nil {
 		s.reportOnce("schedules left out: " + joined.Error())
 	}

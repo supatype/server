@@ -41,7 +41,7 @@ func (h *handler) tenant(r *http.Request, it spec.Integration, ev *spec.Events, 
 	if tenant == "" {
 		return "", &refusal{http.StatusBadRequest, "missing_tenant", "the tenant is missing"}
 	}
-	re, err := tenantMatcher(it.TenantPattern)
+	re, err := it.TenantMatcher()
 	if err != nil {
 		h.log.WithError(err).WithField("integration", it.Name).Error("tenantPattern does not compile")
 		return "", &refusal{http.StatusServiceUnavailable, "integrations_unavailable", "the tenant pattern is not usable"}

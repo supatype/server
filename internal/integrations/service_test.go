@@ -214,6 +214,29 @@ func TestSetReadsTheManifestEachTimeAndLogsAProblemOncePerContent(t *testing.T) 
 	}
 }
 
+func TestSetIsBuiltOncePerManifest(t *testing.T) {
+	first := &proxy.RouteManifest{Integrations: map[string]spec.Integration{"acme": {Name: "acme"}}}
+	current := first
+	s := newTestService(t, Deps{Manifest: func() *proxy.RouteManifest { return current }})
+
+	built := s.Set()
+	if again := s.Set(); again != built {
+		t.Error("the same manifest was validated again")
+	}
+	if _, ok := built.Integration("acme"); !ok {
+		t.Fatal("the definition is not in the set")
+	}
+
+	current = &proxy.RouteManifest{Integrations: map[string]spec.Integration{"beta": {Name: "beta"}}}
+	next := s.Set()
+	if next == built {
+		t.Fatal("a new manifest reused the old set")
+	}
+	if _, ok := next.Integration("beta"); !ok {
+		t.Error("the new manifest's definition is not in the set")
+	}
+}
+
 func TestSetWithNoManifestIsEmpty(t *testing.T) {
 	s := newTestService(t, Deps{})
 	if set := s.Set(); set == nil || len(set.Integrations) != 0 {

@@ -351,6 +351,21 @@ func TestTheManifestIsFollowedOnEveryTick(t *testing.T) {
 	}
 }
 
+func TestSchedulesAreCompiledAgainOnlyWhenTheyChange(t *testing.T) {
+	r := newRig(t, map[string]spec.Schedule{"poll": {Function: "poll-stock", Every: 60}})
+	first, _ := r.svc.compiledJobs()
+	again, _ := r.svc.compiledJobs()
+	if len(first) != 1 || first[0] != again[0] {
+		t.Fatal("an unchanged manifest was compiled again")
+	}
+	// Edited in place, the same map and the same pointer: still seen as a change.
+	r.manifest.Schedules["poll"] = spec.Schedule{Function: "poll-stock", Every: 120}
+	changed, _ := r.svc.compiledJobs()
+	if changed[0] == first[0] || changed[0].Schedule.Every != 120 {
+		t.Errorf("an edited schedule was not compiled again: %+v", changed[0].Schedule)
+	}
+}
+
 func TestAJobThatIsUnchangedKeepsItsNextRunAcrossTicks(t *testing.T) {
 	r := newRig(t, map[string]spec.Schedule{"nightly": {Function: "report", Cron: "0 3 * * *"}})
 	r.step()

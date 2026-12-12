@@ -60,6 +60,8 @@ type Job struct {
 	Name     string
 	Schedule Schedule
 	cron     *Cron
+	// fingerprint is worked out once, when the job is compiled.
+	fingerprint string
 }
 
 // Compile checks one entry and returns it as a job. The error says which rule it broke, and never
@@ -81,13 +83,20 @@ func Compile(name string, s Schedule) (*Job, error) {
 		if s.Every < MinEverySeconds || s.Every > MaxEverySeconds {
 			return nil, fmt.Errorf("schedule %q: every is %d seconds, and it must be from %d to %d", name, s.Every, MinEverySeconds, MaxEverySeconds)
 		}
-		return &Job{Name: name, Schedule: s}, nil
+		return newJob(name, s, nil), nil
 	}
 	cron, err := ParseCron(s.Cron)
 	if err != nil {
 		return nil, fmt.Errorf("schedule %q: cron %q: %w", name, s.Cron, err)
 	}
-	return &Job{Name: name, Schedule: s, cron: cron}, nil
+	return newJob(name, s, cron), nil
+}
+
+func newJob(name string, s Schedule, cron *Cron) *Job {
+	return &Job{
+		Name: name, Schedule: s, cron: cron,
+		fingerprint: fmt.Sprintf("%s|%d|%d|%s", s.Function, s.Timeout, s.Every, s.Cron),
+	}
 }
 
 // Next is the first moment after t this job is due, in UTC, or the zero time when it never is (a cron
@@ -106,10 +115,7 @@ func (j *Job) Next(t time.Time) time.Time {
 
 // Fingerprint changes when the job's schedule or function does, so a clock that follows the manifest
 // knows to work out the next run afresh.
-func (j *Job) Fingerprint() string {
-	s := j.Schedule
-	return fmt.Sprintf("%s|%d|%d|%s", s.Function, s.Timeout, s.Every, s.Cron)
-}
+func (j *Job) Fingerprint() string { return j.fingerprint }
 
 // Jobs compiles every entry of a manifest's map. A job with an error is left out and reported, so one
 // bad entry never stops the others; the order is by name, so the report is stable.

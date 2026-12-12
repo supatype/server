@@ -44,7 +44,7 @@ func FromManifest(
 			errs = append(errs, &Error{Kind: "integration", Name: name, Err: err})
 			continue
 		}
-		set.Integrations[name] = it.Clone()
+		set.Integrations[name] = it.Clone().withTenantMatcher()
 	}
 	for _, table := range sortedKeys(sources) {
 		src := sources[table]

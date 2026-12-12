@@ -6,7 +6,6 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"regexp"
 	"time"
 
 	"github.com/sirupsen/logrus"
@@ -155,11 +154,14 @@ func readHandoutRequest(w http.ResponseWriter, r *http.Request) (handoutRequest,
 // tenant is allowed.
 func tenantAllowed(set *spec.Set, integration, tenant string) bool {
 	it, ok := set.Integration(integration)
-	if !ok || it.TenantPattern == "" {
+	if !ok {
 		return true
 	}
-	re, err := regexp.Compile(`^(?:` + it.TenantPattern + `)$`)
-	return err == nil && re.MatchString(tenant)
+	re, err := it.TenantMatcher()
+	if err != nil {
+		return false
+	}
+	return re == nil || re.MatchString(tenant)
 }
 
 func (h *handout) writeKey(w http.ResponseWriter, integration, tenant string, conn spec.Connection, key Key) int {

@@ -96,6 +96,11 @@ type Service struct {
 	renewer    renewer
 	pacer      *pacing.Client
 
+	// The Set built from the manifest builtFor, see Set. Guarded by setMu, which is taken before mu.
+	setMu    sync.Mutex
+	built    *spec.Set
+	builtFor *proxy.RouteManifest
+
 	// Retry bookkeeping, see retry.go. All of it is guarded by mu.
 	ctx         context.Context
 	attempt     func(context.Context) bool
@@ -275,12 +280,20 @@ func (s *Service) disable(reason string, recoverable bool) {
 	}
 }
 
-// Set is the validated view of the manifest being served, built fresh from it. Problems are logged
-// once per distinct manifest content, so a poll that reads the same manifest again stays quiet.
+// Set is the validated view of the manifest being served. It is built once per manifest the server
+// serves: a request reads the manifest pointer, and only a different one (a reload or an overlay
+// change installs a new manifest, it never edits one) is validated again. The Set is read-only to
+// every caller. Problems are logged once per distinct manifest content, so a poll that reads the same
+// manifest again stays quiet.
 func (s *Service) Set() *spec.Set {
 	m := s.deps.Manifest()
 	if m == nil {
 		return &spec.Set{}
+	}
+	s.setMu.Lock()
+	defer s.setMu.Unlock()
+	if s.builtFor == m {
+		return s.built
 	}
 	set, errs := spec.FromManifest(m.Integrations, m.Sources, m.Erasure)
 	if len(errs) > 0 && s.firstSighting(m) {
@@ -288,6 +301,7 @@ func (s *Service) Set() *spec.Set {
 			s.log.WithError(err).Error("integration definition left out")
 		}
 	}
+	s.built, s.builtFor = set, m
 	return set
 }
 

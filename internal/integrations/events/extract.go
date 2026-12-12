@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"regexp"
 	"strings"
 	"unicode/utf8"
 
@@ -51,14 +50,6 @@ func decodeBody(raw []byte) (any, error) {
 // checkID refuses an id the table could not hold.
 func checkID(id string) bool {
 	return id != "" && utf8.RuneCountInString(id) <= maxEventIDChars
-}
-
-// tenantMatcher anchors the integration's pattern, or returns nil when it sets none.
-func tenantMatcher(pattern string) (*regexp.Regexp, error) {
-	if pattern == "" {
-		return nil, nil
-	}
-	return regexp.Compile(`^(?:` + pattern + `)$`)
 }
 
 // storedHeaders is what is kept of the request headers: the id, topic and tenant headers the

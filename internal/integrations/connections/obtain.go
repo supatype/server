@@ -9,7 +9,6 @@ import (
 	"math"
 	"net/http"
 	"net/url"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -128,14 +127,11 @@ func (m *Manager) integrationSpec(integration string) (spec.Integration, spec.Co
 // already checked it; this keeps the rule next to the place that builds the address, and the tenant
 // of a stored row passes through here too.
 func checkTenant(it spec.Integration, tenant string) error {
-	if it.TenantPattern == "" {
-		return nil
-	}
-	re, err := regexp.Compile("^(?:" + it.TenantPattern + ")$")
+	re, err := it.TenantMatcher()
 	if err != nil {
 		return fmt.Errorf("integration %s tenantPattern: %w", it.Name, err)
 	}
-	if !re.MatchString(tenant) {
+	if re != nil && !re.MatchString(tenant) {
 		return ErrBadTenant
 	}
 	return nil

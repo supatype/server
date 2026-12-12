@@ -1,6 +1,7 @@
 package schedules
 
 import (
+	"maps"
 	"time"
 
 	"github.com/supatype/server/internal/schedules/spec"
@@ -72,7 +73,7 @@ func (s *Service) Listing() Listing {
 	now := s.deps.Now()
 	out := Listing{Leader: s.leading.Load(), Off: s.deps.Off, Jobs: []JobInfo{}}
 	// Not currentJobs: that reports a bad entry through state the clock's goroutine owns.
-	jobs, _ := spec.Jobs(s.schedulesNow())
+	jobs, _ := s.compiledJobs()
 	for _, job := range jobs {
 		out.Jobs = append(out.Jobs, s.info(job, now))
 	}
@@ -86,6 +87,29 @@ func (s *Service) schedulesNow() map[string]spec.Schedule {
 		return nil
 	}
 	return m.Schedules
+}
+
+// compiledJobs is what spec.Jobs made of the schedules map the last time it differed from the one
+// before. The map is kept as a copy, so an edit to the manifest's own map is seen as a change.
+type compiledJobs struct {
+	made bool
+	from map[string]spec.Schedule
+	jobs []*spec.Job
+	errs []error
+}
+
+// compiledJobs compiles the manifest's schedules, and does it again only when they changed since the
+// last call, so the clock's tick and the admin list do not parse every cron expression each time. The
+// jobs are read-only to the caller.
+func (s *Service) compiledJobs() ([]*spec.Job, []error) {
+	now := s.schedulesNow()
+	s.compiledMu.Lock()
+	defer s.compiledMu.Unlock()
+	if !s.compiled.made || !maps.Equal(s.compiled.from, now) {
+		jobs, errs := spec.Jobs(now)
+		s.compiled = compiledJobs{made: true, from: maps.Clone(now), jobs: jobs, errs: errs}
+	}
+	return s.compiled.jobs, s.compiled.errs
 }
 
 // info describes one job.

@@ -5,7 +5,10 @@
 // cycle. Field names match the JSON tags the CLI writes; the tags are the contract.
 package spec
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"regexp"
+)
 
 // SecretRef names the environment variables that hold a secret: one name, or two during a
 // rotation (current first, previous second). It never holds the value.
@@ -29,6 +32,9 @@ type Integration struct {
 	Events        *Events                `json:"events,omitempty"`
 	Connection    *Connection            `json:"connection,omitempty"`
 	Erasure       map[string]ErasureRule `json:"erasure,omitempty"`
+
+	// tenantRe is TenantPattern compiled and anchored, set when FromManifest builds the Set.
+	tenantRe *regexp.Regexp
 }
 
 // Verify says how a token's signature is checked.

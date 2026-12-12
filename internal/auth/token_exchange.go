@@ -35,7 +35,7 @@ type TokenExchangeGrantParams struct {
 
 // TokenExchangeGrant swaps a token from a trusted outside issuer for a session.
 func (a *API) TokenExchangeGrant(ctx context.Context, w http.ResponseWriter, r *http.Request) error {
-	verifier, unusable := a.exchangeVerifier(r)
+	verifier, unusable := a.exchangeVerifier()
 	if verifier == nil {
 		return apierrors.NewOAuthError("unsupported_grant_type", "token exchange is not enabled")
 	}

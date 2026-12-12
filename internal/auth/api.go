@@ -3,7 +3,6 @@ package auth
 import (
 	"net/http"
 	"regexp"
-	"sync"
 	"time"
 
 	"github.com/rs/cors"
@@ -58,9 +57,8 @@ type API struct {
 	keyObtainer KeyObtainer
 	// issuerSource supplies trusted issuers from integration definitions. Nil when none is wired.
 	issuerSource IssuerSource
-	// warnedIssuers holds the names already warned about for being set twice, so a request does not
-	// repeat the warning.
-	warnedIssuers sync.Map
+	// composed is the verifier over the setting's issuers and the definitions' together.
+	composed issuerCache
 
 	// overrideTime can be used to override the clock used by handlers. Should only be used in tests!
 	overrideTime func() time.Time

@@ -44,6 +44,7 @@ var deployAdvice = map[string]string{
 	"not_found":            "That draft or deployment was not found in this project and environment. Check the id and the environment.",
 	"pointer_not_pushed":   "The new site is recorded but is not serving yet. Call again with the same arguments to retry.",
 	"retry":                "A stored file was cleaned up while the call ran. Send the same call again.",
+	"too_many_drafts":      "This environment already has 3 open drafts. Publish one of them, or call stage_site_files with a draft id to add to one; an unpublished draft expires an hour after its last call.",
 }
 
 // deployRefusalBody is a deploy route's refusal: a code, a message, and for a failed compile where.

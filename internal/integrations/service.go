@@ -42,6 +42,8 @@ type Deps struct {
 	FailedEventRetention time.Duration
 	// Secrets reads definition secrets. Nil means the environment (spec.EnvSecrets).
 	Secrets spec.Secrets
+	// Now is the clock the retry pacing reads. Nil means time.Now; tests move it.
+	Now func() time.Time
 }
 
 // Availability says whether the routes can answer. Only Ready lets a request through to a handler.
@@ -66,6 +68,14 @@ type Service struct {
 	reason     string
 	loggedHash string
 	store      *store.Store
+
+	// Retry bookkeeping, see retry.go. All of it is guarded by mu.
+	ctx         context.Context
+	attempt     func(context.Context) bool
+	recoverable bool
+	attempting  bool
+	lastAttempt time.Time
+	lastFailLog time.Time
 }
 
 // New builds the service. It does nothing until Run, and its routes answer 503 until Run is ready.
@@ -78,7 +88,12 @@ func New(deps Deps) *Service {
 	}
 	deps.EventRetention = orDefault(deps.EventRetention, config.DefaultIntegrationsEventRetention)
 	deps.FailedEventRetention = orDefault(deps.FailedEventRetention, config.DefaultIntegrationsFailedEventRetention)
-	return &Service{deps: deps, log: logrus.WithField("component", "integrations")}
+	if deps.Now == nil {
+		deps.Now = time.Now
+	}
+	s := &Service{deps: deps, log: logrus.WithField("component", "integrations"), ctx: context.Background()}
+	s.attempt = s.prepare
+	return s
 }
 
 func orDefault(d, fallback time.Duration) time.Duration {
@@ -106,12 +121,18 @@ func (s *Service) setState(a Availability, reason string) {
 // check turns the feature off and logs it; it never stops the server. Later items add their
 // tickers here.
 func (s *Service) Run(ctx context.Context) {
-	if !s.prepare(ctx) {
-		return
+	s.mu.Lock()
+	s.ctx = ctx
+	s.lastAttempt = s.deps.Now()
+	s.mu.Unlock()
+	if s.attempt(ctx) {
+		s.Set()
 	}
-	s.Set()
 	<-ctx.Done()
-	s.store.Close()
+	s.mu.Lock()
+	st := s.store
+	s.mu.Unlock()
+	st.Close()
 }
 
 // prepare reports whether the feature came up ready.
@@ -134,7 +155,9 @@ func (s *Service) prepare(ctx context.Context) bool {
 		s.disableForMigration(err)
 		return false
 	}
+	s.mu.Lock()
 	s.store = st
+	s.mu.Unlock()
 	s.setState(Ready, "")
 	s.log.Info("integrations ready")
 	return true
@@ -142,21 +165,29 @@ func (s *Service) prepare(ctx context.Context) bool {
 
 func (s *Service) disableForMigration(err error) {
 	if serverdb.IsSchemaMissing(err) {
-		s.log.WithError(err).Error("INTEGRATIONS ARE OFF: " + serverdb.MissingSchemaMessage(store.Schema) +
-			". The server keeps running and every integration route answers 503 integrations_unavailable")
-		s.setState(Unavailable, serverdb.MissingSchemaMessage(store.Schema))
+		msg := serverdb.MissingSchemaMessage(store.Schema)
+		s.setOff(msg, true)
+		if s.shouldLogFailure() {
+			s.log.WithError(err).Error("INTEGRATIONS ARE OFF: " + msg +
+				". The server keeps running and every integration route answers 503 integrations_unavailable;" +
+				" the next integration request after a minute checks again")
+		}
 		return
 	}
 	s.disable("migration failed: "+err.Error(), true)
 }
 
-func (s *Service) disable(reason string, loud bool) {
-	s.setState(Unavailable, reason)
-	if loud {
-		s.log.Error("INTEGRATIONS ARE OFF: " + reason)
+// disable turns the feature off. recoverable says the cause can clear without a config change, so a
+// later request may try again (see retry.go).
+func (s *Service) disable(reason string, recoverable bool) {
+	s.setOff(reason, recoverable)
+	if !recoverable {
+		s.log.Info("integrations are off: " + reason)
 		return
 	}
-	s.log.Info("integrations are off: " + reason)
+	if s.shouldLogFailure() {
+		s.log.Error("INTEGRATIONS ARE OFF: " + reason)
+	}
 }
 
 // Set is the validated view of the manifest being served, built fresh from it. Problems are logged
@@ -228,6 +259,7 @@ func (s *Service) stub(item string, serviceRole bool) http.HandlerFunc {
 
 // admit writes the 503 and returns false when the feature cannot answer.
 func (s *Service) admit(w http.ResponseWriter) bool {
+	s.maybeRetry()
 	state, reason := s.State()
 	if state == Ready {
 		return true

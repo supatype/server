@@ -19,6 +19,7 @@ import (
 
 	"github.com/supatype/server/internal/config"
 	"github.com/supatype/server/internal/integrations/connections"
+	"github.com/supatype/server/internal/integrations/events"
 	"github.com/supatype/server/internal/integrations/pacing"
 	"github.com/supatype/server/internal/integrations/spec"
 	"github.com/supatype/server/internal/integrations/store"
@@ -47,6 +48,9 @@ type Deps struct {
 	// Cipher opens and seals stored connection keys. Nil means encryption off: plain stored values
 	// still open, and a wrapped one answers 503 encryption_key_missing.
 	Cipher *connections.Cipher
+	// Connected says whether a tenant has a stored connection. Nil means none do, so no unsigned
+	// event tenant is accepted until the connection store supplies one.
+	Connected events.Connected
 	// Now is the clock the retry pacing reads. Nil means time.Now; tests move it.
 	Now func() time.Time
 	// RenewEvery is how often stored keys are checked for renewal. Zero means DefaultRenewEvery.
@@ -305,7 +309,7 @@ func (s *Service) firstSighting(m *proxy.RouteManifest) bool {
 // /erasure/v1 without stripping the prefix.
 func (s *Service) Handler() http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("POST /events/v1/{integration}", s.stub("S2", false))
+	mux.HandleFunc("POST /events/v1/{integration}", s.eventsRoute())
 	mux.HandleFunc("POST /integrations/v1/connections/{integration}/key", s.handout)
 	mux.HandleFunc("POST /integrations/v1/events/replay", s.stub("S7", true))
 	mux.HandleFunc("POST /erasure/v1/subject", s.stub("S10", true))

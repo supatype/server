@@ -331,6 +331,12 @@ func (e *errStore) HasConnection(context.Context, string, string) (bool, error) 
 func (e *errStore) PutConnection(context.Context, store.PutConnection) (*store.Connection, error) {
 	return nil, e.err
 }
+func (e *errStore) DueConnections(context.Context, store.DueQuery) ([]store.ConnectionRef, error) {
+	return nil, e.err
+}
+func (e *errStore) LockConnection(context.Context, string, string, bool) (store.ConnectionLock, error) {
+	return nil, e.err
+}
 
 func TestHandoutRenewsAKeyAboutToExpire(t *testing.T) {
 	var renewed int

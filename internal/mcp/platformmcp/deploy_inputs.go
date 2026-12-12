@@ -78,7 +78,7 @@ type planSchemaInput struct {
 
 // planRef names a stored plan by its id.
 type planRef struct {
-	Plan string `json:"plan" jsonschema:"the plan id that plan_schema_change or deploy_functions returned"`
+	Plan string `json:"plan" jsonschema:"the plan id that plan_schema_change, deploy_functions or rollback_functions returned"`
 }
 
 // planInput is what the tools that name a stored plan take.
@@ -90,7 +90,21 @@ type planInput struct {
 type functionSourceInput struct {
 	onEnvironment
 	Name    string `json:"name" jsonschema:"the function's name"`
-	Version string `json:"version,omitempty" jsonschema:"live (the default) or previous, the one bundle kept from before the last deploy"`
+	Version string `json:"version,omitempty" jsonschema:"live (the default), previous (the kept version just below the live one), or a kept version number as list_function_versions returns it"`
+}
+
+type functionVersionsInput struct {
+	onEnvironment
+	Name string `json:"name" jsonschema:"the function's name"`
+}
+
+// rollbackFunctionsInput names a kept version of one function to put back, or the plan a production
+// rollback returned, to apply once a person approved it.
+type rollbackFunctionsInput struct {
+	onEnvironment
+	Name    string `json:"name,omitempty" jsonschema:"the function's name. Send name and version, or plan, not both"`
+	Version int    `json:"version,omitempty" jsonschema:"the kept version to put back, a number list_function_versions returned (the last 10 are kept)"`
+	Plan    string `json:"plan,omitempty" jsonschema:"the plan id a production rollback returned, to apply it once a person has approved it. Send this or name and version, not both"`
 }
 
 // deployFunctionsInput takes the functions to deploy, or the id of a plan that already holds them.

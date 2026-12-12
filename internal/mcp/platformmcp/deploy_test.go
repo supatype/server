@@ -19,7 +19,7 @@ func deployClaims() jwt.MapClaims {
 
 var deployToolNames = []string{
 	"get_schema_source", "list_migrations", "plan_schema_change", "apply_schema_plan",
-	"get_function_source", "deploy_functions", "get_deploy_plan",
+	"get_function_source", "list_function_versions", "deploy_functions", "rollback_functions", "get_deploy_plan",
 }
 
 func toolNamesOf(t *testing.T, cs *sdk.ClientSession) map[string]*sdk.Tool {
@@ -78,8 +78,8 @@ func TestAWriteGrantCallingADeployToolItIsNotShownIsRefused(t *testing.T) {
 func TestEveryDeployToolHasATitleAndTheRightHints(t *testing.T) {
 	r := newRig(t, 0)
 	listed := toolNamesOf(t, r.connect(t, mint(t, deployClaims())))
-	reads := map[string]bool{"get_schema_source": true, "list_migrations": true, "get_function_source": true, "get_deploy_plan": true}
-	destructive := map[string]bool{"apply_schema_plan": true, "deploy_functions": true}
+	reads := map[string]bool{"get_schema_source": true, "list_migrations": true, "get_function_source": true, "list_function_versions": true, "get_deploy_plan": true}
+	destructive := map[string]bool{"apply_schema_plan": true, "deploy_functions": true, "rollback_functions": true}
 	for _, name := range deployToolNames {
 		tool := listed[name]
 		if tool == nil || tool.Title == "" || tool.Annotations == nil || tool.Annotations.Title != tool.Title {
@@ -154,6 +154,10 @@ var routeCases = []routeCase{
 		`{"base":"20261201_init","files":[{"path":"schema/a.ts","content":"export {}"}],"removed":["schema/b.ts"],"hooks":[{"name":"h","source":"x"}]}`},
 	{"apply_schema_plan", map[string]any{"plan": "p-1"}, "POST", stagingDeploy + "/schema/apply", `{"plan":"p-1"}`},
 	{"get_function_source", map[string]any{"name": "hello", "version": "previous"}, "GET", stagingDeploy + "/functions/hello/source?version=previous", ""},
+	{"get_function_source", map[string]any{"name": "hello", "version": "3"}, "GET", stagingDeploy + "/functions/hello/source?version=3", ""},
+	{"list_function_versions", map[string]any{"name": "hello"}, "GET", stagingDeploy + "/functions/hello/versions", ""},
+	{"rollback_functions", map[string]any{"name": "hello", "version": 2}, "POST", stagingDeploy + "/functions/rollback", `{"name":"hello","version":2}`},
+	{"rollback_functions", map[string]any{"plan": "p-1"}, "POST", stagingDeploy + "/functions/rollback", `{"plan":"p-1"}`},
 	{"deploy_functions", map[string]any{"functions": []map[string]any{{"name": "hello", "entrypoint": "index.ts", "source": "x"}}}, "POST", stagingDeploy + "/functions/deploy", `{"functions":[{"name":"hello","entrypoint":"index.ts","source":"x"}]}`},
 	{"get_deploy_plan", map[string]any{"plan": "p-1"}, "GET", stagingDeploy + "/plans/p-1", ""},
 }
@@ -228,6 +232,18 @@ func TestDeployToolsRefuseAnIdThatCouldLeaveItsPathSegment(t *testing.T) {
 		{"get_function_source", map[string]any{"name": "hello", "version": "latest"}, "", "", ""},
 		{"get_deploy_plan", map[string]any{"plan": "a/../b"}, "", "", ""},
 		{"apply_schema_plan", map[string]any{"plan": ""}, "", "", ""},
+		{"get_function_source", map[string]any{"name": "hello", "version": "0"}, "", "", ""},
+		{"get_function_source", map[string]any{"name": "hello", "version": "1e3"}, "", "", ""},
+		{"get_function_source", map[string]any{"name": "hello", "version": "-1"}, "", "", ""},
+		{"list_function_versions", map[string]any{"name": "../x"}, "", "", ""},
+		{"rollback_functions", map[string]any{}, "", "", ""},
+		{"rollback_functions", map[string]any{"name": "hello"}, "", "", ""},
+		{"rollback_functions", map[string]any{"version": 2}, "", "", ""},
+		{"rollback_functions", map[string]any{"name": "hello", "version": 0}, "", "", ""},
+		{"rollback_functions", map[string]any{"name": "hello", "version": -2}, "", "", ""},
+		{"rollback_functions", map[string]any{"name": "../x", "version": 2}, "", "", ""},
+		{"rollback_functions", map[string]any{"name": "hello", "version": 2, "plan": "p-1"}, "", "", ""},
+		{"rollback_functions", map[string]any{"plan": "a/../b"}, "", "", ""},
 		{"deploy_functions", map[string]any{}, "", "", ""},
 		{"deploy_functions", map[string]any{"plan": "p-1", "functions": []map[string]any{{"name": "f", "entrypoint": "i.ts", "source": "x"}}}, "", "", ""},
 		{"plan_schema_change", map[string]any{"base": nil, "files": []map[string]any{}}, "", "", ""},
@@ -242,7 +258,7 @@ func TestDeployToolsRefuseAnIdThatCouldLeaveItsPathSegment(t *testing.T) {
 }
 
 func TestAnApprovalRequiredAnswerIsANormalResultWithThePlanAndTheLink(t *testing.T) {
-	for _, tool := range []string{"apply_schema_plan", "deploy_functions"} {
+	for _, tool := range []string{"apply_schema_plan", "deploy_functions", "rollback_functions"} {
 		t.Run(tool, func(t *testing.T) {
 			r := newRig(t, 0)
 			r.cp.reply(202, `{"error":"approval_required","plan":{"id":"p-9","needsApproval":true,"approvalUrl":"https://studio.example.test/project/st1/deploy-plans/p-9","expiresAt":"2026-12-10T12:30:00Z"}}`)

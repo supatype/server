@@ -74,7 +74,7 @@ func deploySchema[In any]() *jsonschema.Schema {
 	return s
 }
 
-// deployTools are the seven tools, in the order they are listed.
+// deployTools are the nine tools, in the order they are listed.
 func deployTools() []deployTool {
 	return []deployTool{
 		newDeployTool("get_schema_source", "Get schema source",
@@ -90,11 +90,17 @@ func deployTools() []deployTool {
 			"Apply a stored schema plan by id: the schema change, then its hook handlers. Preview and staging apply at once; production answers approval_required until a person approves the plan in Studio. It refuses when the environment has moved since the plan was made, or the plan has expired (plan again)."+deployRules,
 			deployHints(false, true), applyRequest),
 		newDeployTool("get_function_source", "Get function source",
-			"Get a deployed function's files: the live version, or the one previous bundle kept from before the last deploy.",
+			"Get a deployed function's files: the live version, previous (the kept version just below it), or any kept version by number (the last 10 are kept; list_function_versions lists them).",
 			deployHints(true, false), functionSourceRequest),
+		newDeployTool("list_function_versions", "List function versions",
+			"List the kept versions of a deployed function in one environment, newest first (the last 10): each version's number, when it was deployed, how (CLI or MCP), by which client, and the version it was copied from when it was a rollback. Also says which version is live.",
+			deployHints(true, false), functionVersionsRequest),
 		newDeployTool("deploy_functions", "Deploy functions",
 			"Deploy functions to one environment: each with its entry module and other files, or a plan id to deploy once a person approved it. This replaces the code that is live. Preview and staging deploy at once; production answers approval_required until a person approves it in Studio. Which functions may use the service role key is never taken from here."+deployRules,
 			deployHints(false, true), deployFunctionsRequest),
+		newDeployTool("rollback_functions", "Roll back a function",
+			"Put a kept version of one function back in one environment: name the function and the version list_function_versions returned, or a plan id to apply once a person approved it. This replaces the code that is live with that version's files, as a new version. Preview and staging roll back at once; production answers approval_required until a person approves it in Studio. It refuses when the function was deployed since the plan was made."+deployRules,
+			deployHints(false, true), rollbackFunctionsRequest),
 		newDeployTool("get_deploy_plan", "Get a deploy plan",
 			"Get a stored plan by id, schema or functions: its status (pending, approved, applied, expired or failed), operations, SQL and source diffs. Use it to check whether a person has approved a production plan.",
 			deployHints(true, false), getPlanRequest),

@@ -1,0 +1,266 @@
+package conf
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/url"
+	"regexp"
+	"strings"
+	"time"
+)
+
+// TrustedTokenIssuer is one outside token issuer a project trusts. The token_exchange grant checks
+// a token from this issuer and swaps it for a session. Every field is set by the operator; nothing
+// in a request can change what an entry accepts.
+type TrustedTokenIssuer struct {
+	// Name labels the entry. It is also the namespace of every identity the entry creates, so a
+	// subject from one entry can never be the same identity as one from another entry, or from a
+	// password or OAuth sign-in. It is fixed for the life of the entry's users.
+	Name string `json:"name"`
+
+	// Alg is the one signature algorithm the entry accepts. HS256, HS384 and HS512 go with Secret;
+	// the RSA, ECDSA and EdDSA algorithms go with JWKSURL. A token that names any other algorithm,
+	// including none, is refused.
+	Alg string `json:"alg"`
+
+	// Secret is the shared secret for an HS* algorithm.
+	Secret string `json:"secret,omitempty"`
+
+	// JWKSURL is the https address of the issuer's public keys.
+	JWKSURL string `json:"jwks_url,omitempty"`
+
+	// Issuer is the pattern the token's iss must match as a whole. A * matches one or more letters,
+	// digits, hyphens or underscores and never a dot or a slash. A ** matches any run of characters
+	// that are not whitespace and must be written on purpose.
+	Issuer string `json:"issuer"`
+
+	// Audience must be one of the token's aud values, exactly.
+	Audience string `json:"audience"`
+
+	// Subject lists the token fields (dotted paths) that identify the user. Their values are joined
+	// in order, so a user is the same person only when every field matches.
+	Subject []string `json:"subject"`
+
+	// Tenant is the token field (dotted path) that names the tenant. Optional. When set the token
+	// must carry it, and it is written to the user's app_metadata under "tenant".
+	Tenant string `json:"tenant,omitempty"`
+
+	// Claims maps a destination (app_metadata.<key> or user_metadata.<key>) to the token field
+	// (dotted path) copied there on every exchange.
+	Claims map[string]string `json:"claims,omitempty"`
+
+	// ClockSkewSeconds is the allowance for clock differences on exp, nbf and iat. Zero means 30.
+	ClockSkewSeconds int `json:"clock_skew_seconds,omitempty"`
+
+	// MaxLifetimeSeconds, when above zero, refuses a token that expires further ahead than this.
+	MaxLifetimeSeconds int `json:"max_lifetime_seconds,omitempty"`
+}
+
+const (
+	defaultTrustedClockSkew = 30 * time.Second
+	maxTrustedClockSkew     = 5 * time.Minute
+	minTrustedSecretBytes   = 32
+	maxTrustedNameBytes     = 64
+)
+
+var (
+	hmacAlgs  = map[string]bool{"HS256": true, "HS384": true, "HS512": true}
+	asymAlgs  = map[string]bool{"RS256": true, "RS384": true, "RS512": true, "PS256": true, "PS384": true, "PS512": true, "ES256": true, "ES384": true, "ES512": true, "EdDSA": true}
+	nameRe    = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]*$`)
+	targetRe  = regexp.MustCompile(`^(app_metadata|user_metadata)\.([A-Za-z][A-Za-z0-9_]{0,63})$`)
+	reservedK = map[string]bool{"provider": true, "providers": true, "tenant": true}
+)
+
+// ClockSkew is the allowance for clock differences, with the default applied.
+func (e *TrustedTokenIssuer) ClockSkew() time.Duration {
+	if e.ClockSkewSeconds <= 0 {
+		return defaultTrustedClockSkew
+	}
+	return time.Duration(e.ClockSkewSeconds) * time.Second
+}
+
+// UsesSecret reports whether the entry checks signatures with a shared secret.
+func (e *TrustedTokenIssuer) UsesSecret() bool { return hmacAlgs[e.Alg] }
+
+// IssuerMatches reports whether iss matches the entry's issuer pattern as a whole.
+func (e *TrustedTokenIssuer) IssuerMatches(iss string) bool {
+	re, err := compileIssuerPattern(e.Issuer)
+	if err != nil {
+		return false
+	}
+	return re.MatchString(iss)
+}
+
+// MarshalJSON writes the entry without its secret, so a configuration that is serialised for
+// display or logging never carries it.
+func (e TrustedTokenIssuer) MarshalJSON() ([]byte, error) {
+	type plain TrustedTokenIssuer
+	redacted := plain(e)
+	if redacted.Secret != "" {
+		redacted.Secret = "[redacted]"
+	}
+	return json.Marshal(redacted)
+}
+
+// TrustedTokenIssuers is the list of trusted outside issuers, read from
+// SUPATYPE_TRUSTED_TOKEN_ISSUERS as a JSON array of entries. Unset or empty means none, and the
+// token_exchange grant is then refused.
+type TrustedTokenIssuers []TrustedTokenIssuer
+
+// Decode implements envconfig's Decoder. An unknown field is an error: a misspelt setting in a
+// trust list must not be silently ignored.
+func (t *TrustedTokenIssuers) Decode(value string) error {
+	if strings.TrimSpace(value) == "" {
+		*t = nil
+		return nil
+	}
+	dec := json.NewDecoder(bytes.NewReader([]byte(value)))
+	dec.DisallowUnknownFields()
+	var entries []TrustedTokenIssuer
+	if err := dec.Decode(&entries); err != nil {
+		return fmt.Errorf("trusted token issuers must be a JSON array of entries: %w", err)
+	}
+	*t = entries
+	return nil
+}
+
+// Validate refuses an entry that could accept a token it should not, or never accept one.
+func (t *TrustedTokenIssuers) Validate() error {
+	seen := map[string]bool{}
+	for i := range *t {
+		e := &(*t)[i]
+		if err := e.validate(); err != nil {
+			return fmt.Errorf("SUPATYPE_TRUSTED_TOKEN_ISSUERS entry %d (%q): %w", i, e.Name, err)
+		}
+		if seen[e.Name] {
+			return fmt.Errorf("SUPATYPE_TRUSTED_TOKEN_ISSUERS names %q twice", e.Name)
+		}
+		seen[e.Name] = true
+	}
+	return nil
+}
+
+func (e *TrustedTokenIssuer) validate() error {
+	if len(e.Name) > maxTrustedNameBytes || !nameRe.MatchString(e.Name) {
+		return errors.New("name must be lowercase letters, digits, hyphens and underscores")
+	}
+	if err := e.validateVerify(); err != nil {
+		return err
+	}
+	if _, err := compileIssuerPattern(e.Issuer); err != nil {
+		return err
+	}
+	if e.Audience == "" {
+		return errors.New("audience is required")
+	}
+	if err := e.validateFields(); err != nil {
+		return err
+	}
+	if e.ClockSkewSeconds < 0 || e.ClockSkew() > maxTrustedClockSkew || e.MaxLifetimeSeconds < 0 {
+		return errors.New("clock_skew_seconds must be 0 to 300 and max_lifetime_seconds must not be negative")
+	}
+	return nil
+}
+
+func (e *TrustedTokenIssuer) validateVerify() error {
+	switch {
+	case hmacAlgs[e.Alg]:
+		if len(e.Secret) < minTrustedSecretBytes || e.JWKSURL != "" {
+			return fmt.Errorf("%s needs a secret of at least %d bytes and no jwks_url", e.Alg, minTrustedSecretBytes)
+		}
+	case asymAlgs[e.Alg]:
+		if e.Secret != "" {
+			return fmt.Errorf("%s is checked with public keys, so it takes a jwks_url and no secret", e.Alg)
+		}
+		return validateJWKSURL(e.JWKSURL)
+	default:
+		return fmt.Errorf("alg %q is not supported", e.Alg)
+	}
+	return nil
+}
+
+func validateJWKSURL(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Fragment != "" {
+		return errors.New("jwks_url must be an https address with a host, no credentials and no fragment")
+	}
+	return nil
+}
+
+func (e *TrustedTokenIssuer) validateFields() error {
+	if len(e.Subject) == 0 {
+		return errors.New("subject needs at least one token field")
+	}
+	for _, p := range e.Subject {
+		if err := validatePath(p); err != nil {
+			return fmt.Errorf("subject: %w", err)
+		}
+	}
+	if e.Tenant != "" {
+		if err := validatePath(e.Tenant); err != nil {
+			return fmt.Errorf("tenant: %w", err)
+		}
+	}
+	return e.validateClaims()
+}
+
+func (e *TrustedTokenIssuer) validateClaims() error {
+	for target, source := range e.Claims {
+		m := targetRe.FindStringSubmatch(target)
+		if m == nil {
+			return fmt.Errorf("claims destination %q must be app_metadata.<name> or user_metadata.<name>", target)
+		}
+		if m[1] == "app_metadata" && reservedK[m[2]] {
+			return fmt.Errorf("claims destination %q is reserved", target)
+		}
+		if err := validatePath(source); err != nil {
+			return fmt.Errorf("claims source for %q: %w", target, err)
+		}
+	}
+	return nil
+}
+
+func validatePath(p string) error {
+	if p == "" {
+		return errors.New("a token field name is empty")
+	}
+	for _, seg := range strings.Split(p, ".") {
+		if seg == "" {
+			return fmt.Errorf("token field %q has an empty part", p)
+		}
+	}
+	return nil
+}
+
+// compileIssuerPattern turns an issuer pattern into an anchored expression. Everything but a
+// wildcard is literal. A single * stays inside one dot or slash delimited part, so
+// https://*.example.com/admin cannot match https://a.b.example.com/admin or
+// https://evil.test/x.example.com/admin.
+func compileIssuerPattern(pattern string) (*regexp.Regexp, error) {
+	if pattern == "" || strings.HasPrefix(pattern, "*") || strings.Contains(pattern, "***") {
+		return nil, errors.New("issuer pattern must start with literal text and use * or ** only")
+	}
+	var b strings.Builder
+	b.WriteString("^")
+	for i := 0; i < len(pattern); {
+		switch {
+		case strings.HasPrefix(pattern[i:], "**"):
+			b.WriteString(`[^\s]+`)
+			i += 2
+		case pattern[i] == '*':
+			b.WriteString(`[A-Za-z0-9_-]+`)
+			i++
+		default:
+			j := i
+			for j < len(pattern) && pattern[j] != '*' {
+				j++
+			}
+			b.WriteString(regexp.QuoteMeta(pattern[i:j]))
+			i = j
+		}
+	}
+	b.WriteString("$")
+	return regexp.Compile(b.String())
+}

@@ -90,7 +90,7 @@ func TestAnApprovedSitePublishIsAskedForWithTheSameArguments(t *testing.T) {
 func TestEverySiteRefusalCodeReachesTheAgentWithItsAdvice(t *testing.T) {
 	codes := map[string]int{
 		"draft_expired": 410, "too_many_drafts": 409, "draft_changed": 409, "not_a_draft": 409, "not_publishable": 409, "blobs_missing": 409,
-		"invalid_path": 400, "site_file_too_large": 413, "site_too_large": 413, "site_too_many_files": 413,
+		"invalid_path": 400, "precompressed_refused": 400, "site_file_too_large": 413, "site_too_large": 413, "site_too_many_files": 413,
 		"already_live": 400, "no_previous": 404, "not_finalized": 400, "not_found": 404, "pointer_not_pushed": 502, "retry": 503,
 	}
 	for code, status := range codes {

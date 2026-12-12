@@ -35,8 +35,26 @@ type Connection struct {
 	RenewalExpiresAt *time.Time
 	KeyID            *string
 	LastRenewedAt    *time.Time
+	KeySwap          *KeySwap
 	CreatedAt        time.Time
 	UpdatedAt        time.Time
+}
+
+// Key swap states, as the key_swap column holds them.
+const (
+	// KeySwapAttempted is written and committed before the swap request is sent, so a crash between
+	// the request and the answer is visible afterwards.
+	KeySwapAttempted = "attempted"
+	// KeySwapDone is written with the new key. A swap is one-off: it is not repeated once done.
+	KeySwapDone = "done"
+	// KeySwapFailed is written when the outside service refused the swap, so it may be tried again.
+	KeySwapFailed = "failed"
+)
+
+// KeySwap is the one-off key swap bookkeeping of a connection.
+type KeySwap struct {
+	State       string    `json:"state"`
+	AttemptedAt time.Time `json:"attempted_at"`
 }
 
 // Sealed is what a SealFunc hands back for one row: the values for the sealed columns and the id of
@@ -63,12 +81,13 @@ type PutConnection struct {
 }
 
 const connectionColumns = `id::text, integration, tenant, state, key_kind, scopes, key_sealed, key_expires_at,
-	renewal_sealed, renewal_expires_at, key_id, last_renewed_at, created_at, updated_at`
+	renewal_sealed, renewal_expires_at, key_id, last_renewed_at, key_swap, created_at, updated_at`
 
 func scanConnection(row pgx.Row) (*Connection, error) {
 	var c Connection
 	err := row.Scan(&c.ID, &c.Integration, &c.Tenant, &c.State, &c.KeyKind, &c.Scopes, &c.KeySealed,
-		&c.KeyExpiresAt, &c.RenewalSealed, &c.RenewalExpiresAt, &c.KeyID, &c.LastRenewedAt, &c.CreatedAt, &c.UpdatedAt)
+		&c.KeyExpiresAt, &c.RenewalSealed, &c.RenewalExpiresAt, &c.KeyID, &c.LastRenewedAt, &c.KeySwap,
+		&c.CreatedAt, &c.UpdatedAt)
 	if err != nil {
 		return nil, err
 	}
@@ -143,7 +162,7 @@ func (s *Store) PutConnection(ctx context.Context, in PutConnection) (*Connectio
 	row := tx.QueryRow(ctx,
 		`update integrations.connections set
 			state = $2, key_kind = $3, scopes = $4, key_sealed = $5, key_expires_at = $6,
-			renewal_sealed = $7, renewal_expires_at = $8, key_id = $9, last_renewed_at = now(), updated_at = now()
+			renewal_sealed = $7, renewal_expires_at = $8, key_id = $9, last_renewed_at = now(), key_swap = null, updated_at = now()
 		 where id = $1::uuid returning `+connectionColumns,
 		rowID, ConnectionActive, in.KeyKind, scopes, sealed.Key, in.KeyExpiresAt,
 		sealed.Renewal, in.RenewalExpiresAt, sealed.KeyID)

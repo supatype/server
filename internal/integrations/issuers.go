@@ -16,7 +16,7 @@ import (
 // calls. A definition that cannot become an entry, because a secret is not set or the entry would
 // not validate, is left out and named in the second result. A log line names the integration and
 // the reason, never a secret value.
-func (k *SignIn) TrustedIssuers() (conf.TrustedTokenIssuers, []string) {
+func (k *SignIn) TrustedIssuers() (conf.TrustedTokenIssuers, []conf.UnusableIssuer) {
 	src := k.src.Load()
 	if src == nil {
 		return nil, nil
@@ -27,7 +27,7 @@ func (k *SignIn) TrustedIssuers() (conf.TrustedTokenIssuers, []string) {
 	}
 	var (
 		entries  conf.TrustedTokenIssuers
-		unusable []string
+		unusable []conf.UnusableIssuer
 	)
 	for _, name := range slices.Sorted(maps.Keys(set.Integrations)) {
 		it := set.Integrations[name]
@@ -42,7 +42,7 @@ func (k *SignIn) TrustedIssuers() (conf.TrustedTokenIssuers, []string) {
 		}
 		if err != nil {
 			k.log.WithFields(logrus.Fields{"integration": name}).WithError(err).Warn("a sign-in definition cannot be used for token exchange")
-			unusable = append(unusable, name)
+			unusable = append(unusable, conf.UnusableIssuer{Name: name, Issuer: it.SignIn.Issuer})
 			continue
 		}
 		entries = append(entries, built...)

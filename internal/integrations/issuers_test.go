@@ -84,7 +84,7 @@ func TestAKeySetDefinitionNeedsNoSecret(t *testing.T) {
 func TestADefinitionWithAMissingSecretIsUnusableAndLogsNoSecret(t *testing.T) {
 	k, hook := issuerHook(definedIntegration([]string{"SIGNING"}), mapSecrets{"CLIENT_ID": "client-1", "OTHER": currentSecret})
 	entries, unusable := k.TrustedIssuers()
-	if len(entries) != 0 || len(unusable) != 1 || unusable[0] != "acme" {
+	if len(entries) != 0 || len(unusable) != 1 || unusable[0].Name != "acme" || unusable[0].Issuer != "https://*.example.test/admin" {
 		t.Fatalf("want acme unusable, got %+v %v", entries, unusable)
 	}
 	assertNoSecretLogged(t, hook, 1)

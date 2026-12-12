@@ -98,6 +98,17 @@ func (v *Verifier) Verify(ctx context.Context, raw string) (*Result, error) {
 	return nil, first
 }
 
+// UnverifiedIssuer is the iss a token claims, read without checking anything. It is only good for
+// deciding which issuer a token was meant for, never as proof of it. A token that cannot be read
+// has no issuer, so the result is empty.
+func UnverifiedIssuer(raw string) string {
+	iss, _, err := peek(raw)
+	if err != nil {
+		return ""
+	}
+	return iss
+}
+
 // tryEntry refuses a token whose algorithm is not the entry's before any key is looked up, so a
 // token cannot make the entry fetch or use a key for an algorithm the entry did not choose.
 func (v *Verifier) tryEntry(ctx context.Context, e *entry, alg, raw string) (*Result, error) {

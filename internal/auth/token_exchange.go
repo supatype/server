@@ -50,7 +50,7 @@ func (a *API) TokenExchangeGrant(ctx context.Context, w http.ResponseWriter, r *
 
 	res, err := verifier.Verify(ctx, params.SubjectToken)
 	if err != nil {
-		return a.refuseVerification(r, err, unusable)
+		return a.refuseVerification(r, err, unusable, params.SubjectToken)
 	}
 	// The key is fetched before the user is signed in, so the session lookup below can use it. A
 	// failure is logged inside and never stops the sign-in.

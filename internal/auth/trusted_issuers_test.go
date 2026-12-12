@@ -3,6 +3,7 @@ package auth
 import (
 	"net/http"
 	"strings"
+	"testing"
 
 	"github.com/sirupsen/logrus"
 	logtest "github.com/sirupsen/logrus/hooks/test"
@@ -14,10 +15,15 @@ import (
 // fakeIssuers stands in for the integrations service: the issuers its definitions describe.
 type fakeIssuers struct {
 	entries  conf.TrustedTokenIssuers
-	unusable []string
+	unusable []conf.UnusableIssuer
 }
 
-func (f *fakeIssuers) TrustedIssuers() (conf.TrustedTokenIssuers, []string) {
+// brokenFor is a definition that cannot be used, for the issuers that match the given pattern.
+func brokenFor(name, issuer string) []conf.UnusableIssuer {
+	return []conf.UnusableIssuer{{Name: name, Issuer: issuer}}
+}
+
+func (f *fakeIssuers) TrustedIssuers() (conf.TrustedTokenIssuers, []conf.UnusableIssuer) {
 	return f.entries, f.unusable
 }
 
@@ -84,7 +90,7 @@ func (ts *TokenExchangeTestSuite) TestADefinitionWithABadSecretRefusesWithSecret
 	hook := logtest.NewGlobal()
 	ts.T().Cleanup(func() { logrus.StandardLogger().ReplaceHooks(make(logrus.LevelHooks)) })
 	ts.trust()
-	ts.issuedBy(&fakeIssuers{unusable: []string{"acme"}})
+	ts.issuedBy(&fakeIssuers{unusable: brokenFor("acme", "https://*.example.com/admin")})
 	w, tok := ts.signInOnce()
 
 	require.Equal(ts.T(), http.StatusServiceUnavailable, w.Code)
@@ -103,14 +109,33 @@ func (ts *TokenExchangeTestSuite) TestADefinitionWithABadSecretRefusesWithSecret
 
 func (ts *TokenExchangeTestSuite) TestAnUnusableDefinitionDoesNotHideAnotherIssuer() {
 	ts.trust()
-	ts.issuedBy(&fakeIssuers{entries: conf.TrustedTokenIssuers{exchangeEntry("acme")}, unusable: []string{"other"}})
+	ts.issuedBy(&fakeIssuers{entries: conf.TrustedTokenIssuers{exchangeEntry("acme")}, unusable: brokenFor("other", "https://*.other.test/admin")})
 	w, _ := ts.signInOnce()
 	require.Equal(ts.T(), http.StatusOK, w.Code)
 }
 
 func (ts *TokenExchangeTestSuite) TestAnUnusableDefinitionStillRefusesABadTokenOfAnotherIssuer() {
 	ts.trust(exchangeEntry("acme"))
-	ts.issuedBy(&fakeIssuers{unusable: []string{"other"}})
+	ts.issuedBy(&fakeIssuers{unusable: brokenFor("other", "https://*.other.test/admin")})
 	w := ts.exchangeToken(ts.signed(exchangeClaims("acme.example.com", "user-1"), "not-the-secret-0123456789abcdef-xxxx"))
 	ts.requireRefused(w, "a bad signature is a plain refusal, not secret_missing")
+}
+
+func (ts *TokenExchangeTestSuite) TestATokenForAnUnrelatedIssuerIsRefusedPlainlyWhileADefinitionIsBroken() {
+	ts.trust()
+	ts.issuedBy(&fakeIssuers{unusable: brokenFor("acme", "https://*.example.com/admin")})
+	claims := exchangeClaims("acme.example.com", "user-1")
+	claims["iss"] = "https://unrelated.test/admin"
+	w := ts.exchangeToken(ts.signed(claims, exchangeSecret))
+	ts.requireRefused(w, "an issuer no definition claims is not told about a broken one")
+}
+
+func TestUnusableForMatchesOnlyTheIssuerPattern(t *testing.T) {
+	broken := []conf.UnusableIssuer{
+		{Name: "acme", Issuer: "https://*.example.com/admin"},
+		{Name: "bad", Issuer: "*not-a-valid-pattern"},
+	}
+	require.Equal(t, []string{"acme"}, unusableFor(broken, "https://one.example.com/admin"))
+	require.Empty(t, unusableFor(broken, "https://one.example.com.evil.test/admin"))
+	require.Empty(t, unusableFor(broken, ""))
 }

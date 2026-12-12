@@ -230,7 +230,8 @@ func newHarness(t *testing.T, tweak func(*spec.Integration)) *harness {
 			Renew: &spec.Renew{
 				Form: map[string]spec.Value{
 					"grant_type":    {Literal: "refresh_token"},
-					"refresh_token": {Literal: "{key}"},
+					"refresh_token": {Literal: "{renewalKey}"},
+					"access_key":    {Literal: "{key}"},
 					"client_secret": {Secret: &spec.SecretRef{Env: []string{"CLIENT_SECRET"}}},
 				},
 				BeforeSeconds: 600, FinalStatus: []int{400, 401},

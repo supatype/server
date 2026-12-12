@@ -15,9 +15,11 @@ const (
 	VarSince        = "since"
 	VarSubjectToken = "subjectToken"
 	VarKey          = "key"
+	// VarRenewalKey is the stored renewal key. {key} is always the current access key.
+	VarRenewalKey = "renewalKey" // #nosec G101 -- a placeholder name, not a credential
 )
 
-var knownVars = []string{VarTenant, VarID, VarCursor, VarSince, VarSubjectToken, VarKey}
+var knownVars = []string{VarTenant, VarID, VarCursor, VarSince, VarSubjectToken, VarKey, VarRenewalKey}
 
 var placeholderPattern = regexp.MustCompile(`\{([A-Za-z][A-Za-z0-9]*)\}`)
 

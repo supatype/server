@@ -259,6 +259,13 @@ func TestExpandFillsKnownPlaceholdersOnly(t *testing.T) {
 	if err != nil || got != "https://a.example.com/items/7?c=x" {
 		t.Errorf("got %q, %v", got, err)
 	}
+	got, err = Expand("k={key}&r={renewalKey}", map[string]string{"key": "access", "renewalKey": "renewal"})
+	if err != nil || got != "k=access&r=renewal" {
+		t.Errorf("key and renewalKey must be separate placeholders: got %q, %v", got, err)
+	}
+	if _, err = Expand("{renewalKey}", map[string]string{"key": "access"}); err == nil {
+		t.Error("renewalKey was filled from key")
+	}
 	if _, err = Expand("{shop}", map[string]string{"shop": "x"}); err == nil {
 		t.Error("an unknown placeholder was expanded")
 	}

@@ -32,6 +32,9 @@ func TestRenewalHappensBeforeExpiryWithTheRenewalKey(t *testing.T) {
 	if form.Get("grant_type") != "refresh_token" || form.Get("refresh_token") != oldRenewal || form.Get("client_secret") != clientVal {
 		t.Fatalf("the renew form is wrong: %v", form)
 	}
+	if form.Get("access_key") != oldKey {
+		t.Fatalf("{key} in a renew form is not the access key: %v", form)
+	}
 	if h.current() != newKey {
 		t.Error("the new key was not stored")
 	}
@@ -324,6 +327,29 @@ func TestRenewalConfigurationProblemsRetryAndNeverCutOff(t *testing.T) {
 		h.seed(time.Minute)
 		if rep := renewNow(t, h); rep.Retrying != 1 || h.row().State != store.ConnectionActive || h.calls.Load() != 0 {
 			t.Errorf("%s: report = %+v", name, rep)
+		}
+	}
+}
+
+func TestAnAccessKeyThatIsMissingOrCannotBeOpenedRetriesAndSendsNothing(t *testing.T) {
+	wrongPurpose := func(h *harness) {
+		row := h.row()
+		sealed, err := h.m.cipher.Seal(row.ID, PurposeRenewal, []byte(oldKey))
+		if err != nil {
+			t.Fatalf("seal: %v", err)
+		}
+		row.KeySealed = &sealed
+	}
+	cases := map[string]func(*harness){
+		"no access key":     func(h *harness) { h.row().KeySealed = nil },
+		"an unopenable key": wrongPurpose,
+	}
+	for name, plant := range cases {
+		h := newHarness(t, nil)
+		h.seed(time.Minute)
+		plant(h)
+		if rep := renewNow(t, h); rep.Retrying != 1 || h.row().State != store.ConnectionActive || h.calls.Load() != 0 {
+			t.Errorf("%s: report = %+v calls = %d", name, rep, h.calls.Load())
 		}
 	}
 }

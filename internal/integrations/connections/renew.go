@@ -225,7 +225,12 @@ func (m *Manager) renewOne(ctx context.Context, it spec.Integration, tenant stri
 		m.log.WithFields(logFields(it.Name, tenant, 0)).Warn("renewal secret could not be opened")
 		return m.retryLater(id)
 	}
-	status, body, err := m.sendRenewal(ctx, it, conn, tenant, renewal)
+	access, err := m.accessKey(row)
+	if err != nil {
+		m.log.WithFields(logFields(it.Name, tenant, 0)).Warn("renewal secret could not be opened")
+		return m.retryLater(id)
+	}
+	status, body, err := m.sendRenewal(ctx, it, conn, tenant, renewSecrets{access: access, renewal: renewal})
 	if err != nil {
 		m.log.WithFields(logFields(it.Name, tenant, 0)).Warn("renewal could not reach the outside service")
 		return m.retryLater(id)
@@ -297,7 +302,27 @@ func (m *Manager) noRenewalSecret(ctx context.Context, lock store.ConnectionLock
 	return m.markNeedsReauth(ctx, lock, integration, tenant, id, 0)
 }
 
-func (m *Manager) sendRenewal(ctx context.Context, it spec.Integration, conn spec.Connection, tenant, renewal string) (int, []byte, error) {
+// renewSecrets are the two stored values a renew form can use: {key} is the access key being
+// replaced and {renewalKey} is the stored renewal key.
+type renewSecrets struct {
+	access  string
+	renewal string
+}
+
+// accessKey opens the stored access key. A row with none, or one that cannot be opened now, is never
+// treated as final.
+func (m *Manager) accessKey(row *store.Connection) (string, error) {
+	if row.KeySealed == nil || *row.KeySealed == "" {
+		return "", ErrNoConnection
+	}
+	plain, err := m.cipher.Open(row.ID, PurposeKey, *row.KeySealed)
+	if err != nil {
+		return "", err
+	}
+	return string(plain), nil
+}
+
+func (m *Manager) sendRenewal(ctx context.Context, it spec.Integration, conn spec.Connection, tenant string, sec renewSecrets) (int, []byte, error) {
 	if conn.KeyURL == "" {
 		return 0, nil, fmt.Errorf("integration %s renews through keyUrl and has none", it.Name)
 	}
@@ -305,9 +330,9 @@ func (m *Manager) sendRenewal(ctx context.Context, it spec.Integration, conn spe
 	if err != nil {
 		return 0, nil, err
 	}
-	// {key} in a renew form is the stored renewal secret: the access key it replaces is useless to the
-	// renew call, and the contract names no other placeholder for it.
-	form, err := m.fillForm(conn.Renew.Form, map[string]string{spec.VarTenant: tenant, spec.VarKey: renewal})
+	form, err := m.fillForm(conn.Renew.Form, map[string]string{
+		spec.VarTenant: tenant, spec.VarKey: sec.access, spec.VarRenewalKey: sec.renewal,
+	})
 	if err != nil {
 		return 0, nil, err
 	}

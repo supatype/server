@@ -67,9 +67,42 @@ func TestAnInterruptedSwapIsNotSentAgain(t *testing.T) {
 	if err := h.m.SwapKey(context.Background(), "stored", "t1"); !errors.Is(err, ErrSwapInterrupted) || h.calls.Load() != 0 {
 		t.Fatalf("err = %v calls = %d", err, h.calls.Load())
 	}
+	if h.row().State != store.ConnectionNeedsReauth {
+		t.Fatalf("an interrupted swap left the connection %q", h.row().State)
+	}
+	h.row().State = store.ConnectionActive
 	h.row().KeySwap = &store.KeySwap{State: store.KeySwapAttempted, AttemptedAt: h.clock.Add(-time.Minute)}
 	if err := h.m.SwapKey(context.Background(), "stored", "t1"); !errors.Is(err, ErrSwapInProgress) || h.calls.Load() != 0 {
 		t.Fatalf("err = %v calls = %d", err, h.calls.Load())
+	}
+	if h.row().State != store.ConnectionActive {
+		t.Fatalf("a swap still in progress marked the connection %q", h.row().State)
+	}
+}
+
+func TestAnInterruptedSwapThenStaysRefusedAsNeedsReauth(t *testing.T) {
+	h := newHarness(t, nil)
+	h.seed(time.Hour)
+	h.row().KeySwap = &store.KeySwap{State: store.KeySwapAttempted, AttemptedAt: h.clock.Add(-time.Hour)}
+	_ = h.m.SwapKey(context.Background(), "stored", "t1")
+	if err := h.m.SwapKey(context.Background(), "stored", "t1"); !errors.Is(err, ErrNeedsReauth) || h.calls.Load() != 0 {
+		t.Fatalf("err = %v calls = %d", err, h.calls.Load())
+	}
+}
+
+func TestAnInterruptedSwapThatCannotBeMarkedSaysSoAndSendsNothing(t *testing.T) {
+	for _, op := range []string{"state", "commit"} {
+		h := newHarness(t, nil)
+		h.seed(time.Hour)
+		h.row().KeySwap = &store.KeySwap{State: store.KeySwapAttempted, AttemptedAt: h.clock.Add(-time.Hour)}
+		h.st.failNth(op, 1)
+		err := h.m.SwapKey(context.Background(), "stored", "t1")
+		if !errors.Is(err, ErrSwapInterrupted) || !errors.Is(err, errInjected) || h.calls.Load() != 0 {
+			t.Errorf("%s: err = %v calls = %d", op, err, h.calls.Load())
+		}
+		if h.row().State != store.ConnectionActive {
+			t.Errorf("%s: the connection changed to %q", op, h.row().State)
+		}
 	}
 }
 

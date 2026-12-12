@@ -17,7 +17,8 @@ var (
 	// ErrSwapInProgress: another swap of this connection started a moment ago and has not finished.
 	ErrSwapInProgress = errors.New("connections: a key swap of this connection is in progress")
 	// ErrSwapInterrupted: an earlier swap was sent and never recorded as finished, so the old key may
-	// already be dead. It is not sent again; the owner decides whether to connect again.
+	// already be dead. It is not sent again; the connection is marked needs_reauth so the next
+	// sign-in obtains a fresh pair of keys.
 	ErrSwapInterrupted = errors.New("connections: an earlier key swap did not finish")
 )
 
@@ -27,8 +28,8 @@ var (
 //
 // The swap can invalidate the old key at the outside service, so its start is written and committed
 // before the request is sent. If the process dies between the send and the answer, the next call sees
-// an attempt with no result and refuses (ErrSwapInterrupted) instead of sending a key that may no
-// longer work. A refusal by the outside service is recorded as failed, and the swap may be tried again.
+// an attempt with no result, marks the connection needs_reauth and refuses (ErrSwapInterrupted)
+// instead of sending a key that may no longer work. A refusal by the outside service is recorded as failed, and the swap may be tried again.
 func (m *Manager) SwapKey(ctx context.Context, integration, tenant string) error {
 	it, conn, err := m.integrationSpec(integration)
 	if err != nil {
@@ -82,7 +83,7 @@ func (m *Manager) beginSwap(ctx context.Context, integration, tenant string) (ke
 			if m.now().Sub(sw.AttemptedAt) < swapStaleAfter {
 				return "", false, ErrSwapInProgress
 			}
-			return "", false, ErrSwapInterrupted
+			return "", false, m.markSwapInterrupted(ctx, lock, integration, tenant)
 		}
 	}
 	if row.KeySealed == nil || *row.KeySealed == "" {
@@ -99,6 +100,24 @@ func (m *Manager) beginSwap(ctx context.Context, integration, tenant string) (ke
 		return "", false, err
 	}
 	return string(plain), false, nil
+}
+
+// markSwapInterrupted records, under the lock already held, that a swap was sent and never finished.
+// The old key may be dead and nothing is sent again, so the connection is marked needs_reauth and the
+// next sign-in obtains a fresh pair of keys. It always returns an error: ErrSwapInterrupted, joined
+// with the store's error when the mark could not be written.
+func (m *Manager) markSwapInterrupted(ctx context.Context, lock store.ConnectionLock, integration, tenant string) error {
+	err := lock.SetState(ctx, store.ConnectionNeedsReauth)
+	if err == nil {
+		err = lock.Commit(ctx)
+	}
+	if err != nil {
+		m.log.WithFields(logFields(integration, tenant, 0)).Error("interrupted key swap could not be marked as needing the owner")
+		return errors.Join(ErrSwapInterrupted, err)
+	}
+	m.backoff.clear(connKey(integration, tenant))
+	m.log.WithFields(logFields(integration, tenant, 0)).Warn("key swap was interrupted; connection needs the owner to connect again")
+	return ErrSwapInterrupted
 }
 
 // sendSwap sends the swap and records what came of it. A transport failure leaves the attempt marked

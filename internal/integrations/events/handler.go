@@ -16,6 +16,7 @@ import (
 
 	"github.com/supatype/server/internal/integrations/spec"
 	"github.com/supatype/server/internal/integrations/store"
+	"github.com/supatype/server/internal/utilities"
 )
 
 // Connected says whether a tenant already has a stored connection for an integration. Only a
@@ -62,18 +63,18 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("integration")
 	it, ev, ok := h.definition(name)
 	if !ok {
-		writeError(w, http.StatusNotFound, "unknown_integration", "no such integration")
+		utilities.WriteCodeMessage(w, http.StatusNotFound, "unknown_integration", "no such integration")
 		return
 	}
 	secrets, err := ev.Signature.Secret.Values(h.secrets)
 	if err != nil {
 		h.log.WithField("integration", name).Error("event secret is not set")
-		writeError(w, http.StatusServiceUnavailable, "secret_missing", "the signing secret is not set on this server")
+		utilities.WriteCodeMessage(w, http.StatusServiceUnavailable, "secret_missing", "the signing secret is not set on this server")
 		return
 	}
 	raw, bad := readBody(w, r, ev.EffectiveMaxBytes())
 	if bad != nil {
-		writeError(w, bad.status, bad.code, bad.message)
+		utilities.WriteCodeMessage(w, bad.status, bad.code, bad.message)
 		return
 	}
 	if !h.verified(w, name, ev, secrets, r.Header, raw) {
@@ -115,7 +116,7 @@ func (h *handler) verified(w http.ResponseWriter, name string, ev *spec.Events, 
 		return true
 	}
 	h.log.WithField("integration", name).Warn("event refused: " + err.Error())
-	writeError(w, http.StatusUnauthorized, "invalid_signature", "the signature does not match")
+	utilities.WriteCodeMessage(w, http.StatusUnauthorized, "invalid_signature", "the signature does not match")
 	return false
 }
 
@@ -123,12 +124,12 @@ func (h *handler) verified(w http.ResponseWriter, name string, ev *spec.Events, 
 func (h *handler) accept(w http.ResponseWriter, r *http.Request, it spec.Integration, ev *spec.Events, raw []byte) {
 	body, err := decodeBody(raw)
 	if err != nil {
-		writeError(w, http.StatusUnsupportedMediaType, "not_json", "the body is not JSON")
+		utilities.WriteCodeMessage(w, http.StatusUnsupportedMediaType, "not_json", "the body is not JSON")
 		return
 	}
 	row, refusal := h.read(r, it, ev, body)
 	if refusal != nil {
-		writeError(w, refusal.status, refusal.code, refusal.message)
+		utilities.WriteCodeMessage(w, refusal.status, refusal.code, refusal.message)
 		return
 	}
 	row.Body = json.RawMessage(raw)
@@ -136,23 +137,9 @@ func (h *handler) accept(w http.ResponseWriter, r *http.Request, it spec.Integra
 	inserted, err := h.store().InsertEvent(r.Context(), *row)
 	if err != nil {
 		h.log.WithError(err).WithField("integration", it.Name).Error("event not stored")
-		writeError(w, http.StatusServiceUnavailable, "integrations_unavailable", "the event could not be stored, try again")
+		utilities.WriteCodeMessage(w, http.StatusServiceUnavailable, "integrations_unavailable", "the event could not be stored, try again")
 		return
 	}
 	h.log.WithFields(logrus.Fields{"integration": it.Name, "event_id": row.EventID, "duplicate": !inserted}).Debug("event received")
-	writeJSON(w, map[string]bool{"received": true, "duplicate": !inserted})
-}
-
-func writeJSON(w http.ResponseWriter, v any) {
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-store")
-	_ = json.NewEncoder(w).Encode(v)
-}
-
-// writeError replies in the error shape the rest of the integrations routes use.
-func writeError(w http.ResponseWriter, status int, code, message string) {
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-store")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(map[string]string{"code": code, "message": message})
+	utilities.WriteJSONNoStore(w, http.StatusOK, map[string]bool{"received": true, "duplicate": !inserted})
 }

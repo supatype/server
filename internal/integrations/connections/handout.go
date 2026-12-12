@@ -13,6 +13,7 @@ import (
 
 	"github.com/supatype/server/internal/integrations/spec"
 	"github.com/supatype/server/internal/modes"
+	"github.com/supatype/server/internal/utilities"
 )
 
 const (
@@ -180,7 +181,8 @@ func (h *handout) writeKey(w http.ResponseWriter, integration, tenant string, co
 			out.Budget = &handoutBudget{Remaining: b.Remaining, UpdatedAt: b.UpdatedAt.UTC().Format(time.RFC3339)}
 		}
 	}
-	return writeHandoutJSON(w, http.StatusOK, out)
+	utilities.WriteJSONNoStore(w, http.StatusOK, out)
+	return http.StatusOK
 }
 
 func applyHeader(ap spec.Apply, key string) (string, string, error) {
@@ -216,14 +218,9 @@ func writeKeyError(w http.ResponseWriter, err error) int {
 	return writeHandoutError(w, http.StatusInternalServerError, "internal_error", "the key could not be read")
 }
 
+// writeHandoutError answers in the {"code", "message"} shape and returns the status it wrote, which
+// the caller logs.
 func writeHandoutError(w http.ResponseWriter, status int, code, message string) int {
-	return writeHandoutJSON(w, status, map[string]string{"code": code, "message": message})
-}
-
-func writeHandoutJSON(w http.ResponseWriter, status int, body any) int {
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-store")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(body)
+	utilities.WriteCodeMessage(w, status, code, message)
 	return status
 }

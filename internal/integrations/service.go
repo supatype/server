@@ -1,9 +1,9 @@
 // Package integrations serves what the manifest's integration definitions describe: signed inbound
 // events, held connection keys, erasure and the sync of outside rows into model tables.
 //
-// This file is the shell every part plugs into. Each route answers 501 until the item that builds
-// it lands; the shell already decides when the whole feature is unavailable (503), so a part never
-// has to.
+// This file is the shell every part plugs into. It decides when the whole feature is unavailable
+// (503), so a part never has to. Only the event replay route is still a stub, answering 501 until
+// item S7 replaces it.
 package integrations
 
 import (
@@ -26,6 +26,7 @@ import (
 	"github.com/supatype/server/internal/modes"
 	"github.com/supatype/server/internal/proxy"
 	"github.com/supatype/server/internal/serverdb"
+	"github.com/supatype/server/internal/utilities"
 )
 
 // Deps is everything the service needs from the gateway.
@@ -321,7 +322,7 @@ func (s *Service) Handler() http.Handler {
 	mux.HandleFunc("POST /erasure/v1/subject", s.erasureRoute)
 	mux.HandleFunc("POST /erasure/v1/tenant", s.erasureRoute)
 	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
-		writeError(w, http.StatusNotFound, "not_found", "no such integrations route")
+		utilities.WriteCodeMessage(w, http.StatusNotFound, "not_found", "no such integrations route")
 	})
 	return mux
 }
@@ -334,10 +335,10 @@ func (s *Service) stub(item string, serviceRole bool) http.HandlerFunc {
 			return
 		}
 		if serviceRole && !modes.ServiceRoleBearer(r, s.serviceKey()) {
-			writeError(w, http.StatusUnauthorized, "service_role_required", "this route needs the service role key")
+			utilities.WriteCodeMessage(w, http.StatusUnauthorized, "service_role_required", "this route needs the service role key")
 			return
 		}
-		writeError(w, http.StatusNotImplemented, "not_implemented", "this route is not built yet (work item "+item+")")
+		utilities.WriteCodeMessage(w, http.StatusNotImplemented, "not_implemented", "this route is not built yet (work item "+item+")")
 	}
 }
 
@@ -348,14 +349,14 @@ func (s *Service) handout(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !modes.ServiceRoleBearer(r, s.serviceKey()) {
-		writeError(w, http.StatusUnauthorized, "service_role_required", "this route needs the service role key")
+		utilities.WriteCodeMessage(w, http.StatusUnauthorized, "service_role_required", "this route needs the service role key")
 		return
 	}
 	s.mu.Lock()
 	manager, pacer := s.manager, s.pacer
 	s.mu.Unlock()
 	if manager == nil {
-		writeError(w, http.StatusServiceUnavailable, "integrations_unavailable", "integrations are not available on this server")
+		utilities.WriteCodeMessage(w, http.StatusServiceUnavailable, "integrations_unavailable", "integrations are not available on this server")
 		return
 	}
 	budget := func(integration, tenant string) (connections.BudgetReading, bool) {
@@ -377,7 +378,7 @@ func (s *Service) admit(w http.ResponseWriter) bool {
 		msg += ": " + reason
 	}
 	w.Header().Set("Retry-After", "30")
-	writeError(w, http.StatusServiceUnavailable, "integrations_unavailable", msg)
+	utilities.WriteCodeMessage(w, http.StatusServiceUnavailable, "integrations_unavailable", msg)
 	return false
 }
 
@@ -386,13 +387,4 @@ func (s *Service) serviceKey() string {
 		return ""
 	}
 	return s.deps.ServiceRoleKey()
-}
-
-// writeError replies in the error shape every other route of the server uses (see writeJSONError in
-// internal/modes): {"code": "...", "message": "..."}.
-func writeError(w http.ResponseWriter, status int, code, message string) {
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-store")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(map[string]string{"code": code, "message": message})
 }

@@ -1,0 +1,237 @@
+package spec
+
+import (
+	"errors"
+	"fmt"
+	"regexp"
+	"slices"
+)
+
+// Size limits for an inbound event body.
+const (
+	DefaultMaxBytes int64 = 5 << 20
+	MaxBytesCeiling int64 = 20 << 20
+)
+
+var namePattern = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,39}$`)
+
+// Names the compiled JSON may use. Styles the server does not build yet still validate.
+var (
+	signatureStyles = []string{"hmac-base64", "hmac-hex", "timestamp-hmac-hex"}
+	obtainKinds     = []string{"token-exchange", "oauth-code", "static"}
+	budgetStyles    = []string{"body", "headers", "back-off"}
+	verifyAlgs      = []string{"HS256", "RS256", "ES256"}
+)
+
+// Validate reports every problem with one integration. name is the manifest key it sits under.
+func (it Integration) Validate(name string) error {
+	var errs []error
+	add := func(err error) {
+		if err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if !namePattern.MatchString(it.Name) {
+		add(fmt.Errorf("name %q does not match %s", it.Name, namePattern))
+	}
+	if it.Name != name {
+		add(fmt.Errorf("name %q does not match its manifest key %q", it.Name, name))
+	}
+	add(it.validateTenantPattern())
+	add(it.SignIn.validate())
+	add(it.Events.validate())
+	add(it.Connection.validate())
+	add(validateErasureRules(it.Erasure))
+	return errors.Join(errs...)
+}
+
+// templates lists every URL template that may carry {tenant}.
+func (it Integration) templates() []string {
+	var out []string
+	if c := it.Connection; c != nil {
+		out = append(out, c.KeyURL, c.BaseURL)
+		for _, f := range []*Form{c.Exchange, c.Swap} {
+			if f != nil {
+				out = append(out, literalValues(f.Form)...)
+			}
+		}
+		if c.Renew != nil {
+			out = append(out, literalValues(c.Renew.Form)...)
+		}
+	}
+	return out
+}
+
+func literalValues(in map[string]Value) []string {
+	var out []string
+	for _, v := range in {
+		if v.Secret == nil {
+			out = append(out, v.Literal)
+		}
+	}
+	return out
+}
+
+func (it Integration) validateTenantPattern() error {
+	if it.TenantPattern != "" {
+		if _, err := regexp.Compile(it.TenantPattern); err != nil {
+			return fmt.Errorf("tenantPattern: %w", err)
+		}
+	}
+	for _, tmpl := range it.templates() {
+		names, err := Placeholders(tmpl)
+		if err != nil {
+			return err
+		}
+		if slices.Contains(names, VarTenant) && it.TenantPattern == "" {
+			return fmt.Errorf("%q uses {tenant} but the integration has no tenantPattern", tmpl)
+		}
+	}
+	return nil
+}
+
+func (s *SignIn) validate() error {
+	if s == nil {
+		return nil
+	}
+	if err := s.Verify.validate(); err != nil {
+		return fmt.Errorf("signIn.verify: %w", err)
+	}
+	switch {
+	case s.Issuer == "":
+		return errors.New("signIn.issuer is empty")
+	case len(s.Subject) == 0:
+		return errors.New("signIn.subject names no path")
+	case s.SessionLifetimeSeconds <= 0 || s.LeewaySeconds < 0:
+		return errors.New("signIn lifetimes must be positive")
+	}
+	if s.Audience.Secret != nil {
+		return fmt.Errorf("signIn.audience: %w", s.Audience.Secret.Check())
+	}
+	return nil
+}
+
+func (v Verify) validate() error {
+	if !slices.Contains(verifyAlgs, v.Alg) {
+		return fmt.Errorf("unknown alg %q", v.Alg)
+	}
+	if v.Alg == "HS256" {
+		if v.Secret == nil {
+			return errors.New("HS256 needs a secret")
+		}
+		return v.Secret.Check()
+	}
+	if v.JWKSURL == "" {
+		return fmt.Errorf("%s needs a jwksUrl", v.Alg)
+	}
+	return nil
+}
+
+func (e *Events) validate() error {
+	if e == nil {
+		return nil
+	}
+	if !slices.Contains(signatureStyles, e.Signature.Style) {
+		return fmt.Errorf("events.signature: unknown style %q", e.Signature.Style)
+	}
+	if e.Signature.Header == "" {
+		return errors.New("events.signature.header is empty")
+	}
+	if err := e.Signature.Secret.Check(); err != nil {
+		return fmt.Errorf("events.signature.secret: %w", err)
+	}
+	if e.MaxBytes < 0 || e.MaxBytes > MaxBytesCeiling {
+		return fmt.Errorf("events.maxBytes %d is outside 0..%d", e.MaxBytes, MaxBytesCeiling)
+	}
+	return e.validateLocators()
+}
+
+func (e *Events) validateLocators() error {
+	for name, loc := range map[string]*Locator{"id": &e.ID, "topic": &e.Topic, "tenant": e.Tenant} {
+		if loc == nil {
+			continue
+		}
+		if (loc.Header == "") == (loc.Body == "") {
+			return fmt.Errorf("events.%s names exactly one of header or body", name)
+		}
+	}
+	if e.Tenant != nil && e.Tenant.Unsigned && e.Tenant.Header == "" {
+		return errors.New("events.tenant.unsigned needs a header locator")
+	}
+	return nil
+}
+
+// EffectiveMaxBytes is the body cap, with the default for an unset one.
+func (e *Events) EffectiveMaxBytes() int64 {
+	if e == nil || e.MaxBytes <= 0 {
+		return DefaultMaxBytes
+	}
+	return e.MaxBytes
+}
+
+func (c *Connection) validate() error {
+	if c == nil {
+		return nil
+	}
+	if !slices.Contains(obtainKinds, c.Obtain) {
+		return fmt.Errorf("connection: unknown obtain %q", c.Obtain)
+	}
+	if c.BaseURL == "" {
+		return errors.New("connection.baseUrl is empty")
+	}
+	if c.Obtain == "static" {
+		if c.Key == nil {
+			return errors.New("connection: obtain static needs a key")
+		}
+		if err := c.Key.Check(); err != nil {
+			return fmt.Errorf("connection.key: %w", err)
+		}
+	}
+	if c.Budget != nil && !slices.Contains(budgetStyles, c.Budget.Style) {
+		return fmt.Errorf("connection.budget: unknown style %q", c.Budget.Style)
+	}
+	return nil
+}
+
+func validateErasureRules(rules map[string]ErasureRule) error {
+	for topic, r := range rules {
+		set := 0
+		for _, on := range []bool{r.EraseSubject != "", r.EraseTenant, r.RemoveConnection} {
+			if on {
+				set++
+			}
+		}
+		if set != 1 {
+			return fmt.Errorf("erasure %q sets %d operations, want exactly one", topic, set)
+		}
+	}
+	return nil
+}
+
+// Validate reports every problem with one source. table is the manifest key it sits under.
+func (s Source) Validate(table string) error {
+	switch {
+	case table == "":
+		return errors.New("source has no table")
+	case s.Model == "" || s.Integration == "":
+		return errors.New("source needs a model and an integration")
+	case s.ID == "" || s.Columns.ID == "":
+		return errors.New("source needs an id path and an id column")
+	case len(s.Map) == 0:
+		return errors.New("source maps no columns")
+	}
+	if v := s.Version; v != nil && countSet(v.Path, v.Envelope, v.Header) != 1 {
+		return errors.New("source.version sets exactly one of path, envelope, header")
+	}
+	return nil
+}
+
+func countSet(values ...string) int {
+	n := 0
+	for _, v := range values {
+		if v != "" {
+			n++
+		}
+	}
+	return n
+}

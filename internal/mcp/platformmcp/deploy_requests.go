@@ -4,7 +4,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
-	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -51,17 +51,22 @@ func functionSourceRequest(in functionSourceInput) (deployRequest, error) {
 	if version == "" {
 		version = "live"
 	}
-	if version != "live" && version != "previous" && !keptVersion.MatchString(version) {
+	if version != "live" && version != "previous" && !isKeptVersion(version) {
 		return deployRequest{}, errors.New("version must be live, previous, or a kept version number such as 3 (list_function_versions returns them)")
 	}
 	return deployRequest{method: http.MethodGet, path: "/functions/" + url.PathEscape(name) + "/source", query: url.Values{"version": {version}}}, nil
 }
 
-// maxKeptVersion is the largest version number the control plane takes; a larger one is refused here.
+// maxKeptVersion is the largest version number the control plane takes (MAX_VERSION in
+// src/services/edge-functions/function-versions-sql.ts in the cloud repo); a larger one is refused here.
 const maxKeptVersion = 999_999_999
 
-// keptVersion is a version number as the control plane reads one: digits only, from 1, so 0, 1e3 and 0x10 are refused here.
-var keptVersion = regexp.MustCompile(`^[1-9][0-9]{0,8}$`)
+// isKeptVersion is whether text is a version number as the control plane reads one: 1 to maxKeptVersion
+// in plain digits, so 0, 1e3, 0x10, +3 and 03 are refused here.
+func isKeptVersion(text string) bool {
+	n, err := strconv.Atoi(text)
+	return err == nil && n >= 1 && n <= maxKeptVersion && strconv.Itoa(n) == text
+}
 
 // functionNameOf is the function name a call names, once it is plain enough to be one path segment.
 func functionNameOf(name string) (string, error) {
@@ -80,8 +85,8 @@ func functionVersionsRequest(in functionVersionsInput) (deployRequest, error) {
 	return deployRequest{method: http.MethodGet, path: "/functions/" + url.PathEscape(name) + "/versions"}, nil
 }
 
-// rollbackBody is what rollback_functions sends: a function and a kept version, or a plan id.
-type rollbackBody struct {
+// functionsRollbackBody is what rollback_functions sends: a function and a kept version, or a plan id.
+type functionsRollbackBody struct {
 	Name    string `json:"name,omitempty"`
 	Version int    `json:"version,omitempty"`
 	Plan    string `json:"plan,omitempty"`
@@ -96,7 +101,7 @@ func rollbackFunctionsRequest(in rollbackFunctionsInput) (deployRequest, error) 
 		if err := planIDOf(in.Plan); err != nil {
 			return deployRequest{}, err
 		}
-		return deployRequest{method: http.MethodPost, path: "/functions/rollback", body: rollbackBody{Plan: in.Plan}}, nil
+		return deployRequest{method: http.MethodPost, path: "/functions/rollback", body: functionsRollbackBody{Plan: in.Plan}}, nil
 	}
 	name, err := functionNameOf(in.Name)
 	if err != nil {
@@ -105,7 +110,7 @@ func rollbackFunctionsRequest(in rollbackFunctionsInput) (deployRequest, error) 
 	if in.Version < 1 || in.Version > maxKeptVersion {
 		return deployRequest{}, errors.New("version is required: a kept version number from list_function_versions, from 1 to 999999999")
 	}
-	return deployRequest{method: http.MethodPost, path: "/functions/rollback", body: rollbackBody{Name: name, Version: in.Version}}, nil
+	return deployRequest{method: http.MethodPost, path: "/functions/rollback", body: functionsRollbackBody{Name: name, Version: in.Version}}, nil
 }
 
 func deployFunctionsRequest(in deployFunctionsInput) (deployRequest, error) {

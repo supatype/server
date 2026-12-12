@@ -93,6 +93,7 @@ type functionSourceInput struct {
 	Version string `json:"version,omitempty" jsonschema:"live (the default), previous (the kept version just below the live one), or a kept version number as list_function_versions returns it"`
 }
 
+// functionVersionsInput names the function whose kept versions list_function_versions returns.
 type functionVersionsInput struct {
 	onEnvironment
 	Name string `json:"name" jsonschema:"the function's name"`

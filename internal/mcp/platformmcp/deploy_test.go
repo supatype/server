@@ -233,6 +233,8 @@ func TestDeployToolsRefuseAnIdThatCouldLeaveItsPathSegment(t *testing.T) {
 		{"get_deploy_plan", map[string]any{"plan": "a/../b"}, "", "", ""},
 		{"apply_schema_plan", map[string]any{"plan": ""}, "", "", ""},
 		{"get_function_source", map[string]any{"name": "hello", "version": "0"}, "", "", ""},
+		{"get_function_source", map[string]any{"name": "hello", "version": "03"}, "", "", ""},
+		{"get_function_source", map[string]any{"name": "hello", "version": "+3"}, "", "", ""},
 		{"get_function_source", map[string]any{"name": "hello", "version": "1e3"}, "", "", ""},
 		{"get_function_source", map[string]any{"name": "hello", "version": "-1"}, "", "", ""},
 		{"list_function_versions", map[string]any{"name": "../x"}, "", "", ""},

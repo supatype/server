@@ -2,6 +2,7 @@ package conf
 
 import (
 	"encoding/json"
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -108,6 +109,15 @@ func TestTrustedTokenIssuersValidate(t *testing.T) {
 		"session lifetime negative":        {func(e *TrustedTokenIssuer) { e.SessionLifetimeSeconds = -1 }, "session_lifetime"},
 		"session lifetime over 30 days":    {func(e *TrustedTokenIssuer) { e.SessionLifetimeSeconds = 2592001 }, "session_lifetime"},
 		"session lifetime at 30 days":      {func(e *TrustedTokenIssuer) { e.SessionLifetimeSeconds = 2592000 }, ""},
+		"session lifetime wraps":           {func(e *TrustedTokenIssuer) { e.SessionLifetimeSeconds = 10_000_000_000 }, "session_lifetime"},
+		"session lifetime max int":         {func(e *TrustedTokenIssuer) { e.SessionLifetimeSeconds = math.MaxInt }, "session_lifetime"},
+		"lifetime over one day":            {func(e *TrustedTokenIssuer) { e.MaxLifetimeSeconds = 86401 }, "up to 86400 (1 day)"},
+		"lifetime at one day":              {func(e *TrustedTokenIssuer) { e.MaxLifetimeSeconds = 86400 }, ""},
+		"lifetime wraps":                   {func(e *TrustedTokenIssuer) { e.MaxLifetimeSeconds = 10_000_000_000 }, "max_lifetime"},
+		"lifetime max int":                 {func(e *TrustedTokenIssuer) { e.MaxLifetimeSeconds = math.MaxInt }, "max_lifetime"},
+		"skew wraps":                       {func(e *TrustedTokenIssuer) { e.ClockSkewSeconds = 10_000_000_000 }, "clock_skew"},
+		"skew max int":                     {func(e *TrustedTokenIssuer) { e.ClockSkewSeconds = math.MaxInt }, "clock_skew"},
+		"skew at five minutes":             {func(e *TrustedTokenIssuer) { e.ClockSkewSeconds = 300 }, ""},
 	}
 	for name, tc := range cases {
 		e := validEntry()

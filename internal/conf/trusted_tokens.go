@@ -61,7 +61,7 @@ type TrustedTokenIssuer struct {
 	ClockSkewSeconds int `json:"clock_skew_seconds,omitempty"`
 
 	// MaxLifetimeSeconds refuses a token that expires further ahead than this. Zero means 600, so a
-	// token that never really expires cannot be swapped for a session.
+	// token that never really expires cannot be swapped for a session. At most 86400 (one day).
 	MaxLifetimeSeconds int `json:"max_lifetime_seconds,omitempty"`
 
 	// SessionLifetimeSeconds is how long a session made by this entry lasts, counted from the moment
@@ -76,6 +76,7 @@ const (
 	defaultTrustedSessionLife = 24 * time.Hour
 	maxTrustedSessionLife     = 30 * 24 * time.Hour
 	maxTrustedClockSkew       = 5 * time.Minute
+	maxTrustedMaxLifetime     = 24 * time.Hour
 	maxTrustedNameBytes       = 64
 )
 
@@ -188,13 +189,27 @@ func (e *TrustedTokenIssuer) validate() error {
 	if err := e.validateFields(); err != nil {
 		return err
 	}
-	if e.ClockSkewSeconds < 0 || e.ClockSkew() > maxTrustedClockSkew || e.MaxLifetimeSeconds < 0 {
-		return errors.New("clock_skew_seconds must be 0 to 300 and max_lifetime_seconds must not be negative")
+	return e.validateDurations()
+}
+
+// validateDurations checks each seconds setting as a plain integer before anything converts it to a
+// duration, so a huge value cannot wrap around during the conversion and slip past the limit.
+func (e *TrustedTokenIssuer) validateDurations() error {
+	if !secondsWithin(e.ClockSkewSeconds, maxTrustedClockSkew) {
+		return errors.New("clock_skew_seconds must be 0 to 300")
 	}
-	if e.SessionLifetimeSeconds < 0 || e.SessionLifetime() > maxTrustedSessionLife {
+	if !secondsWithin(e.MaxLifetimeSeconds, maxTrustedMaxLifetime) {
+		return errors.New("max_lifetime_seconds must be 0 (the default) or up to 86400 (1 day)")
+	}
+	if !secondsWithin(e.SessionLifetimeSeconds, maxTrustedSessionLife) {
 		return errors.New("session_lifetime_seconds must be 0 (the default) or up to 2592000 (30 days)")
 	}
 	return nil
+}
+
+// secondsWithin reports whether n is from zero up to the limit, compared as integers.
+func secondsWithin(n int, limit time.Duration) bool {
+	return n >= 0 && int64(n) <= int64(limit/time.Second)
 }
 
 func (e *TrustedTokenIssuer) validateVerify() error {

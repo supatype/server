@@ -98,7 +98,9 @@ func TestObtainRefusals(t *testing.T) {
 		h := newHarness(t, nil)
 		other := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("the redirect was followed") }))
 		defer other.Close()
-		h.handle = func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, other.URL, http.StatusTemporaryRedirect) }
+		h.handle = func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, other.URL, http.StatusTemporaryRedirect)
+		}
 		err := h.m.ObtainOnSignIn(ctx, "stored", "shop1", exchangeIn)
 		var se *StatusError
 		if !errors.As(err, &se) || se.Status != http.StatusTemporaryRedirect {

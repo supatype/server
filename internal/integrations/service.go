@@ -65,11 +65,6 @@ type Deps struct {
 // it expires, so a minute is fine grained enough and light: one indexed query per integration.
 const DefaultRenewEvery = time.Minute
 
-// renewer is what the renewal ticker calls. connections.Manager is the real one.
-type renewer interface {
-	RenewDue(ctx context.Context) (connections.RenewReport, error)
-}
-
 // Availability says whether the routes can answer. Only Ready lets a request through to a handler.
 type Availability int32
 
@@ -93,7 +88,6 @@ type Service struct {
 	loggedHash string
 	store      *store.Store
 	manager    *connections.Manager
-	renewer    renewer
 	pacer      *pacing.Client
 
 	// The Set built from the manifest builtFor, see Set. Guarded by setMu, which is taken before mu.
@@ -203,7 +197,6 @@ func (s *Service) prepare(ctx context.Context) bool {
 	s.mu.Lock()
 	s.store = st
 	s.manager = manager
-	s.renewer = manager
 	s.pacer = pacing.NewClient(manager, s.Set, nil)
 	s.mu.Unlock()
 	s.setState(Ready, "")
@@ -243,12 +236,12 @@ func (s *Service) renewLoop(ctx context.Context) {
 // as a fact only: the cause can name an integration and a status but never a key.
 func (s *Service) renewTick(ctx context.Context) {
 	s.mu.Lock()
-	r, state := s.renewer, s.state
+	manager, state := s.manager, s.state
 	s.mu.Unlock()
-	if state != Ready || r == nil {
+	if state != Ready || manager == nil {
 		return
 	}
-	if _, err := r.RenewDue(ctx); err != nil && ctx.Err() == nil {
+	if _, err := manager.RenewDue(ctx); err != nil && ctx.Err() == nil {
 		s.log.WithError(err).Error("connection renewal pass failed")
 	}
 }

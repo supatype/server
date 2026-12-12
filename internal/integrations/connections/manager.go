@@ -105,14 +105,24 @@ func (m *Manager) Current(ctx context.Context, integration, tenant string) (Key,
 	case store.ConnectionRemoved:
 		return Key{}, ErrRemoved
 	}
+	value, err := m.openKey(integration, row)
+	if err != nil {
+		return Key{}, err
+	}
+	return Key{Value: value, ExpiresAt: row.KeyExpiresAt, Scopes: row.Scopes, Kind: row.KeyKind}, nil
+}
+
+// openKey opens the key stored on a row. A row with none is ErrNoConnection; one that cannot be
+// opened (an encryption key that is not available) is an error that names the row and never the key.
+func (m *Manager) openKey(integration string, row *store.Connection) (string, error) {
 	if row.KeySealed == nil || *row.KeySealed == "" {
-		return Key{}, ErrNoConnection
+		return "", ErrNoConnection
 	}
 	plain, err := m.cipher.Open(row.ID, PurposeKey, *row.KeySealed)
 	if err != nil {
-		return Key{}, fmt.Errorf("integration %s connection %s: %w", integration, row.ID, err)
+		return "", fmt.Errorf("integration %s connection %s: %w", integration, row.ID, err)
 	}
-	return Key{Value: string(plain), ExpiresAt: row.KeyExpiresAt, Scopes: row.Scopes, Kind: row.KeyKind}, nil
+	return string(plain), nil
 }
 
 func (m *Manager) connectionSpec(integration string) (spec.Connection, error) {

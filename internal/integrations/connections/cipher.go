@@ -30,7 +30,7 @@ const (
 //   - encryption off: Seal refuses with ErrEncryptionKeyMissing and nothing is stored plain.
 //   - Open accepts a plain value or a wrapped one either way, so switching on or off breaks no read.
 //     A wrapped value needs its key id in the decryption list, on or off.
-//   - a value is re-wrapped only when it is written (NeedsRewrap tells a caller it is stale).
+//   - a value is re-wrapped only when it is written.
 type Cipher struct {
 	keyID   string
 	key     string
@@ -108,14 +108,4 @@ func (c *Cipher) Open(rowID, purpose, sealed string) ([]byte, error) {
 		return nil, fmt.Errorf("connections: open %s with key id %q: %w", purpose, es.KeyID, err)
 	}
 	return plain, nil
-}
-
-// NeedsRewrap reports whether a stored value should be written again: encryption is on and the value
-// is plain or wrapped with another key id. With encryption off nothing is stale.
-func (c *Cipher) NeedsRewrap(sealed string) bool {
-	if !c.Enabled() {
-		return false
-	}
-	es := crypto.ParseEncryptedString(sealed)
-	return es == nil || es.ShouldReEncrypt(c.keyID)
 }

@@ -4,8 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
-	"sort"
 	"sync"
 	"time"
 
@@ -66,6 +66,14 @@ func (r *RenewReport) add(o renewOutcome) {
 	default:
 		r.Skipped++
 	}
+}
+
+// merge adds another pass's counts to this one.
+func (r *RenewReport) merge(o RenewReport) {
+	r.Renewed += o.Renewed
+	r.Reauth += o.Reauth
+	r.Retrying += o.Retrying
+	r.Skipped += o.Skipped
 }
 
 type retryState struct {
@@ -134,11 +142,7 @@ func (m *Manager) RenewDue(ctx context.Context) (RenewReport, error) {
 	if set == nil {
 		return report, nil
 	}
-	names := make([]string, 0, len(set.Integrations))
-	for name := range set.Integrations {
-		names = append(names, name)
-	}
-	sort.Strings(names)
+	names := slices.Sorted(maps.Keys(set.Integrations))
 	var errs []error
 	for _, name := range names {
 		it := set.Integrations[name]
@@ -146,10 +150,7 @@ func (m *Manager) RenewDue(ctx context.Context) (RenewReport, error) {
 			continue
 		}
 		part, err := m.renewIntegration(ctx, it)
-		report.Renewed += part.Renewed
-		report.Reauth += part.Reauth
-		report.Retrying += part.Retrying
-		report.Skipped += part.Skipped
+		report.merge(part)
 		if err != nil {
 			errs = append(errs, err)
 		}
@@ -234,8 +235,7 @@ func (m *Manager) renewOne(ctx context.Context, it spec.Integration, tenant stri
 	lock, err := m.store.LockConnection(ctx, it.Name, tenant, false)
 	if err != nil {
 		if !errors.Is(err, store.ErrConnectionLocked) && !errors.Is(err, store.ErrNoConnection) {
-			m.log.WithFields(logFields(it.Name, tenant, 0)).Warn("renewal could not lock the connection")
-			return m.retryLater(id)
+			return m.retryLater(it.Name, tenant, 0, "renewal could not lock the connection")
 		}
 		return outcomeSkipped
 	}
@@ -247,45 +247,42 @@ func (m *Manager) renewOne(ctx context.Context, it spec.Integration, tenant stri
 		return outcomeSkipped
 	}
 	if err := checkTenant(it, tenant); err != nil {
-		m.log.WithFields(logFields(it.Name, tenant, 0)).Warn("renewal skipped: tenant does not match the tenantPattern")
-		return m.retryLater(id)
+		return m.retryLater(it.Name, tenant, 0, "renewal skipped: tenant does not match the tenantPattern")
 	}
 	renewal, err := m.renewalSecret(row)
 	if errors.Is(err, errNoRenewalSecret) {
-		return m.noRenewalSecret(ctx, lock, it.Name, tenant, id)
+		return m.noRenewalSecret(ctx, lock, it.Name, tenant)
 	}
 	if err != nil {
-		m.log.WithFields(logFields(it.Name, tenant, 0)).Warn("renewal secret could not be opened")
-		return m.retryLater(id)
+		return m.retryLater(it.Name, tenant, 0, "renewal secret could not be opened")
 	}
-	access, err := m.accessKey(row)
+	access, err := m.openKey(it.Name, row)
 	if err != nil {
-		m.log.WithFields(logFields(it.Name, tenant, 0)).Warn("renewal secret could not be opened")
-		return m.retryLater(id)
+		return m.retryLater(it.Name, tenant, 0, "renewal secret could not be opened")
 	}
 	status, body, err := m.sendRenewal(ctx, it, conn, tenant, renewSecrets{access: access, renewal: renewal})
 	if err != nil {
-		m.log.WithFields(logFields(it.Name, tenant, 0)).Warn("renewal could not reach the outside service")
-		return m.retryLater(id)
+		return m.retryLater(it.Name, tenant, 0, "renewal could not reach the outside service")
 	}
 	if status < 200 || status > 299 {
-		return m.renewRefused(ctx, lock, conn.Renew, it.Name, tenant, id, status)
+		return m.renewRefused(ctx, lock, conn.Renew, it.Name, tenant, status)
 	}
 	got, err := parseIssued(body, conn.Response, m.now())
 	if err != nil {
-		m.log.WithFields(logFields(it.Name, tenant, status)).Warn("renewal answer carried no key")
-		return m.retryLater(id)
+		return m.retryLater(it.Name, tenant, status, "renewal answer carried no key")
 	}
 	if err := m.storeIssued(ctx, lock, got, nil); err != nil {
-		m.log.WithFields(logFields(it.Name, tenant, status)).Warn("renewed key could not be stored")
-		return m.retryLater(id)
+		return m.retryLater(it.Name, tenant, status, "renewed key could not be stored")
 	}
 	m.backoff.clear(id)
 	return outcomeRenewed
 }
 
-func (m *Manager) retryLater(id string) renewOutcome {
-	m.backoff.fail(id, m.now())
+// retryLater logs why a renewal failed, with the integration, tenant and status only, and backs the
+// connection off so it is tried again later.
+func (m *Manager) retryLater(integration, tenant string, status int, why string) renewOutcome {
+	m.log.WithFields(logFields(integration, tenant, status)).Warn(why)
+	m.backoff.fail(connKey(integration, tenant), m.now())
 	return outcomeRetrying
 }
 
@@ -326,13 +323,12 @@ func (m *Manager) renewalSecret(row *store.Connection) (string, error) {
 // noRenewalSecret handles a due connection that holds no renewal secret at all. While its key still
 // works there is nothing to do but wait; once the key has expired nothing can renew it, and the owner
 // has to connect again.
-func (m *Manager) noRenewalSecret(ctx context.Context, lock store.ConnectionLock, integration, tenant, id string) renewOutcome {
+func (m *Manager) noRenewalSecret(ctx context.Context, lock store.ConnectionLock, integration, tenant string) renewOutcome {
 	row := lock.Row()
 	if row.KeyExpiresAt == nil || row.KeyExpiresAt.After(m.now()) {
-		m.log.WithFields(logFields(integration, tenant, 0)).Warn("renewal has no renewal secret to send")
-		return m.retryLater(id)
+		return m.retryLater(integration, tenant, 0, "renewal has no renewal secret to send")
 	}
-	return m.markNeedsReauth(ctx, lock, integration, tenant, id, 0)
+	return m.markNeedsReauth(ctx, lock, integration, tenant, 0)
 }
 
 // renewSecrets are the two stored values a renew form can use: {key} is the access key being
@@ -340,19 +336,6 @@ func (m *Manager) noRenewalSecret(ctx context.Context, lock store.ConnectionLock
 type renewSecrets struct {
 	access  string
 	renewal string
-}
-
-// accessKey opens the stored access key. A row with none, or one that cannot be opened now, is never
-// treated as final.
-func (m *Manager) accessKey(row *store.Connection) (string, error) {
-	if row.KeySealed == nil || *row.KeySealed == "" {
-		return "", ErrNoConnection
-	}
-	plain, err := m.cipher.Open(row.ID, PurposeKey, *row.KeySealed)
-	if err != nil {
-		return "", err
-	}
-	return string(plain), nil
 }
 
 func (m *Manager) sendRenewal(ctx context.Context, it spec.Integration, conn spec.Connection, tenant string, sec renewSecrets) (int, []byte, error) {
@@ -373,24 +356,22 @@ func (m *Manager) sendRenewal(ctx context.Context, it spec.Integration, conn spe
 }
 
 // renewRefused applies the definition's rule to a refusal: a listed status is final, nothing else is.
-func (m *Manager) renewRefused(ctx context.Context, lock store.ConnectionLock, renew *spec.Renew, integration, tenant, id string, status int) renewOutcome {
+func (m *Manager) renewRefused(ctx context.Context, lock store.ConnectionLock, renew *spec.Renew, integration, tenant string, status int) renewOutcome {
 	if slices.Contains(renew.FinalStatus, status) {
-		return m.markNeedsReauth(ctx, lock, integration, tenant, id, status)
+		return m.markNeedsReauth(ctx, lock, integration, tenant, status)
 	}
-	m.log.WithFields(logFields(integration, tenant, status)).Warn("renewal was refused and will be retried")
-	return m.retryLater(id)
+	return m.retryLater(integration, tenant, status, "renewal was refused and will be retried")
 }
 
-func (m *Manager) markNeedsReauth(ctx context.Context, lock store.ConnectionLock, integration, tenant, id string, status int) renewOutcome {
-	if err := lock.SetState(ctx, store.ConnectionNeedsReauth); err != nil {
-		m.log.WithFields(logFields(integration, tenant, status)).Warn("could not mark the connection as needing the owner")
-		return m.retryLater(id)
+func (m *Manager) markNeedsReauth(ctx context.Context, lock store.ConnectionLock, integration, tenant string, status int) renewOutcome {
+	err := lock.SetState(ctx, store.ConnectionNeedsReauth)
+	if err == nil {
+		err = lock.Commit(ctx)
 	}
-	if err := lock.Commit(ctx); err != nil {
-		m.log.WithFields(logFields(integration, tenant, status)).Warn("could not mark the connection as needing the owner")
-		return m.retryLater(id)
+	if err != nil {
+		return m.retryLater(integration, tenant, status, "could not mark the connection as needing the owner")
 	}
-	m.backoff.clear(id)
+	m.backoff.clear(connKey(integration, tenant))
 	m.log.WithFields(logFields(integration, tenant, status)).Warn("connection needs the owner to connect again")
 	return outcomeReauth
 }

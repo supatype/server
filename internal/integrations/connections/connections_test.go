@@ -72,20 +72,14 @@ func TestAPlainRowIsStillReadWhileEncryptionIsOff(t *testing.T) {
 	if err != nil || string(got) != plainKey {
 		t.Fatalf("open = %q, %v", got, err)
 	}
-	if c.NeedsRewrap(plainKey) {
-		t.Error("nothing is stale while encryption is off")
-	}
 }
 
-func TestAPlainRowIsReadWhileEncryptionIsOnAndFlaggedForRewrap(t *testing.T) {
+func TestAPlainRowIsReadWhileEncryptionIsOn(t *testing.T) {
 	keys := map[string]string{"k1": testKey(1)}
 	c := mustCipher(t, "k1", keys["k1"], keys)
 	got, err := c.Open(rowID, PurposeKey, plainKey)
 	if err != nil || string(got) != plainKey {
 		t.Fatalf("open plain = %q, %v", got, err)
-	}
-	if !c.NeedsRewrap(plainKey) {
-		t.Error("a plain value should be rewrapped once encryption is on")
 	}
 }
 
@@ -100,9 +94,6 @@ func TestAWrappedRowIsReadWithEncryptionLaterOffWhileTheKeyIsListed(t *testing.T
 	got, err := off.Open(rowID, PurposeKey, sealed)
 	if err != nil || string(got) != plainKey {
 		t.Fatalf("open with encryption off = %q, %v", got, err)
-	}
-	if off.NeedsRewrap(sealed) {
-		t.Error("a wrapped value is not stale while encryption is off")
 	}
 }
 
@@ -144,7 +135,7 @@ func TestAValueIsBoundToItsRowAndPurpose(t *testing.T) {
 	}
 }
 
-func TestRotationOldKeyStillOpensAndIsFlaggedForRewrap(t *testing.T) {
+func TestRotationOldKeyStillOpens(t *testing.T) {
 	old := map[string]string{"k1": testKey(1)}
 	sealed, err := mustCipher(t, "k1", old["k1"], old).Seal(rowID, PurposeKey, []byte(plainKey))
 	if err != nil {
@@ -155,9 +146,6 @@ func TestRotationOldKeyStillOpensAndIsFlaggedForRewrap(t *testing.T) {
 	got, err := next.Open(rowID, PurposeKey, sealed)
 	if err != nil || string(got) != plainKey {
 		t.Fatalf("open under rotation = %q, %v", got, err)
-	}
-	if !next.NeedsRewrap(sealed) {
-		t.Error("a value wrapped with the previous key should be rewrapped")
 	}
 }
 

@@ -86,12 +86,9 @@ func (m *Manager) beginSwap(ctx context.Context, integration, tenant string) (ke
 			return "", false, m.markSwapInterrupted(ctx, lock, integration, tenant)
 		}
 	}
-	if row.KeySealed == nil || *row.KeySealed == "" {
-		return "", false, ErrNoConnection
-	}
-	plain, err := m.cipher.Open(row.ID, PurposeKey, *row.KeySealed)
+	plain, err := m.openKey(integration, row)
 	if err != nil {
-		return "", false, fmt.Errorf("integration %s connection %s: %w", integration, row.ID, err)
+		return "", false, err
 	}
 	if err := lock.SetKeySwap(ctx, store.KeySwap{State: store.KeySwapAttempted, AttemptedAt: m.now()}); err != nil {
 		return "", false, err
@@ -99,7 +96,7 @@ func (m *Manager) beginSwap(ctx context.Context, integration, tenant string) (ke
 	if err := lock.Commit(ctx); err != nil {
 		return "", false, err
 	}
-	return string(plain), false, nil
+	return plain, false, nil
 }
 
 // markSwapInterrupted records, under the lock already held, that a swap was sent and never finished.

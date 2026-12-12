@@ -11,27 +11,51 @@ import (
 	logtest "github.com/sirupsen/logrus/hooks/test"
 
 	"github.com/supatype/server/internal/integrations/connections"
+	"github.com/supatype/server/internal/integrations/spec"
+	"github.com/supatype/server/internal/integrations/store"
+	"github.com/supatype/server/internal/proxy"
 )
 
-type countingRenewer struct {
+// dueCounter is a connection store that only counts how often a renewal pass asks it for the
+// connections that are due. The manager over it renews nothing: it lists none.
+type dueCounter struct {
+	connections.Store
 	calls atomic.Int32
 	err   error
 }
 
-func (c *countingRenewer) RenewDue(context.Context) (connections.RenewReport, error) {
-	c.calls.Add(1)
-	return connections.RenewReport{}, c.err
+func (d *dueCounter) DueConnections(context.Context, store.DueQuery) ([]store.ConnectionRef, error) {
+	d.calls.Add(1)
+	return nil, d.err
+}
+
+// renewableManifest holds one integration with a renew block, which is what makes a renewal pass
+// ask the store for due connections.
+func renewableManifest() *proxy.RouteManifest {
+	return &proxy.RouteManifest{Integrations: map[string]spec.Integration{"acme": {
+		Name:       "acme",
+		Connection: &spec.Connection{Obtain: "oauth-code", BaseURL: "https://api.example.test", Renew: &spec.Renew{}},
+	}}}
+}
+
+// newRenewingService is a service whose manager sits over a dueCounter, so a renewal tick is seen as
+// one call to the counter.
+func newRenewingService(t *testing.T, every time.Duration) (*Service, *dueCounter) {
+	t.Helper()
+	m := renewableManifest()
+	s := newTestService(t, Deps{Manifest: func() *proxy.RouteManifest { return m }, RenewEvery: every})
+	d := &dueCounter{}
+	s.manager = s.buildManager(d)
+	return s, d
 }
 
 func TestARenewalTickDoesNothingWhileTheFeatureIsOff(t *testing.T) {
-	s := newTestService(t, Deps{})
-	r := &countingRenewer{}
-	s.renewer = r
+	s, r := newRenewingService(t, 0)
 	s.renewTick(context.Background()) // Starting
 	s.setState(Unavailable, "no schema")
 	s.renewTick(context.Background())
 	s.setState(Ready, "")
-	s.renewer = nil
+	s.manager = nil
 	s.renewTick(context.Background()) // no manager yet
 	if r.calls.Load() != 0 {
 		t.Fatalf("renewal ran %d times while the feature was not serving", r.calls.Load())
@@ -39,9 +63,7 @@ func TestARenewalTickDoesNothingWhileTheFeatureIsOff(t *testing.T) {
 }
 
 func TestARenewalTickRunsOnceWhenReady(t *testing.T) {
-	s := newTestService(t, Deps{})
-	r := &countingRenewer{}
-	s.renewer = r
+	s, r := newRenewingService(t, 0)
 	s.setState(Ready, "")
 	s.renewTick(context.Background())
 	if r.calls.Load() != 1 {
@@ -50,11 +72,10 @@ func TestARenewalTickRunsOnceWhenReady(t *testing.T) {
 }
 
 func TestAFailedRenewalPassIsLoggedAndTheNextTickStillRuns(t *testing.T) {
-	s := newTestService(t, Deps{})
+	s, r := newRenewingService(t, 0)
 	logger, hook := logtest.NewNullLogger()
 	s.log = logrus.NewEntry(logger)
-	r := &countingRenewer{err: errors.New("listing failed")}
-	s.renewer = r
+	r.err = errors.New("listing failed")
 	s.setState(Ready, "")
 	s.renewTick(context.Background())
 	s.renewTick(context.Background())
@@ -70,9 +91,7 @@ func TestAFailedRenewalPassIsLoggedAndTheNextTickStillRuns(t *testing.T) {
 }
 
 func TestTheRenewalTickerRunsUntilTheContextEnds(t *testing.T) {
-	s := newTestService(t, Deps{RenewEvery: 5 * time.Millisecond})
-	r := &countingRenewer{}
-	s.renewer = r
+	s, r := newRenewingService(t, 5*time.Millisecond)
 	s.setState(Ready, "")
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
@@ -94,10 +113,8 @@ func TestTheRenewalTickerRunsUntilTheContextEnds(t *testing.T) {
 }
 
 func TestRunKeepsTheTickerGoingWhenTheFeatureStaysOff(t *testing.T) {
-	s := newTestService(t, Deps{RenewEvery: 5 * time.Millisecond})
+	s, r := newRenewingService(t, 5*time.Millisecond)
 	s.attempt = func(context.Context) bool { return false }
-	r := &countingRenewer{}
-	s.renewer = r
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { s.Run(ctx); close(done) }()

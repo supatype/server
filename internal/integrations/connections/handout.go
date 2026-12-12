@@ -128,17 +128,15 @@ func (h *handout) currentKey(ctx context.Context, integration, tenant string) (K
 		return key, err
 	}
 	if err := h.renew(ctx, integration, tenant); err != nil {
-		return Key{}, &renewalError{cause: err}
+		if errors.Is(err, ErrNeedsReauth) {
+			return Key{}, ErrNeedsReauth
+		}
+		// Any other failure is a failed renewal. Its text is dropped: it may name the outside
+		// service's reply, and the caller is only ever told the fixed message for the code.
+		return Key{}, ErrRenewalFailed
 	}
 	return h.m.Current(ctx, integration, tenant)
 }
-
-// renewalError marks a failed renewal. Its text is never sent to the caller: it may name the
-// outside service's reply.
-type renewalError struct{ cause error }
-
-func (e *renewalError) Error() string { return "connections: renewal failed" }
-func (e *renewalError) Unwrap() error { return e.cause }
 
 func readHandoutRequest(w http.ResponseWriter, r *http.Request) (handoutRequest, bool) {
 	var req handoutRequest
@@ -202,7 +200,6 @@ func applyHeader(ap spec.Apply, key string) (string, string, error) {
 // writeKeyError maps what the manager returns to the codes of contract 4.3. Nothing of the error's
 // text is sent: only a fixed message per code.
 func writeKeyError(w http.ResponseWriter, err error) int {
-	var renewal *renewalError
 	switch {
 	case errors.Is(err, ErrNoConnection), errors.Is(err, ErrNotConfigured):
 		return writeHandoutError(w, http.StatusNotFound, "no_connection", "no connection for this integration and tenant")
@@ -214,7 +211,7 @@ func writeKeyError(w http.ResponseWriter, err error) int {
 		return writeHandoutError(w, http.StatusServiceUnavailable, "encryption_key_missing", "the encryption key for this connection is not available")
 	case errors.Is(err, spec.ErrSecretMissing):
 		return writeHandoutError(w, http.StatusServiceUnavailable, "secret_missing", "a secret this integration needs is not set")
-	case errors.As(err, &renewal):
+	case errors.Is(err, ErrRenewalFailed):
 		return writeHandoutError(w, http.StatusServiceUnavailable, "renewal_failed", "the key could not be renewed")
 	}
 	return writeHandoutError(w, http.StatusInternalServerError, "internal_error", "the key could not be read")

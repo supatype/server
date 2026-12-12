@@ -139,6 +139,9 @@ func readNestedBody(r *http.Request) (nestedBody, *appRefusal) {
 	if ref != nil {
 		return nestedBody{}, ref
 	}
+	if !exactNestedKeys(raw) {
+		return nestedBody{}, invalidBody()
+	}
 	var body nestedBody
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()

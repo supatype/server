@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	jwt "github.com/golang-jwt/jwt/v5"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -231,5 +232,59 @@ func TestAHasOneDeleteIsRefusedAsARelationNotExposed(t *testing.T) {
 		`{"op":"update","key":{"id":`+pid+`},"children":{"detail":{"delete":[{"id":"x"}]}}}`)
 	if ref == nil || ref.code != "not_exposed" || ref.column != "detail" {
 		t.Fatalf("refusal = %+v, want not_exposed on detail", ref)
+	}
+}
+
+// The Studio write guard reads a nested body as a map with exact keys, and Go would read the same body into
+// a struct without regard to case. A key that is not spelled exactly is refused, so a body the guard cannot
+// see into is never one the route would honour.
+func TestANestedBodyWithAKeyInTheWrongCaseIsRefused(t *testing.T) {
+	for name, body := range map[string]string{
+		"RECORD":       `{"op":"create","RECORD":{"name":"x"},"children":{"fields":{"create":[{"name":"a"}]}}}`,
+		"Record":       `{"op":"create","Record":{"name":"x"},"children":{"fields":{"create":[{"name":"a"}]}}}`,
+		"Children":     `{"op":"create","record":{"name":"x"},"Children":{"fields":{"create":[{"name":"a"}]}}}`,
+		"OP":           `{"OP":"create","record":{"name":"x"},"children":{"fields":{"create":[{"name":"a"}]}}}`,
+		"KEY":          `{"op":"update","KEY":{"id":` + pid + `},"children":{"fields":{"create":[{"name":"a"}]}}}`,
+		"CREATE":       `{"op":"create","record":{"name":"x"},"children":{"fields":{"CREATE":[{"name":"a"}]}}}`,
+		"Update":       `{"op":"update","key":{"id":` + pid + `},"children":{"fields":{"Update":[{"id":"a","name":"x"}]}}}`,
+		"DELETE":       `{"op":"update","key":{"id":` + pid + `},"children":{"fields":{"DELETE":[{"id":"a"}]}}}`,
+		"VERSION_BUMP": `{"op":"create","VERSION_BUMP":"major","children":{"fields":{"create":[{"name":"a"}]}}}`,
+		"a stranger":   `{"op":"create","extra":1,"children":{"fields":{"create":[{"name":"a"}]}}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, ref := readModels(nestedModels(versioned), body)
+			if ref == nil || ref.status != http.StatusBadRequest || ref.code != "invalid_body" {
+				t.Fatalf("refusal = %+v, want 400 invalid_body", ref)
+			}
+			if _, ref = nestedRead(t, nestedAppMCP(nil), "interface", body, rw); ref == nil || ref.code != "invalid_body" {
+				t.Fatalf("MCP route refusal = %+v, want invalid_body", ref)
+			}
+		})
+	}
+}
+
+// A token with no exp is as good on this route as on the REST mount: PostgREST checks exp when a token
+// carries one and does not require it, and the gateway adds no check of its own on /rest/v1. An expired
+// token is refused on both.
+func TestNestedAPIAcceptsATokenWithNoExpiryAsRESTDoes(t *testing.T) {
+	a := nestedAPIRig(t, txwrite.New(txwrite.Config{}), nil)
+	noExp := userToken(t, func(c jwt.MapClaims) { delete(c, "exp") })
+	status, body := nestedAPIPost(t, a, "interface", noExp, createFields)
+	if status != http.StatusServiceUnavailable || body["error"] != txwrite.CodeUnavailable {
+		t.Fatalf("a token with no exp: %d %v, want past authentication (503 tx_path_unavailable)", status, body)
+	}
+}
+
+func TestTheNestedRouteWritesAsAUserNotAsTheAppMCP(t *testing.T) {
+	n := nestedAPI{restSchema: func(*http.Request) string { return "public" }}
+	r := httptest.NewRequest(http.MethodPost, nestedAPIPrefix+"interface", nil)
+	r.Header.Set(viaHeader, viaMCP)
+	r.Header.Set(mcpClientHeader, "forged")
+	id := n.identity(r, jwt.MapClaims{"sub": "u"})
+	if !id.Direct {
+		t.Error("the nested route's identity is not direct, so its writes would be reported as the app MCP's")
+	}
+	if r.Header.Get(viaHeader) != "" || r.Header.Get(mcpClientHeader) != "" {
+		t.Errorf("a caller's own MCP marks reached the hooks: %v", r.Header)
 	}
 }

@@ -204,3 +204,24 @@ func TestNestedHasOneCreateTakesTheCallerAsOwner(t *testing.T) {
 		t.Errorf("detail rows = %v, want the caller as owner", rows)
 	}
 }
+
+// The route reads a body's keys without regard to case; the guard reads them exactly. A key that is not
+// spelled as the contract spells it is refused here too, so the guard never forwards a body it did not read.
+func TestNestedRefusesAKeyInTheWrongCase(t *testing.T) {
+	for name, body := range map[string]string{
+		"RECORD":   `{"op":"create","RECORD":{"created_by":"someone-else"},"children":{"items":{"create":[{}]}}}`,
+		"Children": `{"op":"create","record":{},"Children":{"items":{"create":[{"created_by":"x"}]}}}`,
+		"CREATE":   `{"op":"create","record":{},"children":{"items":{"CREATE":[{"created_by":"x"}]}}}`,
+		"UPDATE":   `{"op":"update","key":{"id":"p1"},"children":{"items":{"UPDATE":[{"id":"c1","created_by":"x"}]}}}`,
+		"stranger": `{"op":"create","record":{},"extra":true,"children":{"items":{"create":[{}]}}}`,
+		"a list":   `{"op":"create","record":{},"children":{"items":{"create":[{}],"upsert":[{}]}}}`,
+	} {
+		up := &guardUpstream{rows: `[{"created_by":"owner-1"}]`}
+		if code := sendNested(t, up, nestedConfig("editor", nestedManifest), body); code != http.StatusBadRequest {
+			t.Errorf("%s: got %d, want 400", name, code)
+		}
+		if len(up.writes()) != 0 {
+			t.Errorf("%s: forwarded %v", name, up.calls)
+		}
+	}
+}

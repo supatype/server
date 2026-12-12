@@ -32,6 +32,13 @@ func (k writeKind) checksOwnTables() bool {
 	return k == writeRPCCreate || k == writeRPCDraft || k == writeRPCIncrement || k == writeNested
 }
 
+// nestedBodyKeys are the only names a nested body may use, spelled exactly. The route reads the same
+// names and refuses any other, so a key that differs only in case cannot be read by the route and missed here.
+var nestedBodyKeys = []string{"op", "key", "record", "children", "version_bump", "change_summary", "expected_version"}
+
+// nestedListNames are the lists a relation may carry.
+var nestedListNames = []string{"create", "update", "delete"}
+
 // nestedLists are one relation's lists of rows, by list name (create, update, delete).
 type nestedLists map[string][]map[string]json.RawMessage
 
@@ -40,6 +47,11 @@ func (g writeGuard) nested(body []byte, parent string) ([]byte, bool) {
 	var call map[string]json.RawMessage
 	if err := json.Unmarshal(body, &call); err != nil || call == nil {
 		return nil, g.refuse(http.StatusBadRequest, "the request body must be a JSON object")
+	}
+	for name := range call {
+		if !slices.Contains(nestedBodyKeys, name) {
+			return nil, g.refuse(http.StatusBadRequest, "\""+name+"\" is not a field of a nested write")
+		}
 	}
 	var models map[string]proxy.ModelMeta
 	if g.c.Manifest != nil {
@@ -122,6 +134,11 @@ func (g writeGuard) nestedChildren(call map[string]json.RawMessage, parent proxy
 	var key map[string]json.RawMessage
 	_ = json.Unmarshal(call["key"], &key) // absent on a create, and the route refuses a key it cannot read
 	for name, lists := range children {
+		for list := range lists {
+			if !slices.Contains(nestedListNames, list) {
+				return g.refuse(http.StatusBadRequest, "\""+list+"\" is not a list of a nested write")
+			}
+		}
 		if !g.nestedRelation(name, lists, parent, models, key) {
 			return false
 		}

@@ -19,6 +19,7 @@ import (
 
 	"github.com/supatype/server/internal/config"
 	"github.com/supatype/server/internal/integrations/connections"
+	"github.com/supatype/server/internal/integrations/pacing"
 	"github.com/supatype/server/internal/integrations/spec"
 	"github.com/supatype/server/internal/integrations/store"
 	"github.com/supatype/server/internal/modes"
@@ -43,11 +44,11 @@ type Deps struct {
 	FailedEventRetention time.Duration
 	// Secrets reads definition secrets. Nil means the environment (spec.EnvSecrets).
 	Secrets spec.Secrets
+	// Cipher opens and seals stored connection keys. Nil means encryption off: plain stored values
+	// still open, and a wrapped one answers 503 encryption_key_missing.
+	Cipher *connections.Cipher
 	// Now is the clock the retry pacing reads. Nil means time.Now; tests move it.
 	Now func() time.Time
-	// Cipher seals connection keys with the database encryption settings. Nil means encryption off,
-	// and then a key can be read but never stored.
-	Cipher *connections.Cipher
 	// RenewEvery is how often stored keys are checked for renewal. Zero means DefaultRenewEvery.
 	RenewEvery time.Duration
 }
@@ -85,6 +86,7 @@ type Service struct {
 	store      *store.Store
 	manager    *connections.Manager
 	renewer    renewer
+	pacer      *pacing.Client
 
 	// Retry bookkeeping, see retry.go. All of it is guarded by mu.
 	ctx         context.Context
@@ -108,6 +110,10 @@ func New(deps Deps) *Service {
 	deps.FailedEventRetention = orDefault(deps.FailedEventRetention, config.DefaultIntegrationsFailedEventRetention)
 	if deps.Now == nil {
 		deps.Now = time.Now
+	}
+	if deps.Cipher == nil {
+		// Encryption off: cannot fail, there is no key to refuse.
+		deps.Cipher, _ = connections.NewCipher("", "", nil)
 	}
 	s := &Service{deps: deps, log: logrus.WithField("component", "integrations"), ctx: context.Background()}
 	s.attempt = s.prepare
@@ -177,11 +183,12 @@ func (s *Service) prepare(ctx context.Context) bool {
 		s.disableForMigration(err)
 		return false
 	}
-	mgr := s.buildManager(st)
+	manager := s.buildManager(st)
 	s.mu.Lock()
 	s.store = st
-	s.manager = mgr
-	s.renewer = mgr
+	s.manager = manager
+	s.renewer = manager
+	s.pacer = pacing.NewClient(manager, s.Set, nil)
 	s.mu.Unlock()
 	s.setState(Ready, "")
 	s.log.Info("integrations ready")
@@ -191,11 +198,7 @@ func (s *Service) prepare(ctx context.Context) bool {
 // buildManager makes the connection manager over a store. Without a configured cipher encryption is
 // off: keys already stored can be read, and none can be written.
 func (s *Service) buildManager(st connections.Store) *connections.Manager {
-	cipher := s.deps.Cipher
-	if cipher == nil {
-		cipher, _ = connections.NewCipher("", "", nil) // an empty id and key never fail
-	}
-	return connections.NewManager(st, cipher, s.Set, s.deps.Secrets)
+	return connections.NewManager(st, s.deps.Cipher, s.Set, s.deps.Secrets)
 }
 
 // Connections is the connection manager, nil until the feature is ready. Other parts take it once
@@ -303,7 +306,7 @@ func (s *Service) firstSighting(m *proxy.RouteManifest) bool {
 func (s *Service) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /events/v1/{integration}", s.stub("S2", false))
-	mux.HandleFunc("POST /integrations/v1/connections/{integration}/key", s.stub("S5", true))
+	mux.HandleFunc("POST /integrations/v1/connections/{integration}/key", s.handout)
 	mux.HandleFunc("POST /integrations/v1/events/replay", s.stub("S7", true))
 	mux.HandleFunc("POST /erasure/v1/subject", s.stub("S10", true))
 	mux.HandleFunc("POST /erasure/v1/tenant", s.stub("S10", true))
@@ -326,6 +329,30 @@ func (s *Service) stub(item string, serviceRole bool) http.HandlerFunc {
 		}
 		writeError(w, http.StatusNotImplemented, "not_implemented", "this route is not built yet (work item "+item+")")
 	}
+}
+
+// handout serves the key hand-out route once the feature is ready. The pacing client's budget is
+// attached so the answer carries what this replica last learned about the tenant.
+func (s *Service) handout(w http.ResponseWriter, r *http.Request) {
+	if !s.admit(w) {
+		return
+	}
+	if !modes.ServiceRoleBearer(r, s.serviceKey()) {
+		writeError(w, http.StatusUnauthorized, "service_role_required", "this route needs the service role key")
+		return
+	}
+	s.mu.Lock()
+	manager, pacer := s.manager, s.pacer
+	s.mu.Unlock()
+	if manager == nil {
+		writeError(w, http.StatusServiceUnavailable, "integrations_unavailable", "integrations are not available on this server")
+		return
+	}
+	budget := func(integration, tenant string) (connections.BudgetReading, bool) {
+		rd, ok := pacer.Budgets().Reading(integration, tenant)
+		return connections.BudgetReading{Remaining: rd.Remaining, UpdatedAt: rd.UpdatedAt}, ok
+	}
+	connections.HandoutHandler(manager, s.serviceKey, connections.WithBudget(budget)).ServeHTTP(w, r)
 }
 
 // admit writes the 503 and returns false when the feature cannot answer.

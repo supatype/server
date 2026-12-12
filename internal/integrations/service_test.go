@@ -46,13 +46,15 @@ func call(t *testing.T, s *Service, method, path string, bearer bool) (int, answ
 	return rec.Code, body, rec.Header()
 }
 
+const handoutPath = "/integrations/v1/connections/acme/key"
+
 // Every route of section 4 that F0 owns, and whether it needs the service role.
 var stubRoutes = []struct {
 	path        string
 	serviceRole bool
 }{
 	{"/events/v1/acme", false},
-	{"/integrations/v1/connections/acme/key", true},
+	{handoutPath, true},
 	{"/integrations/v1/events/replay", true},
 	{"/erasure/v1/subject", true},
 	{"/erasure/v1/tenant", true},
@@ -62,6 +64,9 @@ func TestEveryStubRouteAnswers501WhenReady(t *testing.T) {
 	s := newTestService(t, Deps{})
 	s.setState(Ready, "")
 	for _, r := range stubRoutes {
+		if r.path == handoutPath {
+			continue // built by S5, tested in handout_test.go
+		}
 		code, body, _ := call(t, s, http.MethodPost, r.path, r.serviceRole)
 		if code != http.StatusNotImplemented || body.Code != "not_implemented" || body.Message == "" {
 			t.Errorf("POST %s = %d %+v, want 501 not_implemented", r.path, code, body)

@@ -32,7 +32,7 @@ func (h *handler) read(r *http.Request, it spec.Integration, ev *spec.Events, bo
 }
 
 // tenant reads the tenant, checks it against the integration's pattern and, when it came from a
-// header the signature does not cover, against the stored connections.
+// header, which the signature does not cover, against the stored connections.
 func (h *handler) tenant(r *http.Request, it spec.Integration, ev *spec.Events, body any) (string, *refusal) {
 	if ev.Tenant == nil {
 		return "", nil
@@ -49,14 +49,16 @@ func (h *handler) tenant(r *http.Request, it spec.Integration, ev *spec.Events, 
 	if re != nil && !re.MatchString(tenant) {
 		return "", &refusal{http.StatusBadRequest, "bad_tenant", "the tenant does not match the allowed form"}
 	}
-	if !ev.Tenant.Unsigned {
+	// A header is never covered by the signature, whatever the definition says, so a tenant from
+	// one always needs a stored connection.
+	if ev.Tenant.Header == "" {
 		return tenant, nil
 	}
 	return tenant, h.requireConnection(r, it.Name, tenant)
 }
 
-// requireConnection is the rule for an unsigned tenant: it is accepted only for a tenant that
-// already has a stored connection for this integration.
+// requireConnection is the rule for a tenant taken from a header: it is accepted only for a tenant
+// that already has a stored connection for this integration.
 func (h *handler) requireConnection(r *http.Request, integration, tenant string) *refusal {
 	has, err := h.connected.Has(r.Context(), integration, tenant)
 	if err != nil {

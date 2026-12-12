@@ -40,9 +40,23 @@ func (it Integration) Validate(name string) error {
 	add(it.validateTenantPattern())
 	add(it.SignIn.validate())
 	add(it.Events.validate())
+	add(it.validateEventTenant())
 	add(it.Connection.validate())
 	add(validateErasureRules(it.Erasure))
 	return errors.Join(errs...)
+}
+
+// validateEventTenant refuses a tenant read from a header unless the definition says so with the
+// unsigned flag: no signature style covers a header, so such a tenant is never verified.
+func (it Integration) validateEventTenant() error {
+	if it.Events == nil || it.Events.Tenant == nil {
+		return nil
+	}
+	if it.Events.Tenant.Header != "" && !it.Events.Tenant.Unsigned {
+		return fmt.Errorf("integration %q: events.tenant is read from header %q, which the signature does not cover; set unsigned: true to accept it only for tenants with a stored connection",
+			it.Name, it.Events.Tenant.Header)
+	}
+	return nil
 }
 
 // templates lists every URL template that may carry {tenant}.

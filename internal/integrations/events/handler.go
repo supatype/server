@@ -9,6 +9,8 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"slices"
+	"time"
 
 	"github.com/sirupsen/logrus"
 
@@ -40,7 +42,11 @@ type handler struct {
 	secrets   spec.Secrets
 	connected Connected
 	log       *logrus.Entry
+	now       func() time.Time
 }
+
+// builtStyles are the signature styles Verify implements.
+var builtStyles = []string{"hmac-base64", "hmac-hex", "timestamp-hmac-hex"}
 
 // Handler serves POST /events/v1/{integration}. The route pattern must name the path value
 // "integration". store is read per request so the service can hand it over once it is open.
@@ -49,7 +55,7 @@ func Handler(set func() *spec.Set, st func() Inserter, secrets spec.Secrets, kno
 		known = NoConnections{}
 	}
 	return &handler{set: set, store: st, secrets: secrets, connected: known,
-		log: logrus.WithField("component", "integrations.events")}
+		log: logrus.WithField("component", "integrations.events"), now: time.Now}
 }
 
 func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -83,8 +89,7 @@ func (h *handler) definition(name string) (spec.Integration, *spec.Events, bool)
 	if !ok || it.Events == nil {
 		return spec.Integration{}, nil, false
 	}
-	switch it.Events.Signature.Style {
-	case "hmac-base64":
+	if slices.Contains(builtStyles, it.Events.Signature.Style) {
 		return it, it.Events, true
 	}
 	h.log.Errorf("integration %s: %s is not available in this server", name, it.Events.Signature.Style)
@@ -105,7 +110,7 @@ func readBody(w http.ResponseWriter, r *http.Request, limit int64) ([]byte, *ref
 }
 
 func (h *handler) verified(w http.ResponseWriter, name string, ev *spec.Events, secrets []string, header http.Header, raw []byte) bool {
-	err := Verify(ev.Signature, secrets, header, raw)
+	err := Verify(ev.Signature, secrets, header, raw, h.now())
 	if err == nil {
 		return true
 	}

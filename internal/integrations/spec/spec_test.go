@@ -103,6 +103,9 @@ func TestValidateNamesWhatIsWrong(t *testing.T) {
 		"sets 2 operations":     func(it *Integration) { it.Erasure["x"] = ErasureRule{EraseTenant: true, RemoveConnection: true} },
 		"unknown obtain":        func(it *Integration) { it.Connection.Obtain = "magic" },
 		"tenantPattern:":        func(it *Integration) { it.TenantPattern = "(" },
+		`integration "acme": events.tenant is read from header`: func(it *Integration) {
+			it.Events.Tenant = &Locator{Header: "X-Tenant"}
+		},
 	}
 	for want, mutate := range cases {
 		it := mustIntegration(t, sampleIntegration)
@@ -110,6 +113,20 @@ func TestValidateNamesWhatIsWrong(t *testing.T) {
 		err := it.Validate("acme")
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("want an error containing %q, got %v", want, err)
+		}
+	}
+}
+
+func TestATenantFromTheBodyOrAFlaggedHeaderValidates(t *testing.T) {
+	for name, loc := range map[string]*Locator{
+		"body path":      {Body: "shop.domain"},
+		"flagged header": {Header: "X-Tenant", Unsigned: true},
+		"none":           nil,
+	} {
+		it := mustIntegration(t, sampleIntegration)
+		it.Events.Tenant = loc
+		if err := it.Validate("acme"); err != nil {
+			t.Errorf("%s was refused: %v", name, err)
 		}
 	}
 }

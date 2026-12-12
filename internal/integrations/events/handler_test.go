@@ -63,7 +63,7 @@ func definition() spec.Integration {
 			Signature:   spec.Signature{Style: "hmac-base64", Header: sigHeader, Secret: spec.SecretRef{Env: []string{"ACME_SECRET"}}},
 			ID:          spec.Locator{Header: "X-Event-Id"},
 			Topic:       spec.Locator{Header: "X-Event-Topic"},
-			Tenant:      &spec.Locator{Header: "X-Event-Tenant"},
+			Tenant:      &spec.Locator{Header: "X-Event-Tenant", Unsigned: true},
 			KeepHeaders: []string{"X-Event-Api-Version"},
 			MaxBytes:    1024,
 		},
@@ -78,7 +78,7 @@ type rig struct {
 }
 
 func newRig(t *testing.T) *rig {
-	return &rig{t: t, it: definition(), store: &fakeStore{}}
+	return &rig{t: t, it: definition(), store: &fakeStore{}, known: fakeConnected{has: true}}
 }
 
 func (g *rig) serve(name string, body string, mutate func(*http.Request)) (int, map[string]any) {
@@ -240,11 +240,27 @@ func TestATenantHeaderIsNeverReadWhenTheDefinitionNamesNone(t *testing.T) {
 	}
 }
 
-func TestTheConnectionIsNotAskedForASignedTenant(t *testing.T) {
+func TestTheConnectionIsNotAskedForATenantFromTheSignedBody(t *testing.T) {
 	g := newRig(t)
+	g.it.Events.Tenant = &spec.Locator{Body: "shop"}
 	g.known = fakeConnected{err: errors.New("must not be called")}
+	code, _ := g.serve("acme", `{"shop": "shop-one.example.test"}`, nil)
+	if code != 200 || len(g.store.rows) != 1 || g.store.rows[0].Tenant != "shop-one.example.test" {
+		t.Errorf("answer %d rows %+v", code, g.store.rows)
+	}
+}
+
+func TestAHeaderTenantAlwaysNeedsAConnectionEvenWithoutTheFlag(t *testing.T) {
+	// Validation refuses such a definition at load; the handler must not rely on that.
+	g := newRig(t)
+	g.it.Events.Tenant = &spec.Locator{Header: "X-Event-Tenant"}
+	g.known = fakeConnected{has: false}
+	if code, out := g.serve("acme", goodBody, nil); code != 400 || out["code"] != "unknown_tenant" || len(g.store.rows) != 0 {
+		t.Errorf("answer = %d %v", code, out)
+	}
+	g.known = fakeConnected{has: true}
 	if code, _ := g.serve("acme", goodBody, nil); code != 200 {
-		t.Errorf("answer %d", code)
+		t.Errorf("with a connection: %d", code)
 	}
 }
 
@@ -320,7 +336,7 @@ func TestThePreviousSecretStillVerifiesDuringARotation(t *testing.T) {
 	g.it.Events.Signature.Secret = spec.SecretRef{Env: []string{"NEW_SECRET", "ACME_SECRET"}}
 	set := &spec.Set{Integrations: map[string]spec.Integration{"acme": g.it}}
 	h := Handler(func() *spec.Set { return set }, func() Inserter { return g.store },
-		fakeSecrets{"NEW_SECRET": "fresh", "ACME_SECRET": testSecret}, nil)
+		fakeSecrets{"NEW_SECRET": "fresh", "ACME_SECRET": testSecret}, fakeConnected{has: true})
 	mux := http.NewServeMux()
 	mux.Handle("POST /events/v1/{integration}", h)
 	req := httptest.NewRequest(http.MethodPost, "/events/v1/acme", strings.NewReader(goodBody))
@@ -335,9 +351,9 @@ func TestThePreviousSecretStillVerifiesDuringARotation(t *testing.T) {
 	}
 }
 
-func TestAStyleNotBuiltYetAnswers404(t *testing.T) {
+func TestAnUnknownStyleAnswers404(t *testing.T) {
 	g := newRig(t)
-	g.it.Events.Signature.Style = "hmac-hex"
+	g.it.Events.Signature.Style = "rot13"
 	if code, out := g.serve("acme", goodBody, nil); code != 404 || out["code"] != "unknown_integration" {
 		t.Errorf("answer = %d %v", code, out)
 	}

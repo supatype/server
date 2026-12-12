@@ -237,7 +237,7 @@ func restProxyHandler(d *Deps) http.Handler {
 				headers["Prefer"] = fmt.Sprintf("max-rows=%s", maxRows)
 			}
 			return headers
-		}), readOnlyRefusal).ServeHTTP(w, req)
+		}), readOnlyRefusal, withWriteRuleAnswers()).ServeHTTP(w, req)
 	})
 }
 

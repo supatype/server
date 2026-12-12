@@ -74,8 +74,13 @@ func deploySchema[In any]() *jsonschema.Schema {
 	return s
 }
 
-// deployTools are the ten tools, in the order they are listed.
+// deployTools are the thirteen tools, in the order they are listed: the schema and function tools, then the site tools.
 func deployTools() []deployTool {
+	return append(schemaAndFunctionTools(), siteTools()...)
+}
+
+// schemaAndFunctionTools are the ten tools of phases 1 to 3.
+func schemaAndFunctionTools() []deployTool {
 	return []deployTool{
 		newDeployTool("get_schema_source", "Get schema source",
 			"Get the schema source of the last push to an environment: its files, the entry file, the base migration name to plan from and the hook handlers deployed there. Call this before plan_schema_change, and again if it answers base_moved.",

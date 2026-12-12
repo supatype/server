@@ -15,6 +15,8 @@ type deployRequest struct {
 	path   string
 	query  url.Values
 	body   any
+	// maxBody is the most the encoded body may be, when a tool may send more than maxDeployRequest. Zero is the default.
+	maxBody int
 }
 
 // targeted is an input that names a project and environment.

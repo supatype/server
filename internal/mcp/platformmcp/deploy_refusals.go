@@ -29,6 +29,21 @@ var deployAdvice = map[string]string{
 	"rate_limited":         "Too many plans or applies in the last hour. Wait before trying again, and tell the user.",
 	"audit_unavailable":    "The change could not be recorded, so it was not made. Try again shortly.",
 	"validation_error":     "A file, path or argument was refused as sent. Correct it as the message says and call again.",
+	"draft_expired":        "This draft has expired. Stage the files again to open a new draft.",
+	"draft_changed":        "The draft changed after the plan was made. Call publish_site again to make a new plan, and ask for approval again if it is production.",
+	"not_a_draft":          "That id is not an open draft. It may be published already: stage the files again for a new draft.",
+	"not_publishable":      "That deployment cannot be used as it is now. Stage the files again and publish the new draft.",
+	"blobs_missing":        "Some stored files are gone. Stage the draft's files again.",
+	"invalid_path":         "A file path was refused: use relative paths under the site root, with no .. segments and no .env files.",
+	"site_file_too_large":  "A file is over 3 MiB. Ask the user to deploy this site from the CLI.",
+	"site_too_large":       "The site is over 20 MiB or the tier's limit. Ask the user to deploy it from the CLI.",
+	"site_too_many_files":  "The site has more than 2,000 files or the tier's limit. Ask the user to deploy it from the CLI.",
+	"already_live":         "That deployment is already the live site.",
+	"not_finalized":        "That deployment never went live, so it cannot be rolled back to.",
+	"no_previous":          "There is no earlier site of this environment to go back to.",
+	"not_found":            "That draft or deployment was not found in this project and environment. Check the id and the environment.",
+	"pointer_not_pushed":   "The new site is recorded but is not serving yet. Call again with the same arguments to retry.",
+	"retry":                "A stored file was cleaned up while the call ran. Send the same call again.",
 }
 
 // deployRefusalBody is a deploy route's refusal: a code, a message, and for a failed compile where.

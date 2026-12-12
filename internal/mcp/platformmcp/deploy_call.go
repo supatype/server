@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -76,8 +77,17 @@ func deployCallOf(t deployTool, raw json.RawMessage) (deployRequest, []byte, err
 	if err != nil {
 		return req, nil, errors.New("the request could not be encoded: " + err.Error())
 	}
-	if len(body) > maxDeployRequest {
-		return req, nil, errors.New("too_large: this call carries more than 4 MiB. Send fewer files in one call: plan the changed files only, or deploy one function at a time")
+	if limit := bodyLimitOf(req); len(body) > limit {
+		return req, nil, fmt.Errorf("too_large: this call carries more than %d MiB. Send fewer files in one call: plan the changed files only, deploy one function at a time, or stage fewer site files", limit>>20)
 	}
 	return req, body, nil
+}
+
+// bodyLimitOf is the most a request's encoded body may be: the tool's own limit when it has one, else
+// maxDeployRequest. It never exceeds what the request limit of the connection takes.
+func bodyLimitOf(req deployRequest) int {
+	if req.maxBody > 0 && req.maxBody < deployRequestLimit {
+		return req.maxBody
+	}
+	return maxDeployRequest
 }

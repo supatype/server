@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -103,6 +104,17 @@ func approvalText(tool string, sum planSummary, url string) string {
 	} else {
 		b.WriteString("Show the person this link and ask them to approve: " + url + "\n")
 	}
-	fmt.Fprintf(&b, "When they say they approved, call %s again with plan %q. The plan expires at %s. Do not call it again before then, and do not try to approve it yourself.", tool, sum.ID, sum.ExpiresAt)
+	fmt.Fprintf(&b, "When they say they approved, call %s again with %s. The plan expires at %s. Do not call it again before then, and do not try to approve it yourself.", tool, againWith(tool, sum.ID), sum.ExpiresAt)
 	return b.String()
 }
+
+// againWith is what the agent repeats to apply an approved plan: the plan id for the schema and function
+// tools, and for a site tool the same arguments, because the plan is found again from them.
+func againWith(tool, planID string) string {
+	if slices.Contains(siteToolNames, tool) {
+		return "the same arguments (plan " + planID + ")"
+	}
+	return fmt.Sprintf("plan %q", planID)
+}
+
+var siteToolNames = []string{"publish_site", "rollback_site"}

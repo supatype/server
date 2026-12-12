@@ -58,12 +58,14 @@ type TrustedTokenIssuer struct {
 	// each use instead.
 	issuerRe *regexp.Regexp
 
-	// MaxLifetimeSeconds, when above zero, refuses a token that expires further ahead than this.
+	// MaxLifetimeSeconds refuses a token that expires further ahead than this. Zero means 600, so a
+	// token that never really expires cannot be swapped for a session.
 	MaxLifetimeSeconds int `json:"max_lifetime_seconds,omitempty"`
 }
 
 const (
 	defaultTrustedClockSkew = 30 * time.Second
+	defaultTrustedLifetime  = 600 * time.Second
 	maxTrustedClockSkew     = 5 * time.Minute
 	minTrustedSecretBytes   = 32
 	maxTrustedNameBytes     = 64
@@ -85,6 +87,14 @@ func (e *TrustedTokenIssuer) ClockSkew() time.Duration {
 		return defaultTrustedClockSkew
 	}
 	return time.Duration(e.ClockSkewSeconds) * time.Second
+}
+
+// MaxLifetime is the furthest ahead a token's exp may be, with the default applied.
+func (e *TrustedTokenIssuer) MaxLifetime() time.Duration {
+	if e.MaxLifetimeSeconds <= 0 {
+		return defaultTrustedLifetime
+	}
+	return time.Duration(e.MaxLifetimeSeconds) * time.Second
 }
 
 // UsesSecret reports whether the entry checks signatures with a shared secret.

@@ -160,6 +160,13 @@ func TestTrustedTokenIssuerNeverMarshalsItsSecret(t *testing.T) {
 	require.False(t, strings.Contains(string(out), testSecret))
 }
 
+func TestTrustedTokenIssuerLifetimeDefault(t *testing.T) {
+	e := TrustedTokenIssuer{}
+	require.Equal(t, 600*time.Second, e.MaxLifetime())
+	e.MaxLifetimeSeconds = 120
+	require.Equal(t, 120*time.Second, e.MaxLifetime())
+}
+
 func TestTrustedTokenIssuerClockSkewDefault(t *testing.T) {
 	e := TrustedTokenIssuer{}
 	require.Equal(t, 30*time.Second, e.ClockSkew())

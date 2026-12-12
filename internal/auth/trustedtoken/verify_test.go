@@ -115,6 +115,29 @@ func TestVerifyRefusals(t *testing.T) {
 	}
 }
 
+func TestVerifyCapsTheLifetimeAt600SecondsByDefault(t *testing.T) {
+	entry := secretEntry()
+	require.Zero(t, entry.MaxLifetimeSeconds)
+	require.Equal(t, 600*time.Second, entry.MaxLifetime())
+
+	inside := goodClaims()
+	inside["exp"] = testNow.Add(600 * time.Second).Unix()
+	_, err := verify(t, conf.TrustedTokenIssuers{entry}, signHS256(t, inside))
+	require.NoError(t, err)
+
+	long := goodClaims()
+	long["exp"] = testNow.Add(24 * time.Hour).Unix()
+	_, err = verify(t, conf.TrustedTokenIssuers{entry}, signHS256(t, long))
+	require.Equal(t, ReasonLifetime, reasonOf(t, err))
+
+	entry.MaxLifetimeSeconds = 3600
+	_, err = verify(t, conf.TrustedTokenIssuers{entry}, signHS256(t, long))
+	require.Equal(t, ReasonLifetime, reasonOf(t, err), "24 hours is still over a 1 hour cap")
+	long["exp"] = testNow.Add(50 * time.Minute).Unix()
+	_, err = verify(t, conf.TrustedTokenIssuers{entry}, signHS256(t, long))
+	require.NoError(t, err, "an operator can raise the cap")
+}
+
 func TestVerifyAcceptsALifetimeInsideTheCap(t *testing.T) {
 	entry := secretEntry()
 	entry.MaxLifetimeSeconds = 60

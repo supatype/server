@@ -142,14 +142,11 @@ func (v *Verifier) keyFunc(ctx context.Context, e *conf.TrustedTokenIssuer) jwt.
 var errAlgorithm = errors.New("token algorithm is not the one the entry allows")
 
 func (v *Verifier) checkLifetime(e *conf.TrustedTokenIssuer, claims jwt.MapClaims) error {
-	if e.MaxLifetimeSeconds <= 0 {
-		return nil
-	}
 	exp, err := claims.GetExpirationTime()
 	if err != nil || exp == nil {
 		return &Refusal{Reason: ReasonMalformed, Integration: e.Name, Err: err}
 	}
-	if exp.Sub(v.now()) > time.Duration(e.MaxLifetimeSeconds)*time.Second+e.ClockSkew() {
+	if exp.Sub(v.now()) > e.MaxLifetime()+e.ClockSkew() {
 		return &Refusal{Reason: ReasonLifetime, Integration: e.Name}
 	}
 	return nil

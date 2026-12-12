@@ -118,3 +118,17 @@ func TestSiteToolDescriptionsWarnThatASiteIsPublicAndNeverToSendSecrets(t *testi
 		}
 	}
 }
+
+func TestAFileOfHTMLIsSentAsWrittenNotWithItsBracketsEscaped(t *testing.T) {
+	r := newRig(t, 0)
+	r.cp.reply(200, `{"data":{"draft":{"id":"d"}}}`)
+	const page = `<a href="/?a=1&b=2">x</a>`
+	res := callTool(t, r.connect(t, mint(t, deployClaims())), "stage_site_files", siteInput(map[string]any{"files": []map[string]any{{"path": "index.html", "content": page}}}))
+	if res.IsError {
+		t.Fatal(textOf(res))
+	}
+	body := r.cp.only(t).body
+	if !strings.Contains(body, `<a href=\"/?a=1&b=2\">x</a>`) || strings.Contains(body, `\u003c`) || strings.Contains(body, `\u0026`) {
+		t.Errorf("the body escapes HTML characters: %s", body)
+	}
+}

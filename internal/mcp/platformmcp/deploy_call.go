@@ -1,6 +1,7 @@
 package platformmcp
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -73,7 +74,7 @@ func deployCallOf(t deployTool, raw json.RawMessage) (deployRequest, []byte, err
 	if err != nil || req.body == nil {
 		return req, nil, err
 	}
-	body, err := json.Marshal(req.body)
+	body, err := encodedBody(req.body)
 	if err != nil {
 		return req, nil, errors.New("the request could not be encoded: " + err.Error())
 	}
@@ -90,4 +91,16 @@ func bodyLimitOf(req deployRequest) int {
 		return req.maxBody
 	}
 	return maxDeployRequest
+}
+
+// encodedBody is the JSON of a request body. It does not escape <, > and &, which json.Marshal would turn
+// into \u003c, \u003e and \u0026: a page of HTML is sent as written, and the control plane reads the same text.
+func encodedBody(v any) ([]byte, error) {
+	var b bytes.Buffer
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		return nil, err
+	}
+	return bytes.TrimSuffix(b.Bytes(), []byte("\n")), nil
 }

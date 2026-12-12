@@ -20,8 +20,13 @@ import (
 type Identity struct {
 	// Claims is what MintAppMCPUserToken signed (the same map, not re-read from the token).
 	// Claims["role"] must be AppRole.
-	Claims    jwt.MapClaims
-	ClientID  string
+	Claims   jwt.MapClaims
+	ClientID string
+	// Direct says the caller is a signed-in user of a REST-shaped route (POST /nested/v1), not an agent
+	// of the app MCP. A direct write carries no x-supatype-via in request.headers, as a REST write
+	// carries none (the gateway strips what a caller sends), so a policy or hook cannot mistake a person's
+	// write for an agent's.
+	Direct    bool
 	RequestID string
 	Depth     int
 	// Schema is the profile schema PostgREST would use for this request (Deps.RestSchema). Default public.
@@ -85,6 +90,19 @@ func (t *Tx) SetMethod(ctx context.Context, method string) error {
 // PostgREST would have them for a POST or PATCH to the table.
 func (t *Tx) SetWrite(ctx context.Context, method, path string) error {
 	_, err := t.tx.Exec(ctx, "SELECT pg_catalog.set_config('request.method', $1, true), pg_catalog.set_config('request.path', $2, true)", method, path)
+	return err
+}
+
+// SetLocal puts transaction-local settings in place, in one statement. It does nothing for none.
+func (t *Tx) SetLocal(ctx context.Context, settings []Setting) error {
+	if len(settings) == 0 {
+		return nil
+	}
+	list := make([]setting, len(settings))
+	for i, s := range settings {
+		list[i] = setting{s.Name, s.Value}
+	}
+	_, err := t.tx.Exec(ctx, settingsSQL(len(list)), settingsArgs(list)...)
 	return err
 }
 
@@ -263,7 +281,10 @@ func millis(d time.Duration) string { return strconv.FormatInt(d.Milliseconds(),
 
 // requestHeaders is the documented set, names lower-cased, as PostgREST would carry them.
 func requestHeaders(id Identity) map[string]string {
-	h := map[string]string{"x-supatype-via": "mcp"}
+	h := map[string]string{}
+	if !id.Direct {
+		h["x-supatype-via"] = "mcp"
+	}
 	if id.ClientID != "" {
 		h["x-supatype-mcp-client"] = id.ClientID
 	}

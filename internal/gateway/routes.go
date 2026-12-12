@@ -194,6 +194,14 @@ func Routes() []Route {
 			DataPlane: true,
 			Log:       "mux: GraphQL proxy mounted at /graphql/v1",
 		},
+		// A parent and its children written in one transaction, for a signed-in caller. The handler checks the
+		// user's token itself: the data pool, unlike PostgREST, is not given the project's key to choose a role by.
+		{
+			Pattern:   "/nested/v1/{table}",
+			Verb:      POST,
+			Build:     buildNested,
+			DataPlane: true,
+		},
 		{
 			Pattern:   "/storage/v1",
 			Verb:      MountAll,

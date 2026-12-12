@@ -213,6 +213,12 @@ func writeTxError(w http.ResponseWriter, err error, withPath bool) {
 		utilities.WriteJSON(w, http.StatusInternalServerError, map[string]string{"error": txwrite.CodeInternal})
 		return
 	}
+	if e.IsRule() {
+		// A write rule of the schema (a stale save, a column fixed after create) answers with the same body
+		// here as on REST, so one client parser serves both.
+		utilities.WriteJSON(w, e.Status, e.RuleBody())
+		return
+	}
 	if e.RetryAfter > 0 {
 		w.Header().Set("Retry-After", strconv.Itoa(e.RetryAfter))
 	}

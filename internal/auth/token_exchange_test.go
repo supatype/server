@@ -159,6 +159,39 @@ func (ts *TokenExchangeTestSuite) TestAnotherTenantOrSubjectIsAnotherUser() {
 	require.Equal(ts.T(), "beta.example.com", otherTenant.User.AppMetaData["tenant"])
 }
 
+func (ts *TokenExchangeTestSuite) TestTheSameSubjectUnderAnotherTenantIsAnotherUserWhenTheTenantIsNotListed() {
+	entry := exchangeEntry("acme")
+	entry.Subject = []string{"sub"}
+	ts.Config.TrustedTokenIssuers = conf.TrustedTokenIssuers{entry}
+
+	first := ts.decode(ts.exchangeToken(ts.signed(exchangeClaims("acme.example.com", "user-1"), exchangeSecret)))
+	second := ts.decode(ts.exchangeToken(ts.signed(exchangeClaims("beta.example.com", "user-1"), exchangeSecret)))
+	require.NotNil(ts.T(), first.User)
+	require.NotNil(ts.T(), second.User)
+	require.NotEqual(ts.T(), first.User.ID, second.User.ID)
+	require.Equal(ts.T(), "acme.example.com", first.User.AppMetaData["tenant"])
+	require.Equal(ts.T(), "beta.example.com", second.User.AppMetaData["tenant"])
+
+	again := ts.decode(ts.exchangeToken(ts.signed(exchangeClaims("acme.example.com", "user-1"), exchangeSecret)))
+	require.Equal(ts.T(), first.User.ID, again.User.ID)
+	require.Equal(ts.T(), "acme.example.com", again.User.AppMetaData["tenant"], "the first user's tenant did not flip")
+}
+
+func (ts *TokenExchangeTestSuite) TestAnExistingUsersStoredTenantMustMatchTheToken() {
+	tok := ts.signed(exchangeClaims("acme.example.com", "user-1"), exchangeSecret)
+	first := ts.decode(ts.exchangeToken(tok))
+	require.NotNil(ts.T(), first.User)
+
+	user, err := models.FindUserByID(ts.API.db, first.User.ID)
+	require.NoError(ts.T(), err)
+	require.NoError(ts.T(), user.UpdateAppMetaData(ts.API.db, map[string]any{"tenant": "beta.example.com"}))
+
+	ts.requireRefused(ts.exchangeToken(tok), "stored tenant differs")
+	reloaded, err := models.FindUserByID(ts.API.db, first.User.ID)
+	require.NoError(ts.T(), err)
+	require.Equal(ts.T(), "beta.example.com", reloaded.AppMetaData["tenant"], "the refused exchange changed nothing")
+}
+
 func (ts *TokenExchangeTestSuite) TestTheSameSubjectInAnotherEntryIsAnotherUser() {
 	second := exchangeEntry("globex")
 	second.Issuer = "https://*.example.org/admin"

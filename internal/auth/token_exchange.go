@@ -123,10 +123,31 @@ func (a *API) exchangeUser(tx *storage.Connection, r *http.Request, userData *pr
 	if err != nil {
 		return nil, false, err
 	}
+	if err := checkStoredTenant(user, res); err != nil {
+		return nil, false, err
+	}
 	if err := applyExchangeMetadata(tx, user, res); err != nil {
 		return nil, false, err
 	}
 	return user, decision == models.CreateAccount, nil
+}
+
+// errTenantMismatch means the user the identity resolves to belongs to another tenant than the
+// token names. The identity key already holds the tenant, so this is a second line of defence: it
+// stops an exchange from moving a user between tenants whatever else goes wrong.
+var errTenantMismatch = errors.New("the user's stored tenant differs from the token's tenant")
+
+// checkStoredTenant refuses an exchange whose token names a tenant other than the one stored on
+// the user the identity resolves to. A user with no stored tenant yet takes the token's.
+func checkStoredTenant(user *models.User, res *trustedtoken.Result) error {
+	if res.Tenant == "" {
+		return nil
+	}
+	stored, _ := user.AppMetaData["tenant"].(string)
+	if stored != "" && stored != res.Tenant {
+		return errTenantMismatch
+	}
+	return nil
 }
 
 func applyExchangeMetadata(tx *storage.Connection, user *models.User, res *trustedtoken.Result) error {
@@ -142,6 +163,9 @@ func applyExchangeMetadata(tx *storage.Connection, user *models.User, res *trust
 }
 
 func exchangeError(err error) error {
+	if errors.Is(err, errTenantMismatch) {
+		return apierrors.NewOAuthError("invalid_grant", "Invalid subject token").WithInternalError(err)
+	}
 	switch err.(type) {
 	case *storage.CommitWithError, *HTTPError:
 		return err

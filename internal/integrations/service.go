@@ -67,6 +67,9 @@ type Deps struct {
 	// PurgeEvery is how often the leader deletes events past their retention. Zero means
 	// DefaultPurgeEvery.
 	PurgeEvery time.Duration
+	// SyncEvery is how often the leader looks for first copies that are due. Zero means
+	// DefaultSyncEvery.
+	SyncEvery time.Duration
 }
 
 // DefaultRenewEvery is how often the renewal pass runs. A key is renewed ten minutes or more before
@@ -115,6 +118,7 @@ type Service struct {
 	manager    *connections.Manager
 	renewer    renewer
 	worker     eventWorker
+	syncer     syncWorker
 	pacer      *pacing.Client
 
 	// Retry bookkeeping, see retry.go. All of it is guarded by mu.
@@ -137,6 +141,7 @@ func New(deps Deps) *Service {
 	deps.RenewEvery = orDefault(deps.RenewEvery, DefaultRenewEvery)
 	deps.EventEvery = orDefault(deps.EventEvery, DefaultEventEvery)
 	deps.PurgeEvery = orDefault(deps.PurgeEvery, DefaultPurgeEvery)
+	deps.SyncEvery = orDefault(deps.SyncEvery, DefaultSyncEvery)
 	deps.EventRetention = orDefault(deps.EventRetention, config.DefaultIntegrationsEventRetention)
 	deps.FailedEventRetention = orDefault(deps.FailedEventRetention, config.DefaultIntegrationsFailedEventRetention)
 	if deps.Now == nil {
@@ -191,10 +196,14 @@ func (s *Service) Run(ctx context.Context) {
 		s.Set()
 	}
 	var wg sync.WaitGroup
-	wg.Add(1)
+	wg.Add(2)
 	go func() {
 		defer wg.Done()
 		s.eventLoop(ctx)
+	}()
+	go func() {
+		defer wg.Done()
+		s.syncLoop(ctx)
 	}()
 	s.renewLoop(ctx)
 	wg.Wait()
@@ -225,12 +234,16 @@ func (s *Service) prepare(ctx context.Context) bool {
 		return false
 	}
 	manager := s.buildManager(st)
+	pacer := pacing.NewClient(manager, s.Set, nil)
+	syncer := s.buildSyncer(st, pacer)
+	manager.WithOnConnected(syncer.OnNewTenant)
 	s.mu.Lock()
 	s.store = st
 	s.manager = manager
 	s.renewer = manager
-	s.pacer = pacing.NewClient(manager, s.Set, nil)
-	s.worker = s.buildWorker(st, s.pacer)
+	s.pacer = pacer
+	s.worker = s.buildWorker(st, pacer)
+	s.syncer = syncer
 	s.mu.Unlock()
 	s.setState(Ready, "")
 	s.log.Info("integrations ready")

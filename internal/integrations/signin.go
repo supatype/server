@@ -32,8 +32,9 @@ type callFunc func(ctx context.Context, integration, tenant string, req spec.Req
 // signInSource is what the sign-in hook reads: the live definitions, and the stored keys and the
 // client once the service is ready.
 type signInSource struct {
-	set   func() *spec.Set
-	ready func() (keyStore, callFunc, bool)
+	set     func() *spec.Set
+	secrets spec.Secrets
+	ready   func() (keyStore, callFunc, bool)
 }
 
 // SignIn is the integrations hook of a token exchange sign-in. The auth service takes it through a
@@ -51,7 +52,7 @@ func NewSignIn() *SignIn {
 // Bind connects the hook to the service. The service's state is read on every call, so a service
 // that becomes ready later is picked up.
 func (k *SignIn) Bind(s *Service) {
-	k.src.Store(&signInSource{set: s.Set, ready: func() (keyStore, callFunc, bool) {
+	k.src.Store(&signInSource{set: s.Set, secrets: s.deps.Secrets, ready: func() (keyStore, callFunc, bool) {
 		s.mu.Lock()
 		manager, pacer := s.manager, s.pacer
 		s.mu.Unlock()

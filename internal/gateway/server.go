@@ -150,6 +150,7 @@ func NewWithApp(ctx context.Context) (http.Handler, http.Handler, func(), error)
 		limiterOpts,
 		auth.WithTrustedTokenKeys(trustedKeys),
 		auth.WithKeyObtainer(signInKeys),
+		auth.WithIssuerSource(signInKeys),
 		auth.WithMailer(templatemailer.FromConfig(authCfg, mrCache)),
 	)
 	logrus.WithField("version", initialAPI.Version()).Info("auth API initialised")
@@ -383,6 +384,7 @@ func NewWithApp(ctx context.Context) (http.Handler, http.Handler, func(), error)
 				limiters:  limiterOpts,
 				keys:      trustedKeys,
 				obtainer:  signInKeys,
+				issuers:   signInKeys,
 			}
 
 			rl := reloader.NewReloader(rc, WatchDir)

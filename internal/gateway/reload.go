@@ -32,6 +32,8 @@ type apiReloader struct {
 	keys      *trustedtoken.KeyCache
 	// obtainer is the integrations hook of a token exchange sign-in, carried over like the key cache.
 	obtainer auth.KeyObtainer
+	// issuers supplies the trusted issuers integration definitions describe.
+	issuers auth.IssuerSource
 }
 
 // Apply rebuilds the auth service over a new configuration and swaps it in.
@@ -45,5 +47,6 @@ func (r *apiReloader) Apply(latest *conf.GlobalConfiguration) {
 		r.limiters,
 		auth.WithTrustedTokenKeys(r.keys),
 		auth.WithKeyObtainer(r.obtainer),
+		auth.WithIssuerSource(r.issuers),
 	))
 }

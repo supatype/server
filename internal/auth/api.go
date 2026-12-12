@@ -3,6 +3,7 @@ package auth
 import (
 	"net/http"
 	"regexp"
+	"sync"
 	"time"
 
 	"github.com/rs/cors"
@@ -55,6 +56,11 @@ type API struct {
 	trustedKeys *trustedtoken.KeyCache
 	// keyObtainer fetches an integration's connection key at sign-in. Nil when none is wired.
 	keyObtainer KeyObtainer
+	// issuerSource supplies trusted issuers from integration definitions. Nil when none is wired.
+	issuerSource IssuerSource
+	// warnedIssuers holds the names already warned about for being set twice, so a request does not
+	// repeat the warning.
+	warnedIssuers sync.Map
 
 	// overrideTime can be used to override the clock used by handlers. Should only be used in tests!
 	overrideTime func() time.Time

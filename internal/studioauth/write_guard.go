@@ -53,6 +53,7 @@ const (
 	writeRPCCreate
 	writeRPCDraft
 	writeRPCIncrement
+	writeNested
 )
 
 // protectionLookup answers each table's protected columns, false when it cannot say.
@@ -93,6 +94,9 @@ func (c Config) databaseGuardsWrites(ctx context.Context) bool {
 // drafts functions name their table in the body, so theirs is empty here.
 func classifyWrite(req *http.Request, path string) (writeKind, string) {
 	method := req.Method
+	if table, ok := nestedTable(path); ok && method == http.MethodPost {
+		return writeNested, table
+	}
 	rest, ok := strings.CutPrefix(strings.TrimRight(path, "/"), "/rest/v1/")
 	if !ok {
 		return writeNone, ""
@@ -174,7 +178,7 @@ func guardStudioWrite(w http.ResponseWriter, req2 *http.Request, inner http.Hand
 		return false
 	}
 	g := writeGuard{w: w, req: req2, inner: inner, c: c, sub: adm.actor, tables: tables}
-	if kind != writeRPCCreate && kind != writeRPCDraft && kind != writeRPCIncrement && tableUnprotected(g.tables[table]) {
+	if !kind.checksOwnTables() && tableUnprotected(g.tables[table]) {
 		return true
 	}
 	return g.run(kind, table)
@@ -210,6 +214,8 @@ func (g writeGuard) rewrite(kind writeKind, table string, body []byte) ([]byte, 
 		return body, g.draftUnchanged(body)
 	case writeRPCIncrement:
 		return body, g.incrementUnchanged(body)
+	case writeNested:
+		return g.nested(body, table)
 	}
 	return body, true
 }

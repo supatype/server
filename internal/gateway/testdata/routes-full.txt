@@ -158,6 +158,7 @@ POST    /graphql/v1/*
 POST    /hooks/v1/previous/*
 POST    /metadata
 POST    /metadata/introspect
+POST    /nested/v1/{table}
 POST    /platform/v1/*
 POST    /preview-links/resolve
 POST    /realtime/v1/*

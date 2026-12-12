@@ -26,6 +26,21 @@ func respondNested(w http.ResponseWriter, a *appMCP, caller appCaller, r *http.R
 		writeAppRefusal(w, ref)
 		return
 	}
+	run := nestedRun{ex: a.writes(), restSchema: a.restSchema(r), identity: func() (txwrite.Identity, error) { return a.bulkIdentity(r, caller) }}
+	run.serve(w, r, call)
+}
+
+// nestedRun is what both nested routes share once a call is read: where it runs and as whom. The
+// identity is made last, after every check that needs no SQL, so a caller that cannot have one is told so
+// only for a call that would have run.
+type nestedRun struct {
+	ex         *txwrite.Executor
+	restSchema string
+	identity   func() (txwrite.Identity, error)
+}
+
+// serve checks the call and runs it, answering with the call's rows or the first thing that refused it.
+func (n nestedRun) serve(w http.ResponseWriter, r *http.Request, call *nestedCall) {
 	ref, txErr := call.check()
 	if ref != nil {
 		writeAppRefusal(w, ref)
@@ -35,17 +50,16 @@ func respondNested(w http.ResponseWriter, a *appMCP, caller appCaller, r *http.R
 		writeTxError(w, txErr, true)
 		return
 	}
-	ex := a.writes()
-	if err := ex.Available(); err != nil {
+	if err := n.ex.Available(); err != nil {
 		writeTxError(w, err, true)
 		return
 	}
-	id, err := a.bulkIdentity(r, caller)
+	id, err := n.identity()
 	if err != nil {
 		writeMintFailure(w, err)
 		return
 	}
-	runNested(r.Context(), w, ex, id, call, a.restSchema(r))
+	runNested(r.Context(), w, n.ex, id, call, n.restSchema)
 }
 
 // runNested reads the call's tables, builds its plan and runs it, all under the one budget of the call.

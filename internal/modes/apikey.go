@@ -15,6 +15,7 @@ import (
 var apiKeyProtectedPrefixes = []string{
 	"/rest/v1",
 	"/graphql/v1",
+	"/nested/v1",
 	"/storage/v1",
 	"/realtime/v1",
 	"/functions/v1",

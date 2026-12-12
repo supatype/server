@@ -42,7 +42,7 @@ func (p *nestedPlan) add(table txwrite.Table, op txwrite.Op, rows []txwrite.Row,
 // key from it. An update locks the parent as the caller, updates it when fields came, then deletes,
 // updates and inserts children, so a unique value can move from a deleted child to a new one.
 func (c *nestedCall) build(t nestedTables) nestedPlan {
-	var p nestedPlan
+	p := nestedPlan{plan: txwrite.Plan{Settings: c.versions.settings()}}
 	stages := updateStages
 	if c.op == opCreate {
 		p.add(t.parent, txwrite.OpInsert, []txwrite.Row{{Fields: c.record}}, stepRole{kind: parentKind})
@@ -124,6 +124,9 @@ func (r nestedRelation) pinned(parent map[string]string) map[string]string {
 // parent is never touched, even one the caller may write.
 func (r nestedRelation) match(e map[string]json.RawMessage, parent map[string]string) map[string]string {
 	match, _ := scalarKey(e, r.keyCols)
+	if match == nil {
+		match = make(map[string]string, len(r.link.ForeignKey))
+	}
 	for j, fk := range r.link.ForeignKey {
 		match[fk] = parent[r.link.References[j]]
 	}

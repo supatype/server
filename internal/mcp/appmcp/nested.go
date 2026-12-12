@@ -25,7 +25,7 @@ type nestedRel struct {
 
 // link is the relation as the gateway's manifest types know it, for the rules both sides share.
 func (c Child) link() proxy.AppMCPChild {
-	return proxy.AppMCPChild{ForeignKey: c.ForeignKey, Max: c.Max}
+	return proxy.AppMCPChild{ForeignKey: c.ForeignKey, Max: c.Max, Kind: c.Kind}
 }
 
 func (r nestedRel) has(op string) bool { return slices.Contains(r.ops, op) }
@@ -96,7 +96,7 @@ func resolveNestedFor(m Model, all []Model) []nestedRel {
 }
 
 func resolveChild(parent Model, ch Child, all []Model) (nestedRel, bool) {
-	if _, clash := parent.Field(ch.Field); clash || ch.Field == "" || ch.Field == confirmField {
+	if _, clash := parent.Field(ch.Field); clash || ch.Field == "" || ch.Field == confirmField || ch.link().IsHasOne() {
 		return nestedRel{}, false
 	}
 	ch.Max = ch.link().EffectiveMax()

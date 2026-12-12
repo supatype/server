@@ -145,13 +145,18 @@ func (a *API) exchangeUser(tx *storage.Connection, r *http.Request, userData *pr
 // checkStoredTenant refuses an exchange whose token names a tenant other than the one stored on
 // the user the identity resolves to. The identity key already holds the tenant, so this is a second
 // line of defence: it stops an exchange from moving a user between tenants whatever else goes
-// wrong. A user with no stored tenant yet takes the token's.
+// wrong. A user with no tenant key yet takes the token's. A tenant key that is present must be the
+// token's tenant as a string: a value of any other type is not "no tenant", it is a mismatch, so
+// it is never overwritten.
 func checkStoredTenant(user *models.User, res *trustedtoken.Result) error {
 	if res.Tenant == "" {
 		return nil
 	}
-	stored, _ := user.AppMetaData["tenant"].(string)
-	if stored != "" && stored != res.Tenant {
+	raw, present := user.AppMetaData["tenant"]
+	if !present {
+		return nil
+	}
+	if stored, ok := raw.(string); !ok || stored != res.Tenant {
 		return &trustedtoken.Refusal{
 			Reason:      trustedtoken.ReasonTenantMoved,
 			Integration: res.Integration,

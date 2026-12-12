@@ -399,3 +399,36 @@ func TestMetadataHolds(t *testing.T) {
 		require.Equal(t, tc.want, metadataHolds(tc.stored, tc.updates), tc.name)
 	}
 }
+
+func TestCheckStoredTenant(t *testing.T) {
+	res := &trustedtoken.Result{Integration: "acme", Tenant: "acme.example.com"}
+	cases := []struct {
+		name    string
+		stored  map[string]any
+		tenant  string
+		refused bool
+	}{
+		{"no metadata at all is first sight", nil, "acme.example.com", false},
+		{"missing key is first sight", map[string]any{"other": "x"}, "acme.example.com", false},
+		{"same tenant", map[string]any{"tenant": "acme.example.com"}, "acme.example.com", false},
+		{"another tenant", map[string]any{"tenant": "beta.example.com"}, "acme.example.com", true},
+		{"stored number", map[string]any{"tenant": 42.0}, "acme.example.com", true},
+		{"stored object", map[string]any{"tenant": map[string]any{"id": "acme.example.com"}}, "acme.example.com", true},
+		{"stored null", map[string]any{"tenant": nil}, "acme.example.com", true},
+		{"stored empty string", map[string]any{"tenant": ""}, "acme.example.com", true},
+		{"token names no tenant", map[string]any{"tenant": 42.0}, "", false},
+	}
+	for _, tc := range cases {
+		user := &models.User{AppMetaData: tc.stored}
+		r := *res
+		r.Tenant = tc.tenant
+		err := checkStoredTenant(user, &r)
+		if !tc.refused {
+			require.NoError(t, err, tc.name)
+			continue
+		}
+		var refusal *trustedtoken.Refusal
+		require.ErrorAs(t, err, &refusal, tc.name)
+		require.Equal(t, trustedtoken.ReasonTenantMoved, refusal.Reason, tc.name)
+	}
+}

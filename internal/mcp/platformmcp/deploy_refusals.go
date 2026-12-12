@@ -43,7 +43,8 @@ var deployAdvice = map[string]string{
 	"already_live":          "That deployment is already the live site.",
 	"not_finalized":         "That deployment never went live, so it cannot be rolled back to.",
 	"no_previous":           "There is no earlier site of this environment to go back to.",
-	"not_found":             "That plan, draft or deployment was not found in this project and environment. Check the id and the environment.",
+	"not_found":             "Nothing with that project, environment, plan, draft or deployment was found. Check the project (list_projects), the environment and the id.",
+	"data_not_restorable":   "Rolling this migration back would not bring back the data it removed, so it cannot be rolled back. Tell the user, and fix it forward with a new plan if they want the change undone.",
 	"pointer_not_pushed":    "The new site is recorded but is not serving yet. Call again with the same arguments to retry.",
 	"retry":                 "A stored file was cleaned up while the call ran. Send the same call again.",
 	"too_many_drafts":       "This environment already has 3 open drafts. Publish one of them, or call stage_site_files with a draft id to add to one; an unpublished draft expires an hour after its last call.",
@@ -64,13 +65,17 @@ type diagnostic struct {
 
 // deployRefusal is the error for a refused deploy call. A code the contract names reaches the agent with
 // its message, and what to do next; a refusal every route shares (a bad proof, a project outside the
-// grant) is told as the other platform tools tell it.
+// grant) is told as the other platform tools tell it. Any other code, such as one the schema engine
+// raised, reaches the agent as itself with its message.
 func deployRefusal(a answer) error {
 	var b deployRefusalBody
 	_ = json.Unmarshal(a.body, &b)
 	advice, known := deployAdvice[b.Error]
-	if !known {
+	if !known && isSharedRefusal(a.status, b.Error) {
 		return refusalFor(a)
+	}
+	if !known {
+		advice = unlistedAdvice
 	}
 	parts := []string{b.Error + ":"}
 	if b.Message != "" {
@@ -81,6 +86,22 @@ func deployRefusal(a answer) error {
 	}
 	parts = append(parts, advice)
 	return refusal{denied: a.status < http.StatusInternalServerError, message: strings.Join(parts, " ")}
+}
+
+// unlistedAdvice follows a refusal code the deploy contract does not list.
+const unlistedAdvice = "Tell the user what the message says. Do not send the same call again unchanged."
+
+// isSharedRefusal says whether a refusal is one the account checks every platform tool passes through make,
+// which refusalFor tells as the other tools tell it.
+func isSharedRefusal(status int, code string) bool {
+	if _, data := dataRefusals[code]; data {
+		return true
+	}
+	switch code {
+	case "", "invalid_proof", "not_granted", "ambiguous_project":
+		return true
+	}
+	return status == http.StatusUnauthorized
 }
 
 func diagnosticText(d diagnostic) string {

@@ -622,3 +622,23 @@ func TestSharedRefusalAdviceNamesNoOneToolsNextStep(t *testing.T) {
 		})
 	}
 }
+
+// A refusal code the deploy contract does not list, such as one the schema engine raised, reaches the
+// agent as itself, never as the account service's guess from the status alone.
+func TestAnUnlistedDeployRefusalReachesTheAgentAsItself(t *testing.T) {
+	r := newRig(t, 0)
+	r.cp.reply(409, `{"error":"some_engine_refusal","message":"the engine says no"}`)
+	text := textOf(callTool(t, r.connect(t, mint(t, deployClaims())), "rollback_schema", map[string]any{"project": "shop", "environment": "staging", "allow_destructive": true}))
+	if !strings.Contains(text, "some_engine_refusal:") || !strings.Contains(text, "the engine says no") || strings.Contains(text, "slug") {
+		t.Errorf("text %q", text)
+	}
+}
+
+func TestARollbackThatWouldLoseDataSaysToFixForward(t *testing.T) {
+	r := newRig(t, 0)
+	r.cp.reply(409, `{"error":"data_not_restorable","message":"This migration dropped posts.body"}`)
+	text := textOf(callTool(t, r.connect(t, mint(t, deployClaims())), "rollback_schema", map[string]any{"project": "shop", "environment": "staging", "allow_destructive": true}))
+	if !strings.Contains(text, "data_not_restorable:") || !strings.Contains(text, "fix it forward") {
+		t.Errorf("text %q", text)
+	}
+}

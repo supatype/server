@@ -15,6 +15,7 @@ import (
 
 	"github.com/supatype/server/internal/filestamp"
 	"github.com/supatype/server/internal/integrations/spec"
+	schedspec "github.com/supatype/server/internal/schedules/spec"
 )
 
 // RouteManifest describes the active upstream services for this project.
@@ -141,6 +142,11 @@ type RouteManifest struct {
 
 	// Erasure maps table name → the columns holding personal data, written by `supatype push`.
 	Erasure map[string]spec.Erasure `json:"erasure,omitempty"`
+
+	// Schedules maps job name → the timed job the server runs: a function to call and an `every`
+	// interval or a cron expression, written by `supatype push` from `schedules` in the project
+	// config. The server keeps the clock (internal/schedules). A manifest without the key has no jobs.
+	Schedules map[string]schedspec.Schedule `json:"schedules,omitempty"`
 }
 
 // SiteRef names the deployment a project's site is served from. Token is the bearer the gateway
@@ -334,6 +340,7 @@ func CloneRouteManifest(m *RouteManifest) *RouteManifest {
 	cm.Integrations = spec.CloneIntegrations(m.Integrations)
 	cm.Sources = spec.CloneSources(m.Sources)
 	cm.Erasure = spec.CloneErasures(m.Erasure)
+	cm.Schedules = schedspec.CloneSchedules(m.Schedules)
 	// A copy, so one tenant's reload cannot write into another's.
 	cm.Services = maps.Clone(m.Services)
 	return &cm
@@ -434,6 +441,7 @@ func MergeRouteManifest(base, overlay *RouteManifest) {
 	mergeModels(base, overlay)
 	mergeAppMCP(base, overlay)
 	mergeIntegrations(base, overlay)
+	mergeSchedules(base, overlay)
 	// Wholesale: a limit the control plane dropped has to stop applying, which a per-field merge
 	// would not do.
 	if overlay.Limits != nil {

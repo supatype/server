@@ -6,6 +6,7 @@ import (
 
 	"github.com/supatype/server/internal/integrations/spec"
 	"github.com/supatype/server/internal/proxy"
+	schedspec "github.com/supatype/server/internal/schedules/spec"
 )
 
 // LoadMergedManagedManifest builds the effective route manifest for a managed
@@ -111,6 +112,10 @@ func (tc *TenantConfig) mergeRoutingInto(m *proxy.RouteManifest) {
 		m.MCPApp = tc.MCPApp
 	}
 	tc.mergeIntegrationsInto(m)
+	// Wholesale, for the same reason: a timed job removed from the project has to stop.
+	if tc.Schedules != nil {
+		m.Schedules = schedspec.CloneSchedules(tc.Schedules)
+	}
 	// Wholesale, as the file manifest's overlay does: a validator removed from the schema has to
 	// stop running.
 	if tc.Validators != nil {

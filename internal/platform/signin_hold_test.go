@@ -237,8 +237,10 @@ func TestHoldFollowsTheGrantTheHandlerRuns(t *testing.T) {
 			g.Wrap(inner).ServeHTTP(rec, req)
 			g.Close()
 
-			if tc.signIn && (served || rec.Code != http.StatusPaymentRequired) {
-				t.Errorf("a sign-in must be held: served = %v, status = %d", served, rec.Code)
+			// A held sign-in still runs the handler, so the gateway can tell a new user from a
+			// counted one, and then answers 402 in place of the handler's reply.
+			if tc.signIn && rec.Code != http.StatusPaymentRequired {
+				t.Errorf("a sign-in must be held: status = %d", rec.Code)
 			}
 			if !tc.signIn && (!served || rec.Code != http.StatusOK) {
 				t.Errorf("not a sign-in, must pass: served = %v, status = %d", served, rec.Code)

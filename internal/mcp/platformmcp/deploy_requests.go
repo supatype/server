@@ -57,6 +57,9 @@ func functionSourceRequest(in functionSourceInput) (deployRequest, error) {
 	return deployRequest{method: http.MethodGet, path: "/functions/" + url.PathEscape(name) + "/source", query: url.Values{"version": {version}}}, nil
 }
 
+// maxKeptVersion is the largest version number the control plane takes; a larger one is refused here.
+const maxKeptVersion = 999_999_999
+
 // keptVersion is a version number as the control plane reads one: digits only, from 1, so 0, 1e3 and 0x10 are refused here.
 var keptVersion = regexp.MustCompile(`^[1-9][0-9]{0,8}$`)
 
@@ -99,8 +102,8 @@ func rollbackFunctionsRequest(in rollbackFunctionsInput) (deployRequest, error) 
 	if err != nil {
 		return deployRequest{}, err
 	}
-	if in.Version < 1 {
-		return deployRequest{}, errors.New("version is required: a kept version number from list_function_versions, 1 or more")
+	if in.Version < 1 || in.Version > maxKeptVersion {
+		return deployRequest{}, errors.New("version is required: a kept version number from list_function_versions, from 1 to 999999999")
 	}
 	return deployRequest{method: http.MethodPost, path: "/functions/rollback", body: rollbackBody{Name: name, Version: in.Version}}, nil
 }

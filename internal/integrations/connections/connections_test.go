@@ -55,17 +55,24 @@ func TestSealOpenRoundTripWrapped(t *testing.T) {
 	}
 }
 
-func TestSealOpenRoundTripPlainWhenOff(t *testing.T) {
+func TestSealRefusesWhenEncryptionIsOff(t *testing.T) {
 	c := mustCipher(t, "", "", nil)
 	sealed, err := c.Seal(rowID, PurposeKey, []byte(plainKey))
-	if err != nil || sealed != plainKey {
+	if !errors.Is(err, ErrEncryptionKeyMissing) || sealed != "" {
 		t.Fatalf("seal off = %q, %v", sealed, err)
 	}
-	got, err := c.Open(rowID, PurposeKey, sealed)
+	if strings.Contains(err.Error(), plainKey) {
+		t.Errorf("the error leaks the key: %v", err)
+	}
+}
+
+func TestAPlainRowIsStillReadWhileEncryptionIsOff(t *testing.T) {
+	c := mustCipher(t, "", "", nil)
+	got, err := c.Open(rowID, PurposeKey, plainKey)
 	if err != nil || string(got) != plainKey {
 		t.Fatalf("open = %q, %v", got, err)
 	}
-	if c.NeedsRewrap(sealed) {
+	if c.NeedsRewrap(plainKey) {
 		t.Error("nothing is stale while encryption is off")
 	}
 }
@@ -237,41 +244,70 @@ func newTestManager(t *testing.T, st *fakeStore, c *Cipher, secrets spec.Secrets
 	return NewManager(st, c, testSet, secrets)
 }
 
-func TestCurrentReturnsAStoredKeyWrappedAndPlain(t *testing.T) {
+// onCipher is a cipher with encryption on, the only kind that can write.
+func onCipher(t *testing.T) *Cipher {
+	t.Helper()
 	keys := map[string]string{"k1": testKey(1)}
-	for name, c := range map[string]*Cipher{
-		"wrapped": mustCipher(t, "k1", keys["k1"], keys),
-		"plain":   mustCipher(t, "", "", nil),
-	} {
+	return mustCipher(t, "k1", keys["k1"], keys)
+}
+
+func TestCurrentReturnsAStoredKeyWrapped(t *testing.T) {
+	st := newFakeStore()
+	m := newTestManager(t, st, onCipher(t), mapSecrets{})
+	ctx := context.Background()
+	if _, err := m.Save(ctx, SaveRequest{
+		Integration: "stored", Tenant: "t1", KeyKind: "token-exchange", Scopes: []string{"read"},
+		Key: plainKey, Renewal: otherPlan,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	row := st.rows["stored|t1"]
+	if row.KeyID == nil || *row.KeyID != "k1" || strings.Contains(*row.KeySealed, plainKey) || strings.Contains(*row.RenewalSealed, otherPlan) {
+		t.Fatalf("the row is not wrapped: %+v", row)
+	}
+	got, err := m.Current(ctx, "stored", "t1")
+	if err != nil || got.Value != plainKey || got.Kind != "token-exchange" || len(got.Scopes) != 1 {
+		t.Fatalf("current = %+v, %v", got, err)
+	}
+}
+
+func TestCurrentReadsAnOlderPlainRowWithEncryptionOffOrOn(t *testing.T) {
+	for name, c := range map[string]*Cipher{"off": mustCipher(t, "", "", nil), "on": onCipher(t)} {
 		t.Run(name, func(t *testing.T) {
 			st := newFakeStore()
-			m := newTestManager(t, st, c, mapSecrets{})
-			ctx := context.Background()
-			if _, err := m.Save(ctx, SaveRequest{
-				Integration: "stored", Tenant: "t1", KeyKind: "token-exchange", Scopes: []string{"read"},
-				Key: plainKey, Renewal: otherPlan,
-			}); err != nil {
-				t.Fatal(err)
+			plain := plainKey
+			st.rows["stored|t1"] = &store.Connection{
+				ID: rowID, Integration: "stored", Tenant: "t1", State: store.ConnectionActive,
+				KeyKind: "token-exchange", KeySealed: &plain,
 			}
-			row := st.rows["stored|t1"]
-			if name == "wrapped" {
-				if row.KeyID == nil || *row.KeyID != "k1" || strings.Contains(*row.KeySealed, plainKey) || strings.Contains(*row.RenewalSealed, otherPlan) {
-					t.Fatalf("the row is not wrapped: %+v", row)
-				}
-			} else if row.KeyID != nil || *row.KeySealed != plainKey {
-				t.Fatalf("the row is not plain: %+v", row)
-			}
-			got, err := m.Current(ctx, "stored", "t1")
-			if err != nil || got.Value != plainKey || got.Kind != "token-exchange" || len(got.Scopes) != 1 {
+			got, err := newTestManager(t, st, c, mapSecrets{}).Current(context.Background(), "stored", "t1")
+			if err != nil || got.Value != plainKey {
 				t.Fatalf("current = %+v, %v", got, err)
 			}
 		})
 	}
 }
 
-func TestCurrentErrorsForAMissingOrUnusableConnection(t *testing.T) {
+func TestSaveWithEncryptionOffIsRefusedAndStoresNothing(t *testing.T) {
 	st := newFakeStore()
 	m := newTestManager(t, st, mustCipher(t, "", "", nil), mapSecrets{})
+	_, err := m.Save(context.Background(), SaveRequest{
+		Integration: "stored", Tenant: "t1", KeyKind: "token-exchange", Key: plainKey, Renewal: otherPlan,
+	})
+	if !errors.Is(err, ErrEncryptionKeyMissing) {
+		t.Fatalf("want ErrEncryptionKeyMissing, got %v", err)
+	}
+	if len(st.rows) != 0 {
+		t.Errorf("a row was stored: %+v", st.rows)
+	}
+	if ok, _ := m.Has(context.Background(), "stored", "t1"); ok {
+		t.Error("the tenant became known")
+	}
+}
+
+func TestCurrentErrorsForAMissingOrUnusableConnection(t *testing.T) {
+	st := newFakeStore()
+	m := newTestManager(t, st, onCipher(t), mapSecrets{})
 	ctx := context.Background()
 	if _, err := m.Current(ctx, "stored", "nobody"); !errors.Is(err, ErrNoConnection) {
 		t.Errorf("no row: got %v", err)
@@ -315,7 +351,7 @@ func TestCurrentNamesTheMissingKeyIDWhenAStoredRowCannotBeOpened(t *testing.T) {
 
 func TestHas(t *testing.T) {
 	st := newFakeStore()
-	m := newTestManager(t, st, mustCipher(t, "", "", nil), mapSecrets{})
+	m := newTestManager(t, st, onCipher(t), mapSecrets{})
 	ctx := context.Background()
 	if ok, err := m.Has(ctx, "stored", "t1"); err != nil || ok {
 		t.Fatalf("before save: %v, %v", ok, err)

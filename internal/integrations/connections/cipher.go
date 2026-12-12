@@ -25,9 +25,9 @@ const (
 // (SUPATYPE_SECURITY_DB_ENCRYPTION_*), through the same crypto.EncryptedString path the MFA secrets
 // use. It holds no key set of its own.
 //
-// It follows the existing pattern for MFA secrets exactly:
+// Reads follow the existing pattern for MFA secrets; writes are stricter, as the contract says:
 //   - encryption on: Seal wraps with the current key id and key.
-//   - encryption off: Seal returns the plain value.
+//   - encryption off: Seal refuses with ErrEncryptionKeyMissing and nothing is stored plain.
 //   - Open accepts a plain value or a wrapped one either way, so switching on or off breaks no read.
 //     A wrapped value needs its key id in the decryption list, on or off.
 //   - a value is re-wrapped only when it is written (NeedsRewrap tells a caller it is stale).
@@ -78,10 +78,12 @@ func (c *Cipher) KeyID() string { return c.keyID }
 
 func hkdfID(rowID, purpose string) string { return rowID + ":" + purpose }
 
-// Seal returns the value to store for plain: wrapped when encryption is on, plain when it is off.
+// Seal returns the wrapped value to store for plain. With encryption off it refuses with
+// ErrEncryptionKeyMissing: a connection key is an access key to an outside service and is never
+// stored plain.
 func (c *Cipher) Seal(rowID, purpose string, plain []byte) (string, error) {
 	if !c.Enabled() {
-		return string(plain), nil
+		return "", fmt.Errorf("%w: encryption is off, so a connection key cannot be stored", ErrEncryptionKeyMissing)
 	}
 	es, err := crypto.NewEncryptedString(hkdfID(rowID, purpose), plain, c.keyID, c.key)
 	if err != nil {

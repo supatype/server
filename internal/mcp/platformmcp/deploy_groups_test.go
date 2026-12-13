@@ -8,11 +8,10 @@ import (
 // Every tool group adds its own advice and the admission's is shared, so a code could be defined in two
 // places and the agent told one thing or the other by the order they were merged in.
 func TestDeployAdviceIsDefinedOnceAcrossTheGroups(t *testing.T) {
-	parts := []map[string]string{admissionAdvice}
-	defined := len(admissionAdvice)
-	for _, g := range deployGroups() {
-		parts = append(parts, g.advice)
-		defined += len(g.advice)
+	parts := adviceParts()
+	defined := 0
+	for _, part := range parts {
+		defined += len(part)
 	}
 	merged, err := mergeAdvice(parts...)
 	if err != nil {

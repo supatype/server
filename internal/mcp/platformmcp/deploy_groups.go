@@ -46,15 +46,20 @@ var admissionAdvice = map[string]string{
 var deployAdvice map[string]string
 
 func init() {
-	parts := []map[string]string{admissionAdvice}
-	for _, g := range deployGroups() {
-		parts = append(parts, g.advice)
-	}
-	merged, err := mergeAdvice(parts...)
+	merged, err := mergeAdvice(adviceParts()...)
 	if err != nil {
 		panic("platformmcp: " + err.Error())
 	}
 	deployAdvice = merged
+}
+
+// adviceParts are the advice maps to merge: the admission's, then each group's.
+func adviceParts() []map[string]string {
+	parts := []map[string]string{admissionAdvice}
+	for _, g := range deployGroups() {
+		parts = append(parts, g.advice)
+	}
+	return parts
 }
 
 // mergeAdvice joins advice maps into one. A code defined in two of them is refused, because the agent would

@@ -143,6 +143,7 @@ func (s Source) Clone() Source {
 	s.Save = slices.Clone(s.Save)
 	s.Remove = slices.Clone(s.Remove)
 	s.Map = maps.Clone(s.Map)
+	s.Columns.FromSession = maps.Clone(s.Columns.FromSession)
 	s.Children = cloneChildren(s.Children)
 	s.Refetch = s.Refetch.clone()
 	s.FirstCopy = s.FirstCopy.clone()
@@ -157,6 +158,7 @@ func cloneChildren(in []Child) []Child {
 	out := slices.Clone(in)
 	for i := range out {
 		out[i].Map = maps.Clone(out[i].Map)
+		out[i].Columns.FromSession = maps.Clone(out[i].Columns.FromSession)
 	}
 	return out
 }

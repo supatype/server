@@ -155,12 +155,16 @@ type SourceColumns struct {
 	ID      string `json:"id"`
 	Tenant  string `json:"tenant,omitempty"`
 	Version string `json:"version,omitempty"`
+	// FromSession maps a column to the name of a session value (the app_metadata name without its
+	// prefix) that the tenant's connection holds. Every row written for the tenant gets it.
+	FromSession map[string]string `json:"fromSession,omitempty"`
 }
 
 // ChildColumns names the key columns of a child table.
 type ChildColumns struct {
-	ID     string `json:"id"`
-	Tenant string `json:"tenant,omitempty"`
+	ID          string            `json:"id"`
+	Tenant      string            `json:"tenant,omitempty"`
+	FromSession map[string]string `json:"fromSession,omitempty"`
 }
 
 // Child is a list inside the object that lands in a table of its own.

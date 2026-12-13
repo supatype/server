@@ -103,12 +103,13 @@ func MapRow(src spec.Source, in Incoming) (Row, error) {
 
 // ApplyRows saves rows (each carrying the source's id column) and, for the row that is the record
 // itself, its children. A row older than the stored one is skipped and its children are not
-// written.
+// written. Whatever a row says about the tenant column, it is saved with in.Tenant, the tenant of
+// the connection being synced (decision 25).
 func ApplyRows(ctx context.Context, tx pgx.Tx, target Target, src spec.Source, in Incoming, rows []Row) (Result, error) {
 	var res Result
 	recordID, _ := spec.Get(in.Object, src.ID)
 	for _, row := range rows {
-		saved, err := upsertRow(ctx, tx, target, src, row)
+		saved, err := upsertRow(ctx, tx, target, src, stampTenant(src, in.Tenant, row))
 		if err != nil {
 			return res, err
 		}
@@ -126,6 +127,20 @@ func ApplyRows(ctx context.Context, tx pgx.Tx, target Target, src spec.Source, i
 		}
 	}
 	return res, nil
+}
+
+// stampTenant returns the row with the model's tenant column set to tenant. The caller's row is not
+// changed. A model with no tenant column is all one tenant's, and the row is returned as it is.
+func stampTenant(src spec.Source, tenant string, row Row) Row {
+	if src.Columns.Tenant == "" {
+		return row
+	}
+	out := make(Row, len(row)+1)
+	for col, v := range row {
+		out[col] = v
+	}
+	out[src.Columns.Tenant] = tenant
+	return out
 }
 
 // upsertRow writes one row on the unique (tenant, id) index. With a version column the update runs

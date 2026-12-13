@@ -310,3 +310,76 @@ func TestMapRowRefusesAKeepThatCannotBeJSON(t *testing.T) {
 		t.Error("want an error for a child that cannot be kept")
 	}
 }
+
+// firstArg is the tenant parameter of a parent upsert: the conflict columns come first, tenant first.
+func firstArg(t *testing.T, db *fakeDB) any {
+	t.Helper()
+	w := db.writes()
+	if len(w) == 0 {
+		t.Fatal("nothing was written")
+	}
+	return w[0].args[0]
+}
+
+func TestTheTenantIsWrittenOnAnInsertAndOnAnUpdate(t *testing.T) {
+	for _, call := range []string{"insert", "update"} {
+		db := &fakeDB{}
+		tx, _ := db.Begin(context.Background())
+		in := Incoming{Tenant: testTenant, Object: decode(t, orderBody), Version: "2026-12-01T10:00:00Z"}
+		// Both are the same statement: the row is new, or it matches the stored (tenant, id) and is updated.
+		if _, err := Apply(context.Background(), tx, Target{Table: "orders"}, orderSource(), in); err != nil {
+			t.Fatalf("%s: %v", call, err)
+		}
+		sql := db.writes()[0].sql
+		if !strings.Contains(sql, `("account", "external_id", `) || !strings.Contains(sql, `ON CONFLICT ("account", "external_id") DO UPDATE`) {
+			t.Errorf("%s: the tenant column is not part of the write: %s", call, sql)
+		}
+		if got := firstArg(t, db); got != testTenant {
+			t.Errorf("%s: tenant written = %v, want %s", call, got, testTenant)
+		}
+	}
+}
+
+func TestABodyThatNamesAnotherTenantCannotChangeIt(t *testing.T) {
+	src := orderSource()
+	src.Map = map[string]string{"total": "total", "account": "owner"}
+	body := decode(t, `{"id":"o-1","updated_at":"v","total":"1","owner":"someone-else"}`)
+	db := &fakeDB{}
+	tx, _ := db.Begin(context.Background())
+	if _, err := Apply(context.Background(), tx, Target{Table: "orders"}, src, Incoming{Tenant: testTenant, Object: body, Version: "v"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, arg := range db.writes()[0].args {
+		if arg == "someone-else" {
+			t.Fatalf("the body's tenant was written: %v", db.writes()[0].args)
+		}
+	}
+	if got := firstArg(t, db); got != testTenant {
+		t.Errorf("tenant written = %v, want %s", got, testTenant)
+	}
+}
+
+func TestARowThatCarriesAnotherTenantIsStampedWithTheSyncedOne(t *testing.T) {
+	row := Row{"external_id": "o-1", "account": "someone-else", "total": "1"}
+	in := Incoming{Tenant: testTenant, Object: decode(t, `{"id":"o-1"}`)}
+	db := &fakeDB{}
+	tx, _ := db.Begin(context.Background())
+	if _, err := ApplyRows(context.Background(), tx, Target{Table: "orders"}, orderSource(), in, []Row{row}); err != nil {
+		t.Fatal(err)
+	}
+	if got := firstArg(t, db); got != testTenant {
+		t.Errorf("tenant written = %v, want %s", got, testTenant)
+	}
+	if row["account"] != "someone-else" {
+		t.Error("the caller's row was changed")
+	}
+}
+
+func TestAModelWithNoTenantColumnKeepsItsRowAsItIs(t *testing.T) {
+	src := orderSource()
+	src.Columns.Tenant = ""
+	row := Row{"external_id": "o-1"}
+	if got := stampTenant(src, testTenant, row); len(got) != 1 {
+		t.Errorf("row = %v", got)
+	}
+}

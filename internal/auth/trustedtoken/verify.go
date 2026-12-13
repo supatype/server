@@ -120,10 +120,11 @@ func (v *Verifier) tryEntry(ctx context.Context, e *entry, alg, raw string) (*Re
 
 // peek reads the unverified issuer and algorithm. They only choose which entries to try and are
 // never used as proof. A token naming an algorithm this library does not know still reports it, so
-// the refusal says algorithm rather than malformed.
+// the refusal says algorithm rather than malformed. Numbers stay as text, as in the full check, so
+// a claim too large for a float reaches the check that names it instead of reading as malformed.
 func peek(raw string) (iss, alg string, err error) {
 	claims := jwt.MapClaims{}
-	tok, _, perr := jwt.NewParser().ParseUnverified(raw, claims)
+	tok, _, perr := jwt.NewParser(jwt.WithJSONNumber()).ParseUnverified(raw, claims)
 	if tok == nil {
 		return "", "", refuse(ReasonMalformed, perr)
 	}

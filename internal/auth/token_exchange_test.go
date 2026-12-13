@@ -66,7 +66,7 @@ func exchangeEntry(name string) conf.TrustedTokenIssuer {
 		Tenant:   "dest.host",
 		// TenantPattern is a host name under example.com.
 		TenantPattern: `[a-z0-9-]+\.example\.com`,
-		Claims:        map[string]string{"app_metadata.shop": "dest.host", "user_metadata.nick": "nick"},
+		Claims:        map[string]string{"app_metadata.account": "dest.host", "user_metadata.nick": "nick"},
 	}
 }
 
@@ -141,14 +141,14 @@ func (ts *TokenExchangeTestSuite) TestHappyPath() {
 	require.NotNil(ts.T(), resp.User)
 	require.Empty(ts.T(), resp.User.GetEmail(), "no email is taken from an outside token")
 	require.Equal(ts.T(), "acme.example.com", resp.User.AppMetaData["tenant"])
-	require.Equal(ts.T(), "acme.example.com", resp.User.AppMetaData["shop"])
+	require.Equal(ts.T(), "acme.example.com", resp.User.AppMetaData["account"])
 	require.Equal(ts.T(), "ann", resp.User.UserMetaData["nick"])
 
 	claims := jwt.MapClaims{}
 	_, _, err := jwt.NewParser().ParseUnverified(resp.Token, claims)
 	require.NoError(ts.T(), err)
 	appMeta, _ := claims["app_metadata"].(map[string]any)
-	require.Equal(ts.T(), "acme.example.com", appMeta["shop"], "the mapped claim is in the access token")
+	require.Equal(ts.T(), "acme.example.com", appMeta["account"], "the mapped claim is in the access token")
 }
 
 // sessionOf loads the session an exchange response opened.
@@ -299,7 +299,7 @@ func (ts *TokenExchangeTestSuite) TestTenantAndSubjectComeOnlyFromTheToken() {
 
 	resp := ts.decode(w)
 	require.Equal(ts.T(), "acme.example.com", resp.User.AppMetaData["tenant"])
-	require.Equal(ts.T(), "acme.example.com", resp.User.AppMetaData["shop"])
+	require.Equal(ts.T(), "acme.example.com", resp.User.AppMetaData["account"])
 }
 
 func (ts *TokenExchangeTestSuite) TestRefusals() {

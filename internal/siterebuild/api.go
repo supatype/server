@@ -17,7 +17,7 @@ import (
 )
 
 // Access judges a call and says who made it. It has written the refusal when it returns false.
-type Access func(w http.ResponseWriter, r *http.Request, need studioauth.SiteRebuildNeed) (string, bool)
+type Access = func(w http.ResponseWriter, r *http.Request, need studioauth.SiteRebuildNeed) (string, bool)
 
 // Base is where the routes live.
 const Base = "/admin/site-rebuilds"

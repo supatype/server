@@ -256,3 +256,12 @@ func TestEveryRouteAnswers503WhileTheTablesAreNotOpen(t *testing.T) {
 		}
 	}
 }
+
+// The site syncer reports every pointer that carries a rebuild id, including one this server never
+// stored a row for, so an unknown or never-sent id is left alone and nothing panics.
+func TestMarkDeployedIgnoresAnIDItHasNoRowFor(t *testing.T) {
+	a := newAPIRig(t)
+	a.svc.MarkDeployed(context.Background(), "0f9c2c1e-6a1b-4f43-9d1e-2b6f3c1d8a77", "v1")
+	a.svc.MarkDeployed(context.Background(), "not-a-uuid", "v1")
+	New(Deps{}).MarkDeployed(context.Background(), "x", "v1")
+}

@@ -64,8 +64,8 @@ func NewAppHandler(cfg *config.Config, siteHandler http.Handler, opts ...DepsOpt
 // newSiteSyncer makes the syncer that follows the live site pointer: every manifest that becomes live
 // tells it which deployment is wanted. It is set before the first manifest is merged, so a pod that
 // starts with a site live begins syncing at once.
-func newSiteSyncer(cfg *config.Config, live *liveManifests) (*site.Syncer, error) {
-	syncer, err := site.New(site.Config{
+func newSiteSyncer(cfg *config.Config, live *liveManifests, opts ...func(*site.Config)) (*site.Syncer, error) {
+	siteCfg := site.Config{
 		Dir:       strings.TrimSpace(cfg.SiteDir),
 		SourceURL: strings.TrimSpace(cfg.SiteSourceURL),
 		TenantID:  strings.TrimSpace(cfg.ManagedProjectRef),
@@ -73,7 +73,11 @@ func newSiteSyncer(cfg *config.Config, live *liveManifests) (*site.Syncer, error
 		Cache:     func() static.CacheOpts { return staticCacheOpts(cfg, live.For(nil)) },
 		// A request that began on a version has finished within a minute.
 		RetireAfter: time.Minute,
-	})
+	}
+	for _, opt := range opts {
+		opt(&siteCfg)
+	}
+	syncer, err := site.New(siteCfg)
 	if err != nil {
 		return nil, err
 	}

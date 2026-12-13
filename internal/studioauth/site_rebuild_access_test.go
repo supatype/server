@@ -45,6 +45,24 @@ func TestSiteRebuildAccessFollowsTheRoleMatrix(t *testing.T) {
 	}
 }
 
+// A service-only route answers 401 to a call with no credential and 403 to one that has a credential
+// but not the key.
+func TestSiteRebuildServiceOnlyRefusalsAre401WithNoCredentialAnd403WithAnother(t *testing.T) {
+	token := signClaims(jwt.MapClaims{"sub": "user-1", "exp": time.Now().Add(time.Hour).Unix()})
+	cfg := Config{JWTSecret: testSecret, ServiceRoleKey: "service-role-key", AdminRoles: DefaultAdminRoles, StudioRole: func(string) (string, bool) { return "admin", true }}
+	for bearer, want := range map[string]int{"": http.StatusUnauthorized, token: http.StatusForbidden} {
+		req := httptest.NewRequest(http.MethodPost, "/admin/site-rebuilds/x/deployed", nil)
+		if bearer != "" {
+			req.Header.Set("Authorization", "Bearer "+bearer)
+		}
+		rec := httptest.NewRecorder()
+		SiteRebuildAccess(cfg)(rec, req, RebuildServiceOnly)
+		if rec.Code != want {
+			t.Errorf("bearer given %v: status = %d, want %d", bearer != "", rec.Code, want)
+		}
+	}
+}
+
 func TestSiteRebuildAccessAdmitsTheServiceRoleKeyForEveryNeedAndNothingLikeIt(t *testing.T) {
 	cfg := Config{JWTSecret: testSecret, ServiceRoleKey: "service-role-key", AdminRoles: DefaultAdminRoles}
 	for _, need := range []SiteRebuildNeed{RebuildRead, RebuildNow, RebuildDeploy, RebuildServiceOnly} {

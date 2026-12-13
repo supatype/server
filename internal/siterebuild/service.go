@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/gofrs/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/sirupsen/logrus"
@@ -152,7 +153,7 @@ func (s *Service) Watching() map[string]proxy.TableSiteRebuild {
 // does not know, or never sent, is left alone: the pointer may predate the rebuild table.
 func (s *Service) MarkDeployed(ctx context.Context, id, version string) {
 	st, _ := s.ready()
-	if st == nil {
+	if _, bad := uuid.FromString(id); st == nil || bad != nil {
 		return
 	}
 	if _, err := st.MarkDeployed(ctx, id, version, s.now()); err != nil && !errors.Is(err, ErrNotFound) && !errors.Is(err, ErrNotSent) {

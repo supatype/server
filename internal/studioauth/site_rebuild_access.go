@@ -31,7 +31,7 @@ func SiteRebuildAccess(c Config) func(w http.ResponseWriter, req *http.Request, 
 			return SiteRebuildCLI, true
 		}
 		if need == RebuildServiceOnly {
-			WriteErrorBody(w, http.StatusForbidden, "only the project's service role key may report a deployment")
+			refuseNotService(w, req)
 			return "", false
 		}
 		result := ResolveAccess(req, c)
@@ -58,4 +58,14 @@ func rebuildPermitted(perms StudioPermissions, need SiteRebuildNeed) bool {
 		return perms.Deploy
 	}
 	return false
+}
+
+// refuseNotService answers a call to a service-only route that did not carry the key: 401 when it
+// carried no credential at all, 403 when it carried one that is not the key.
+func refuseNotService(w http.ResponseWriter, req *http.Request) {
+	if extractBearerToken(req) == "" {
+		WriteErrorBody(w, http.StatusUnauthorized, msgAuthRequired)
+		return
+	}
+	WriteErrorBody(w, http.StatusForbidden, "only the project's service role key may report a deployment")
 }

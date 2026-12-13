@@ -26,6 +26,7 @@ func newAfterHookListener(
 	manifest func() *proxy.RouteManifest,
 	inProcessDeno bool,
 	perTenant bool,
+	opts ...func(*changelog.Config),
 ) *changelog.Listener {
 	dsn := cfg.ChangeLogDSN()
 	switch {
@@ -36,7 +37,11 @@ func newAfterHookListener(
 		changelog.Log().Info("no database DSN: after hooks stay on the request path")
 		return nil
 	}
-	return changelog.New(listenerConfig(cfg, dsn, orEmptyManifest(manifest), inProcessDeno))
+	lc := listenerConfig(cfg, dsn, orEmptyManifest(manifest), inProcessDeno)
+	for _, opt := range opts {
+		opt(&lc)
+	}
+	return changelog.New(lc)
 }
 
 // hookResolver turns a hook function name into the URL to call, from the manifest the bootstrap holds

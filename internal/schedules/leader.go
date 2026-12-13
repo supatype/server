@@ -4,8 +4,8 @@ import (
 	"context"
 	"database/sql"
 
-	// The driver behind sql.Open("pgx", ...).
-	_ "github.com/jackc/pgx/v5/stdlib"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/stdlib"
 
 	"github.com/supatype/server/internal/serverdb"
 )
@@ -22,13 +22,15 @@ type PgLeader struct {
 	name string
 }
 
-// NewPgLeader opens a pool on dsn, capped at one connection: the lease is all it is used for. Opening
-// does not connect; the first TryAcquire does.
+// NewPgLeader opens a pool on dsn, capped at one connection: the lease is all it is used for. It reads
+// the DSN at once, so one that cannot be read is refused here. Opening does not connect; the first
+// TryAcquire does.
 func NewPgLeader(dsn string) (*PgLeader, error) {
-	db, err := sql.Open("pgx", dsn)
+	cfg, err := pgx.ParseConfig(dsn)
 	if err != nil {
 		return nil, err
 	}
+	db := stdlib.OpenDB(*cfg)
 	db.SetMaxOpenConns(1)
 	return &PgLeader{db: db, name: LockName}, nil
 }

@@ -71,8 +71,10 @@ func deploySchema[In any]() *jsonschema.Schema {
 	if err != nil {
 		panic(fmt.Sprintf("platformmcp: the input schema of %T: %v", *new(In), err))
 	}
-	for _, env := range deployEnvironments {
-		s.Properties["environment"].Enum = append(s.Properties["environment"].Enum, env)
+	if prop, ok := s.Properties["environment"]; ok {
+		for _, env := range deployEnvironments {
+			prop.Enum = append(prop.Enum, env)
+		}
 	}
 	return s
 }

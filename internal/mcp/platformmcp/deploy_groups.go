@@ -10,13 +10,14 @@ type deployGroup struct {
 }
 
 // deployGroups are the tool groups, in the order their tools are listed: the schema tools, the function
-// tools, the tool that reads any plan, then the site tools.
+// tools, the tool that reads any plan, then the site tools, then the preview tool.
 func deployGroups() []deployGroup {
 	return []deployGroup{
 		{tools: schemaTools(), advice: schemaAdvice},
 		{tools: functionTools()},
 		{tools: planTools(), advice: planAdvice},
 		{tools: siteTools(), advice: siteAdvice},
+		{tools: previewTools(), advice: previewAdvice},
 	}
 }
 

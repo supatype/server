@@ -19,9 +19,7 @@ const (
 // LastResult is how a job's most recent run came out, as this process saw it. It is held in memory
 // only, so it starts empty when the server does, and it never carries what the function answered.
 type LastResult struct {
-	Outcome    string    `json:"outcome"`
-	Status     int       `json:"status,omitempty"`
-	Reason     string    `json:"reason,omitempty"`
+	Result
 	Trigger    string    `json:"trigger"`
 	At         time.Time `json:"at"`
 	DurationMs int64     `json:"durationMs"`

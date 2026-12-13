@@ -32,16 +32,23 @@ var ErrTimestampOutOfRange = fmt.Errorf("%w: timestamp is outside the tolerance"
 // Verify checks the signature of a delivery over the exact raw body. Each secret is tried, so a
 // rotation accepts both the current and the previous one. now is the clock for the timestamp style.
 func Verify(sig spec.Signature, secrets []string, header http.Header, body []byte, now time.Time) error {
-	switch sig.Style {
-	case "hmac-base64":
-		return verifyBase64(sig, secrets, header, body)
-	case "hmac-hex":
-		return verifyHex(sig, secrets, header, body)
-	case "timestamp-hmac-hex":
-		return verifyTimestamp(sig, secrets, header, body, now)
-	default:
+	check, ok := verifiers[sig.Style]
+	if !ok {
 		return fmt.Errorf("%w: %s", ErrStyleUnavailable, sig.Style)
 	}
+	return check(sig, secrets, header, body, now)
+}
+
+// verifiers maps each signature style to the code that checks it. spec.SignatureStyles is the list
+// of styles a definition may name; a test holds the two to the same set.
+var verifiers = map[string]func(sig spec.Signature, secrets []string, header http.Header, body []byte, now time.Time) error{
+	"hmac-base64": func(sig spec.Signature, secrets []string, header http.Header, body []byte, _ time.Time) error {
+		return verifyBase64(sig, secrets, header, body)
+	},
+	"hmac-hex": func(sig spec.Signature, secrets []string, header http.Header, body []byte, _ time.Time) error {
+		return verifyHex(sig, secrets, header, body)
+	},
+	"timestamp-hmac-hex": verifyTimestamp,
 }
 
 // verifyBase64 expects the header to hold the base64 of HMAC-SHA256(secret, body).

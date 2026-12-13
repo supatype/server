@@ -46,9 +46,9 @@ const (
 // Result is what one call came to: the outcome, the status when the function refused, and a reason
 // for the log when the call did not get an answer. It never carries a payload.
 type Result struct {
-	Outcome string
-	Status  int
-	Reason  string
+	Outcome string `json:"outcome"`
+	Status  int    `json:"status,omitempty"`
+	Reason  string `json:"reason,omitempty"`
 }
 
 // Invoker calls a job's function. due is the moment the job was scheduled for.
@@ -280,7 +280,10 @@ func (s *Service) launch(ctx context.Context, job *spec.Job, due time.Time) {
 // skip notes a run that was not made because the job's previous run is still going.
 func (s *Service) skip(name, trigger string) LastResult {
 	s.log.WithField("schedule", name).Warn("timed jobs: run skipped, the previous run is still going")
-	res := LastResult{Outcome: OutcomeSkipped, Reason: "the previous run is still going", Trigger: trigger, At: s.deps.Now()}
+	res := LastResult{
+		Result:  Result{Outcome: OutcomeSkipped, Reason: "the previous run is still going"},
+		Trigger: trigger, At: s.deps.Now(),
+	}
 	s.record(name, res)
 	return res
 }
@@ -313,11 +316,8 @@ func (s *Service) execute(ctx context.Context, job *spec.Job, due time.Time) {
 // long it took. The caller holds the job's running mark.
 func (s *Service) run(ctx context.Context, job *spec.Job, due time.Time, trigger string) LastResult {
 	start := s.deps.Now()
-	res := s.deps.Invoker.Invoke(ctx, job, due)
-	last := LastResult{
-		Outcome: res.Outcome, Status: res.Status, Reason: res.Reason, Trigger: trigger,
-		At: start, DurationMs: s.deps.Now().Sub(start).Milliseconds(),
-	}
+	last := LastResult{Result: s.deps.Invoker.Invoke(ctx, job, due), Trigger: trigger, At: start}
+	last.DurationMs = s.deps.Now().Sub(start).Milliseconds()
 	s.record(job.Name, last)
 	s.logRun(job, last)
 	return last

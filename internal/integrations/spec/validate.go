@@ -16,12 +16,15 @@ const (
 
 var namePattern = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,39}$`)
 
-// Names the compiled JSON may use. Styles the server does not build yet still validate.
+// SignatureStyles are the inbound event signature styles a definition may name. It is the one list:
+// validation accepts these and the events package maps each to the code that checks it.
+var SignatureStyles = []string{"hmac-base64", "hmac-hex", "timestamp-hmac-hex"}
+
+// Names the compiled JSON may use. Kinds the server does not build yet still validate.
 var (
-	signatureStyles = []string{"hmac-base64", "hmac-hex", "timestamp-hmac-hex"}
-	obtainKinds     = []string{"token-exchange", "oauth-code", "static"}
-	budgetStyles    = []string{"body", "headers", "back-off"}
-	verifyAlgs      = []string{"HS256", "RS256", "ES256"}
+	obtainKinds  = []string{"token-exchange", "oauth-code", "static"}
+	budgetStyles = []string{"body", "headers", "back-off"}
+	verifyAlgs   = []string{"HS256", "RS256", "ES256"}
 )
 
 // Validate reports every problem with one integration. name is the manifest key it sits under.
@@ -149,7 +152,7 @@ func (e *Events) validate() error {
 	if e == nil {
 		return nil
 	}
-	if !slices.Contains(signatureStyles, e.Signature.Style) {
+	if !slices.Contains(SignatureStyles, e.Signature.Style) {
 		return fmt.Errorf("events.signature: unknown style %q", e.Signature.Style)
 	}
 	if e.Signature.Header == "" {

@@ -9,7 +9,6 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"slices"
 	"time"
 
 	"github.com/sirupsen/logrus"
@@ -45,9 +44,6 @@ type handler struct {
 	log       *logrus.Entry
 	now       func() time.Time
 }
-
-// builtStyles are the signature styles Verify implements.
-var builtStyles = []string{"hmac-base64", "hmac-hex", "timestamp-hmac-hex"}
 
 // Handler serves POST /events/v1/{integration}. The route pattern must name the path value
 // "integration". store is read per request so the service can hand it over once it is open.
@@ -90,7 +86,7 @@ func (h *handler) definition(name string) (spec.Integration, *spec.Events, bool)
 	if !ok || it.Events == nil {
 		return spec.Integration{}, nil, false
 	}
-	if slices.Contains(builtStyles, it.Events.Signature.Style) {
+	if _, built := verifiers[it.Events.Signature.Style]; built {
 		return it, it.Events, true
 	}
 	h.log.Errorf("integration %s: %s is not available in this server", name, it.Events.Signature.Style)

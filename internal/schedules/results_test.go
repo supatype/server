@@ -59,7 +59,7 @@ func TestALeaderRemembersHowEachRunCameOut(t *testing.T) {
 	r.clock.Advance(30 * time.Second) // 10:01:00
 	r.step()
 	last := jobByName(t, r.svc.Listing(), "poll").Last
-	want := LastResult{Outcome: OutcomeRejected, Status: 403, Trigger: TriggerTimer, At: at(t, "2026-12-12T10:01:00Z"), DurationMs: 250}
+	want := LastResult{Result: Result{Outcome: OutcomeRejected, Status: 403}, Trigger: TriggerTimer, At: at(t, "2026-12-12T10:01:00Z"), DurationMs: 250}
 	if last == nil || *last != want {
 		t.Fatalf("last = %+v, want %+v", last, want)
 	}
@@ -142,7 +142,7 @@ func TestRunNowCallsTheFunctionOnAReplicaThatIsNotTheLeaderAndKeepsTheResult(t *
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := LastResult{Outcome: OutcomeOK, Trigger: TriggerManual, At: at(t, "2026-12-12T10:00:30Z"), DurationMs: 40}
+	want := LastResult{Result: Result{Outcome: OutcomeOK}, Trigger: TriggerManual, At: at(t, "2026-12-12T10:00:30Z"), DurationMs: 40}
 	if res != want {
 		t.Errorf("result = %+v, want %+v", res, want)
 	}

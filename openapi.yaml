@@ -75,6 +75,8 @@ paths:
             - Using `password` is akin to a user signing in. 
 
             - `pkce` is used for exchanging the authorization code for a pair of access and refresh tokens.
+
+            - `token_exchange` swaps a token from a trusted outside issuer for a session. It is refused unless the project lists at least one trusted issuer.
           schema:
             type: string
             enum:
@@ -83,6 +85,7 @@ paths:
               - id_token
               - pkce
               - web3
+              - token_exchange
       security:
         - APIKeyAuth: []
       requestBody:
@@ -117,7 +120,11 @@ paths:
                 For the email/phone with password flow, supply `email`, `phone` and `password` with an optional `supatype_meta_security`.
                 For the OIDC ID token flow, supply `id_token`, `nonce`, `provider`, `client_id`, `issuer` with an optional `supatype_meta_security`.
                 For the Web3 flow, supply `message`, `signature`, and `chain`.
+                For the token exchange flow (`grant_type` is `token_exchange`), supply only `subject_token`, a token from an issuer the project trusts (SUPATYPE_TRUSTED_TOKEN_ISSUERS). The user and tenant come from the checked token, never from the request.
               properties:
+                subject_token:
+                  type: string
+                  description: Provide only when `grant_type` is `token_exchange`.
                 refresh_token:
                   type: string
                 password:

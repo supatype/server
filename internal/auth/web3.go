@@ -174,14 +174,7 @@ func (a *API) web3GrantSolana(ctx context.Context, w http.ResponseWriter, r *htt
 	})
 
 	if err != nil {
-		switch err.(type) {
-		case *storage.CommitWithError:
-			return err
-		case *HTTPError:
-			return err
-		default:
-			return apierrors.NewOAuthError("server_error", "Internal Server Error").WithInternalError(err)
-		}
+		return transactionError(err)
 	}
 	if createdUser {
 		if err := a.triggerAfterUserCreated(r, db, user); err != nil {
@@ -320,14 +313,7 @@ func (a *API) web3GrantEthereum(ctx context.Context, w http.ResponseWriter, r *h
 	})
 
 	if err != nil {
-		switch err.(type) {
-		case *storage.CommitWithError:
-			return err
-		case *HTTPError:
-			return err
-		default:
-			return apierrors.NewOAuthError("server_error", "Internal Server Error").WithInternalError(err)
-		}
+		return transactionError(err)
 	}
 
 	if createdUser {

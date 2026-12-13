@@ -350,14 +350,7 @@ func (a *API) IdTokenGrant(ctx context.Context, w http.ResponseWriter, r *http.R
 
 		return nil
 	}); err != nil {
-		switch err.(type) {
-		case *storage.CommitWithError:
-			return err
-		case *HTTPError:
-			return err
-		default:
-			return apierrors.NewOAuthError("server_error", "Internal Server Error").WithInternalError(err)
-		}
+		return transactionError(err)
 	}
 	if createdUser {
 		if err := a.triggerAfterUserCreated(r, db, user); err != nil {

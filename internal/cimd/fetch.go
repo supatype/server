@@ -34,17 +34,34 @@ type HTTPFetcher struct {
 	anyPort bool
 }
 
-// errBlockedAddress is returned by the dialer for an address that is not public.
-var errBlockedAddress = errors.New("client_id URL resolves to an address that is not public")
+// ErrBlockedAddress is returned by the dialer for an address that is not public.
+var ErrBlockedAddress = errors.New("the address is not public")
 
 // NewHTTPFetcher returns a fetcher with the production guard.
 func NewHTTPFetcher() *HTTPFetcher {
 	return newHTTPFetcher(PublicIP, FetchTimeout, nil)
 }
 
+// NewGuardedTransport is the transport for any outbound fetch of an address a caller chose: it
+// connects only to public addresses (PublicIP, judged on the address actually connected to), never
+// uses a proxy, and keeps no connection open between requests. Every fetch of such an address in the
+// server goes through it, so there is one address policy.
+func NewGuardedTransport(timeout time.Duration) *http.Transport {
+	return newGuardedTransport(PublicIP, timeout, nil)
+}
+
 // newHTTPFetcher builds the fetcher. allow decides which addresses may be dialled, and tlsConfig
 // replaces the default TLS settings; both exist so tests can reach a local server.
 func newHTTPFetcher(allow func(netip.Addr) bool, timeout time.Duration, tlsConfig *tls.Config) *HTTPFetcher {
+	return &HTTPFetcher{anyPort: tlsConfig != nil, client: &http.Client{
+		Transport: newGuardedTransport(allow, timeout, tlsConfig),
+		Timeout:   timeout,
+		// A redirect is an answer, not something to follow: it could lead anywhere.
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}}
+}
+
+func newGuardedTransport(allow func(netip.Addr) bool, timeout time.Duration, tlsConfig *tls.Config) *http.Transport {
 	dialer := &net.Dialer{
 		Timeout: timeout,
 		// Control runs for every address a dial is about to connect to, after name resolution, so the
@@ -55,12 +72,12 @@ func newHTTPFetcher(allow func(netip.Addr) bool, timeout time.Duration, tlsConfi
 			host, _, _ := net.SplitHostPort(address)
 			ip, err := netip.ParseAddr(host)
 			if err != nil || !allow(ip) {
-				return errBlockedAddress
+				return ErrBlockedAddress
 			}
 			return nil
 		},
 	}
-	transport := &http.Transport{
+	return &http.Transport{
 		// Never go through a proxy: the proxy would be dialled, and could reach anything.
 		Proxy:                  nil,
 		DialContext:            dialer.DialContext,
@@ -71,12 +88,6 @@ func newHTTPFetcher(allow func(netip.Addr) bool, timeout time.Duration, tlsConfi
 		ForceAttemptHTTP2:      true,
 		MaxResponseHeaderBytes: 16 * 1024,
 	}
-	return &HTTPFetcher{anyPort: tlsConfig != nil, client: &http.Client{
-		Transport: transport,
-		Timeout:   timeout,
-		// A redirect is an answer, not something to follow: it could lead anywhere.
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}}
 }
 
 // Fetch gets and validates the document at clientIDURL.
@@ -90,8 +101,8 @@ func (f *HTTPFetcher) Fetch(ctx context.Context, clientIDURL string) (*Result, e
 	req.Header.Set("Accept", "application/json")
 	resp, err := f.client.Do(req)
 	if err != nil {
-		if errors.Is(err, errBlockedAddress) {
-			return nil, fetchFailed(false, "%q: %v", clientIDURL, errBlockedAddress)
+		if errors.Is(err, ErrBlockedAddress) {
+			return nil, fetchFailed(false, "%q: client_id URL resolves to an address that is not public", clientIDURL)
 		}
 		return nil, fetchFailed(true, "%q: %s", clientIDURL, errorKind(err))
 	}

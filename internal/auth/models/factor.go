@@ -57,6 +57,7 @@ const (
 	Web3
 	OAuthProviderAuthorizationCode
 	PasskeyLogin
+	TokenExchange
 )
 
 func (authMethod AuthenticationMethod) String() string {
@@ -95,6 +96,8 @@ func (authMethod AuthenticationMethod) String() string {
 		return "oauth_provider/authorization_code"
 	case PasskeyLogin:
 		return "passkey"
+	case TokenExchange:
+		return "token_exchange"
 	}
 	return ""
 }
@@ -136,6 +139,8 @@ func ParseAuthenticationMethod(authMethod string) (AuthenticationMethod, error) 
 		return OAuthProviderAuthorizationCode, nil
 	case "passkey":
 		return PasskeyLogin, nil
+	case "token_exchange":
+		return TokenExchange, nil
 	}
 	return 0, fmt.Errorf("unsupported authentication method %q", authMethod)
 }

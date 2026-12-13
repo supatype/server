@@ -17,7 +17,7 @@
 # in it. Renaming SUPATYPE_* to SUPATYPE_* should rewrite this file wholesale and
 # change nothing else about what the service reads.
 #
-# total: 630 names
+# total: 631 names
 
 DATABASE_URL
     struct internal/conf.GlobalConfiguration
@@ -1264,6 +1264,8 @@ SUPATYPE_TRACING_PORT
 SUPATYPE_TRACING_SERVICE_NAME
     struct internal/conf.GlobalConfiguration
 SUPATYPE_TRACING_TAGS
+    struct internal/conf.GlobalConfiguration
+SUPATYPE_TRUSTED_TOKEN_ISSUERS
     struct internal/conf.GlobalConfiguration
 SUPATYPE_URIALLOWLISTMAP
     struct internal/conf.GlobalConfiguration

@@ -17,7 +17,7 @@
 # in it. Renaming SUPATYPE_* to SUPATYPE_* should rewrite this file wholesale and
 # change nothing else about what the service reads.
 #
-# total: 634 names
+# total: 635 names
 
 <unresolved:expression>
     dynamic internal/integrations/spec/secrets.go:38
@@ -670,6 +670,8 @@ SUPATYPE_INDEX_WORKER_ENSURE_USER_SEARCH_INDEXES_EXIST
     struct internal/conf.GlobalConfiguration
 SUPATYPE_INDEX_WORKER_MAX_USERS_THRESHOLD
     struct internal/conf.GlobalConfiguration
+SUPATYPE_INTEGRATIONS_ALLOW_PRIVATE_ADDRESSES
+    struct internal/config.Config
 SUPATYPE_INTEGRATIONS_EVENT_RETENTION
     struct internal/config.Config
 SUPATYPE_INTEGRATIONS_FAILED_EVENT_RETENTION

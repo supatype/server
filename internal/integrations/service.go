@@ -20,6 +20,7 @@ import (
 	"github.com/supatype/server/internal/config"
 	"github.com/supatype/server/internal/integrations/connections"
 	"github.com/supatype/server/internal/integrations/events"
+	"github.com/supatype/server/internal/integrations/netguard"
 	"github.com/supatype/server/internal/integrations/pacing"
 	"github.com/supatype/server/internal/integrations/spec"
 	"github.com/supatype/server/internal/integrations/store"
@@ -71,7 +72,17 @@ type Deps struct {
 	// SyncEvery is how often the leader looks for first copies that are due. Zero means
 	// DefaultSyncEvery.
 	SyncEvery time.Duration
+	// AllowPrivateAddresses turns off the address guard on every outbound call to an integration's
+	// service (decision 24). False, the default, refuses private, loopback and link-local addresses.
+	AllowPrivateAddresses bool
 }
+
+const (
+	// callTimeout bounds one outbound call that goes through the pacing client.
+	callTimeout = 30 * time.Second
+	// keyCallTimeout bounds a call that obtains, renews or swaps a key.
+	keyCallTimeout = 15 * time.Second
+)
 
 // DefaultRenewEvery is how often the renewal pass runs. A key is renewed ten minutes or more before
 // it expires, so a minute is fine grained enough and light: one indexed query per integration.
@@ -234,7 +245,7 @@ func (s *Service) prepare(ctx context.Context) bool {
 		return false
 	}
 	manager := s.buildManager(st)
-	pacer := pacing.NewClient(manager, s.Set, nil)
+	pacer := pacing.NewClient(manager, s.Set, s.guardedClient())
 	syncer := s.buildSyncer(st, pacer)
 	manager.WithOnConnected(syncer.OnNewTenant)
 	s.mu.Lock()
@@ -252,7 +263,18 @@ func (s *Service) prepare(ctx context.Context) bool {
 // buildManager makes the connection manager over a store. Without a configured cipher encryption is
 // off: keys already stored can be read, and none can be written.
 func (s *Service) buildManager(st connections.Store) *connections.Manager {
-	return connections.NewManager(st, s.deps.Cipher, s.Set, s.deps.Secrets)
+	return connections.NewManager(st, s.deps.Cipher, s.Set, s.deps.Secrets).
+		WithHTTPClient(netguard.Client(keyCallTimeout, s.deps.AllowPrivateAddresses))
+}
+
+// guardedClient is the client for every call that goes through the pacing client (refetch, session
+// lookup, first copy, nightly changes, sweep). Its transport refuses non-public addresses unless
+// the self-host setting turned the guard off.
+func (s *Service) guardedClient() *http.Client {
+	return &http.Client{
+		Timeout:   callTimeout,
+		Transport: netguard.Transport(callTimeout, s.deps.AllowPrivateAddresses),
+	}
 }
 
 // Connections is the connection manager, nil until the feature is ready. Other parts take it once

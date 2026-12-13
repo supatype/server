@@ -42,6 +42,8 @@ func integrationsDeps(cfg *config.Config, enc conf.DatabaseEncryptionConfigurati
 		EventRetention:       cfg.IntegrationsEventRetention,
 		FailedEventRetention: cfg.IntegrationsFailedEventRetention,
 		Cipher:               cipher,
+
+		AllowPrivateAddresses: cfg.IntegrationsAllowPrivateAddresses,
 	}, nil
 }
 

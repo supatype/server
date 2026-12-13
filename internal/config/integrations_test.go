@@ -38,3 +38,21 @@ func TestIntegrationsRetentionRefusesAnUnreadableDuration(t *testing.T) {
 		t.Error("an unreadable retention was accepted")
 	}
 }
+
+func TestTheAddressGuardIsOnUnlessTheSettingTurnsItOff(t *testing.T) {
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.IntegrationsAllowPrivateAddresses {
+		t.Error("the guard is off by default")
+	}
+	t.Setenv("SUPATYPE_INTEGRATIONS_ALLOW_PRIVATE_ADDRESSES", "true")
+	cfg, err = Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.IntegrationsAllowPrivateAddresses {
+		t.Error("the setting was not read")
+	}
+}

@@ -113,3 +113,15 @@ func TestIntegrationsDepsCarryAHookRunnerOnTheHookWorker(t *testing.T) {
 		t.Errorf("hook path = %q", path)
 	}
 }
+
+func TestIntegrationsDepsCarryTheAddressGuardSetting(t *testing.T) {
+	for _, allow := range []bool{false, true} {
+		deps, err := integrationsDeps(&config.Config{IntegrationsAllowPrivateAddresses: allow}, testEncryption(false), nil, false, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if deps.AllowPrivateAddresses != allow {
+			t.Errorf("AllowPrivateAddresses = %v, want %v", deps.AllowPrivateAddresses, allow)
+		}
+	}
+}

@@ -435,6 +435,11 @@ type Config struct {
 	// so it can still be replayed. A Go duration; 720h (30 days) by default.
 	IntegrationsFailedEventRetention time.Duration `envconfig:"SUPATYPE_INTEGRATIONS_FAILED_EVENT_RETENTION" default:"720h"`
 
+	// IntegrationsAllowPrivateAddresses turns off the address guard on outbound calls to an
+	// integration's service, for a self-host service on its own network. Off by default: every call
+	// to an integration refuses private, loopback and link-local addresses. Cloud never sets it.
+	IntegrationsAllowPrivateAddresses bool `envconfig:"SUPATYPE_INTEGRATIONS_ALLOW_PRIVATE_ADDRESSES" default:"false"`
+
 	// DatabaseURL is the generic DSN fallback. The auth service reads the same
 	// variable through its own configuration, which is one of the connection
 	// paths this refactor collapses.

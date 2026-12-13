@@ -45,14 +45,24 @@ type handler struct {
 	now       func() time.Time
 }
 
+// Option adds an optional part to the handler.
+type Option func(*handler)
+
+// WithClock sets the clock the timestamp signature style reads. The default is time.Now.
+func WithClock(now func() time.Time) Option { return func(h *handler) { h.now = now } }
+
 // Handler serves POST /events/v1/{integration}. The route pattern must name the path value
 // "integration". store is read per request so the service can hand it over once it is open.
-func Handler(set func() *spec.Set, st func() Inserter, secrets spec.Secrets, known Connected) http.Handler {
+func Handler(set func() *spec.Set, st func() Inserter, secrets spec.Secrets, known Connected, opts ...Option) http.Handler {
 	if known == nil {
 		known = NoConnections{}
 	}
-	return &handler{set: set, store: st, secrets: secrets, connected: known,
+	h := &handler{set: set, store: st, secrets: secrets, connected: known,
 		log: logrus.WithField("component", "integrations.events"), now: time.Now}
+	for _, o := range opts {
+		o(h)
+	}
+	return h
 }
 
 func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {

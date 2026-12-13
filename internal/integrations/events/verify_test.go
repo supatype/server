@@ -190,8 +190,7 @@ func TestTheHandlerClockDecidesTheWindow(t *testing.T) {
 	g.it.Events.Signature.Style = "timestamp-hmac-hex"
 	set := &spec.Set{Integrations: map[string]spec.Integration{"acme": g.it}}
 	h := Handler(func() *spec.Set { return set }, func() Inserter { return g.store },
-		fakeSecrets{"ACME_SECRET": testSecret}, fakeConnected{has: true}).(*handler)
-	h.now = func() time.Time { return verifyNow }
+		fakeSecrets{"ACME_SECRET": testSecret}, fakeConnected{has: true}, WithClock(func() time.Time { return verifyNow }))
 	mux := http.NewServeMux()
 	mux.Handle("POST /events/v1/{integration}", h)
 	req := httptest.NewRequest(http.MethodPost, "/events/v1/acme", strings.NewReader(goodBody))

@@ -10,7 +10,7 @@ import (
 // eventsRoute is POST /events/v1/{integration}: the signature is the only authentication, so it
 // asks for nothing but a ready feature.
 func (s *Service) eventsRoute() http.HandlerFunc {
-	inner := events.Handler(s.Set, s.eventStore, s.deps.Secrets, s.deps.Connected)
+	inner := events.Handler(s.Set, s.eventStore, s.deps.Secrets, s.deps.Connected, events.WithClock(s.deps.Now))
 	return func(w http.ResponseWriter, r *http.Request) {
 		if !s.admit(w) {
 			return

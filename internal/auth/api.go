@@ -114,7 +114,7 @@ func NewAPIWithVersion(globalConfig *conf.GlobalConfiguration, db *storage.Conne
 		o.apply(api)
 	}
 	if api.trustedKeys == nil {
-		api.trustedKeys = trustedtoken.NewKeyCache(nil, nil)
+		api.trustedKeys = trustedtoken.NewKeyCache(nil, api.Now)
 	}
 	api.trustedTokens = trustedtoken.NewVerifier(globalConfig.TrustedTokenIssuers, api.trustedKeys, api.Now)
 	if api.limiterOpts == nil {

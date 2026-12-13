@@ -8,6 +8,7 @@ package spec
 import (
 	"encoding/json"
 	"regexp"
+	"slices"
 )
 
 // SecretRef names the environment variables that hold a secret: one name, or two during a
@@ -135,11 +136,37 @@ type Session struct {
 	Claims  map[string]string `json:"claims"`
 }
 
-// ErasureRule is what an erasure topic does. Exactly one field is set.
+// BodyPath is a path in the signed body of an event.
+type BodyPath struct {
+	Body string `json:"body"`
+}
+
+// ErasureRule is what an erasure topic does. Exactly one of EraseSubject, EraseTenant and
+// RemoveConnection is set. The other fields guard the event:
+//   - Tenant reads the tenant from the signed body, which makes an unsigned header tenant usable.
+//   - Requires lists body paths that must be present, Forbids body paths that must be absent, so a
+//     signed body of one topic cannot be passed off as another (the topic header is not signed).
+//   - EraseSubjectFallback is the body path whose value identifies the subject when the
+//     EraseSubject path is missing. It goes with EraseSubject only.
 type ErasureRule struct {
-	EraseSubject     string `json:"eraseSubject,omitempty"`
-	EraseTenant      bool   `json:"eraseTenant,omitempty"`
-	RemoveConnection bool   `json:"removeConnection,omitempty"`
+	EraseSubject         string    `json:"eraseSubject,omitempty"`
+	EraseTenant          bool      `json:"eraseTenant,omitempty"`
+	RemoveConnection     bool      `json:"removeConnection,omitempty"`
+	Tenant               *BodyPath `json:"tenant,omitempty"`
+	Requires             []string  `json:"requires,omitempty"`
+	Forbids              []string  `json:"forbids,omitempty"`
+	EraseSubjectFallback string    `json:"eraseSubjectFallback,omitempty"`
+}
+
+// Clone returns a deep copy.
+func (r ErasureRule) Clone() ErasureRule {
+	if r.Tenant != nil {
+		t := *r.Tenant
+		r.Tenant = &t
+	}
+	r.Requires = slices.Clone(r.Requires)
+	r.Forbids = slices.Clone(r.Forbids)
+	return r
 }
 
 // Version says where a row's version sits: a path in the object, in the event envelope, or a header.
@@ -266,4 +293,7 @@ type Erasure struct {
 	Tenant   string   `json:"tenant,omitempty"`
 	Subject  string   `json:"subject,omitempty"`
 	Personal []string `json:"personal"`
+	// SubjectFallback is the column a fallback erasure matches when the event names no subject.
+	// A model without it is left alone by such an erasure.
+	SubjectFallback string `json:"subjectFallback,omitempty"`
 }

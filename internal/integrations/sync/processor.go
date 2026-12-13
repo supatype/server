@@ -159,7 +159,7 @@ func (p *Processor) process(ctx context.Context, ev store.Event) error {
 	}
 	unsigned := it.Events.Tenant != nil && it.Events.Tenant.Unsigned
 	if rule, ok := it.Erasure[ev.Topic]; ok {
-		return p.erase(ctx, ev, unsigned, rule, body)
+		return p.erase(ctx, ev, it, rule, body)
 	}
 	if fn, ok := it.Events.Handlers[ev.Topic]; ok {
 		_, err := p.callHook(ctx, fn, hookPayload{Integration: ev.Integration, Tenant: ev.Tenant, Topic: ev.Topic, EventID: ev.EventID, Object: body})
@@ -170,15 +170,20 @@ func (p *Processor) process(ctx context.Context, ev store.Event) error {
 
 // erase runs an erasure topic. It never runs on a tenant the signature does not cover: a delete
 // leaves nothing to refetch, so nothing could check the tenant, and a stored connection does not
-// make it safe.
-func (p *Processor) erase(ctx context.Context, ev store.Event, unsigned bool, rule spec.ErasureRule, body any) error {
-	if unsigned {
-		return permanent(errUnsignedErasure)
+// make it safe. A rule that names tenant.body takes its tenant from the signed body instead, after
+// its requires and forbids paths hold (contract decision 38). A refusal is permanent.
+func (p *Processor) erase(ctx context.Context, ev store.Event, it spec.Integration, rule spec.ErasureRule, body any) error {
+	if err := checkErasureGuards(rule, body); err != nil {
+		return permanent(err)
+	}
+	tenant, err := erasureTenant(it, ev, rule, body)
+	if err != nil {
+		return permanent(err)
 	}
 	if p.cfg.Eraser == nil {
 		return errNoEraser
 	}
-	err := p.cfg.Eraser.HandleTopic(ctx, ev.Integration, rule, ev.Tenant, body)
+	err = p.cfg.Eraser.HandleTopic(ctx, ev.Integration, rule, tenant, body)
 	if errors.Is(err, erasure.ErrInvalid) {
 		return permanent(err)
 	}

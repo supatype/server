@@ -3,11 +3,11 @@ package schedules
 import (
 	"context"
 	"database/sql"
-	"database/sql/driver"
-	"errors"
 
 	// The driver behind sql.Open("pgx", ...).
 	_ "github.com/jackc/pgx/v5/stdlib"
+
+	"github.com/supatype/server/internal/serverdb"
 )
 
 // LockName names the advisory lock that makes one replica the leader of the clock.
@@ -41,37 +41,18 @@ func NewLeader(db *sql.DB, name string) *PgLeader {
 // TryAcquire takes the lock when no other session holds it. The connection goes back to the pool
 // unless the lock was taken.
 func (l *PgLeader) TryAcquire(ctx context.Context) (Lease, error) {
-	conn, err := l.db.Conn(ctx)
-	if err != nil {
+	lock, held, err := serverdb.TryAdvisoryLock(ctx, l.db, l.name)
+	if err != nil || !held {
 		return nil, err
 	}
-	var held bool
-	err = conn.QueryRowContext(ctx, "SELECT pg_try_advisory_lock(hashtext($1)::bigint)", l.name).Scan(&held)
-	if err != nil || !held {
-		return nil, errors.Join(err, conn.Close())
-	}
-	return &pgLease{conn: conn, name: l.name}, nil
+	return pgLease{lock}, nil
 }
 
-type pgLease struct {
-	conn *sql.Conn
-	name string
-}
+// pgLease is the held lock. Alive pings the lock's own connection: when it is gone so is the lock.
+type pgLease struct{ *serverdb.AdvisoryLock }
 
-// Alive pings the lease's own connection: when it is gone so is the lock.
-func (p *pgLease) Alive(ctx context.Context) bool {
-	return p.conn.PingContext(ctx) == nil
-}
-
-// Release unlocks on the connection that holds the lock. When the unlock fails the connection may
-// still hold it, so it is closed rather than handed back, which ends the session and the lock.
-func (p *pgLease) Release(ctx context.Context) {
-	var unlocked bool
-	err := p.conn.QueryRowContext(ctx, "SELECT pg_advisory_unlock(hashtext($1)::bigint)", p.name).Scan(&unlocked)
-	if err != nil {
-		// ErrBadConn from Raw makes database/sql close the driver connection, not reuse it.
-		_ = p.conn.Raw(func(any) error { return driver.ErrBadConn })
-		return
-	}
-	_ = p.conn.Close()
+// Release gives the leadership back. A failed unlock closes the lock's connection rather than
+// handing it back, which ends the session and the lock (see serverdb.AdvisoryLock.Release).
+func (p pgLease) Release(ctx context.Context) {
+	_, _ = p.AdvisoryLock.Release(ctx)
 }

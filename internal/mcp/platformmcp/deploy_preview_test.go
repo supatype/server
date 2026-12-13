@@ -181,3 +181,19 @@ func TestEveryRefusalOfThePreviewRouteReachesTheAgentWithItsAdvice(t *testing.T)
 		})
 	}
 }
+
+// A preview made part way through an hour touches 7 * 24 + 1 clock hours and every touched hour is billed,
+// so the full 7 days cost "up to" 2.27 (0.01344 * 169), not "about" 2.26 (168 hours).
+func TestThePreviewCostSaysTheFullLifetimeIsUpTo169Hours(t *testing.T) {
+	const want = "awake or asleep, up to 2.27 for its full 7 days."
+	if !strings.Contains(previewCost, want) {
+		t.Errorf("previewCost does not say %q: %s", want, previewCost)
+	}
+	raw, err := os.ReadFile("testdata/preview_cost_notice.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), want) {
+		t.Errorf("the fixture does not say %q: %s", want, raw)
+	}
+}

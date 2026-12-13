@@ -6,7 +6,7 @@ import "net/http"
 // does every time (PREVIEW_COST in the control plane's internal-mcp-deploy-preview.ts). Previews are billed by
 // the hour. The text is the control plane's one cost notice (previewCostNotice in supatype-cloud's plan-copy.ts),
 // word for word; testdata/preview_cost_notice.txt holds its copy and a test holds this constant to it.
-const previewCost = "A preview environment costs 0.01344 an hour for every hour it exists, awake or asleep, about 2.26 for its full 7 days. Preview hours are outside the spend cap, and the plan's compute credit does not cover them. Its database, file storage and egress count toward your plan's allowance like any other usage. It is deleted 7 days after it is created. "
+const previewCost = "A preview environment costs 0.01344 an hour for every hour it exists, awake or asleep, up to 2.27 for its full 7 days. Preview hours are outside the spend cap, and the plan's compute credit does not cover them. Its database, file storage and egress count toward your plan's allowance like any other usage. It is deleted 7 days after it is created. "
 
 // createPreviewInput names the project whose preview environment to create. It names no environment: the
 // preview is the environment, and its schema is copied from production.

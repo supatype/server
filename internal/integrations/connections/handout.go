@@ -65,8 +65,11 @@ func HandoutHandler(m *Manager, serviceKey func() string, opts ...HandoutOption)
 	return h
 }
 
+// handoutRequest names the connection by its tenant, or by a session value one connection holds. At
+// most one of the two is sent; neither means the tenant is empty, as for a platform with no tenants.
 type handoutRequest struct {
-	Tenant string `json:"tenant"`
+	Tenant *string                    `json:"tenant"`
+	Match  map[string]json.RawMessage `json:"match"`
 }
 
 type handoutHeader struct {
@@ -85,6 +88,8 @@ type handoutResponse struct {
 	BaseURL   string         `json:"baseUrl"`
 	Header    handoutHeader  `json:"header"`
 	Budget    *handoutBudget `json:"budget"`
+	// Tenant is the tenant the key belongs to: the one asked for, or the one a match resolved to.
+	Tenant string `json:"tenant"`
 }
 
 func (h *handout) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -109,16 +114,34 @@ func (h *handout) serve(w http.ResponseWriter, r *http.Request, integration stri
 	}
 	conn, err := h.m.connectionSpec(integration)
 	if err != nil {
-		return writeKeyError(w, err), req.Tenant
+		return writeKeyError(w, err), req.tenantAsked()
 	}
-	if !tenantAllowed(h.m.set(), integration, req.Tenant) {
-		return writeHandoutError(w, http.StatusBadRequest, "bad_tenant", "tenant does not match the integration's tenant pattern"), req.Tenant
+	tenant, status := h.resolveTenant(r.Context(), w, integration, req)
+	if status != 0 {
+		return status, tenant
 	}
-	key, err := h.currentKey(r.Context(), integration, req.Tenant)
+	key, err := h.currentKey(r.Context(), integration, tenant)
 	if err != nil {
-		return writeKeyError(w, err), req.Tenant
+		return writeKeyError(w, err), tenant
 	}
-	return h.writeKey(w, integration, req.Tenant, conn, key), req.Tenant
+	return h.writeKey(w, integration, tenant, conn, key), tenant
+}
+
+// resolveTenant settles which tenant the request is for. A request that cannot be answered has been
+// written already and its status is returned; a zero status means go on with the tenant.
+func (h *handout) resolveTenant(ctx context.Context, w http.ResponseWriter, integration string, req handoutRequest) (string, int) {
+	if name, value, ok := req.matchPair(); ok {
+		tenant, err := h.m.TenantHolding(ctx, integration, name, value)
+		if err != nil {
+			return "", writeKeyError(w, err)
+		}
+		return tenant, 0
+	}
+	tenant := req.tenantAsked()
+	if !tenantAllowed(h.m.set(), integration, tenant) {
+		return tenant, writeHandoutError(w, http.StatusBadRequest, "bad_tenant", "tenant does not match the integration's tenant pattern")
+	}
+	return tenant, 0
 }
 
 // currentKey reads the key, renewing it first when it is about to expire.
@@ -138,14 +161,60 @@ func (h *handout) currentKey(ctx context.Context, integration, tenant string) (K
 	return h.m.Current(ctx, integration, tenant)
 }
 
+const handoutBodyHelp = "the body must be JSON like {\"tenant\": \"...\"} or {\"match\": {\"name\": \"value\"}}, not both"
+
 func readHandoutRequest(w http.ResponseWriter, r *http.Request) (handoutRequest, bool) {
 	var req handoutRequest
 	err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxHandoutBody)).Decode(&req)
-	if err != nil && !errors.Is(err, io.EOF) {
-		writeHandoutError(w, http.StatusBadRequest, "invalid_request", "the body must be JSON like {\"tenant\": \"...\"}")
+	if (err != nil && !errors.Is(err, io.EOF)) || !req.valid() {
+		writeHandoutError(w, http.StatusBadRequest, "invalid_request", handoutBodyHelp)
 		return req, false
 	}
 	return req, true
+}
+
+// tenantAsked is the tenant a request names, empty when it names none.
+func (q handoutRequest) tenantAsked() string {
+	if q.Tenant == nil {
+		return ""
+	}
+	return *q.Tenant
+}
+
+// valid is true when the request names a tenant or one match, and not both. A match is one value
+// name and a non-empty string or number.
+func (q handoutRequest) valid() bool {
+	if q.Match == nil {
+		return true
+	}
+	_, _, ok := q.matchPair()
+	return ok && q.Tenant == nil
+}
+
+// matchPair is the one name and value of a match, the value as text. A number keeps its own text, so
+// 42 and "42" are the same value. Anything else is not a pair.
+func (q handoutRequest) matchPair() (name, value string, ok bool) {
+	if len(q.Match) != 1 {
+		return "", "", false
+	}
+	for name, raw := range q.Match {
+		value, ok = matchText(raw)
+		return name, value, ok && name != ""
+	}
+	return "", "", false
+}
+
+// matchText reads a match value: a non-empty JSON string, or a JSON number as written.
+func matchText(raw json.RawMessage) (string, bool) {
+	var text string
+	if json.Unmarshal(raw, &text) == nil {
+		return text, text != ""
+	}
+	var number json.Number
+	if json.Unmarshal(raw, &number) == nil && number != "" {
+		return number.String(), true
+	}
+	return "", false
 }
 
 // tenantAllowed checks the tenant against the definition's pattern, anchored. With no pattern any
@@ -171,7 +240,7 @@ func (h *handout) writeKey(w http.ResponseWriter, integration, tenant string, co
 	if err != nil {
 		return writeHandoutError(w, http.StatusInternalServerError, "internal_error", "the connection's key header cannot be built")
 	}
-	out := handoutResponse{Key: key.Value, BaseURL: base, Header: handoutHeader{Name: name, Value: value}}
+	out := handoutResponse{Key: key.Value, BaseURL: base, Header: handoutHeader{Name: name, Value: value}, Tenant: tenant}
 	if key.ExpiresAt != nil {
 		s := key.ExpiresAt.UTC().Format(time.RFC3339)
 		out.ExpiresAt = &s
@@ -203,6 +272,8 @@ func writeKeyError(w http.ResponseWriter, err error) int {
 	switch {
 	case errors.Is(err, ErrNoConnection), errors.Is(err, ErrNotConfigured):
 		return writeHandoutError(w, http.StatusNotFound, "no_connection", "no connection for this integration and tenant")
+	case errors.Is(err, ErrAmbiguousMatch):
+		return writeHandoutError(w, http.StatusConflict, "ambiguous_match", "more than one connection holds this value")
 	case errors.Is(err, ErrNeedsReauth):
 		return writeHandoutError(w, http.StatusConflict, "needs_reauth", "the owner must connect again")
 	case errors.Is(err, ErrRemoved):

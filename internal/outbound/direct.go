@@ -114,6 +114,12 @@ func (d *Direct) request(ctx context.Context, del Delivery) (*http.Request, erro
 	return nil, fmt.Errorf("the target kind %q is not one this server sends to", target.Kind)
 }
 
+// githubDispatch is the body of a repository_dispatch call.
+type githubDispatch struct {
+	ClientPayload json.RawMessage `json:"client_payload"`
+	EventType     string          `json:"event_type"`
+}
+
 func (d *Direct) githubRequest(ctx context.Context, t *proxy.SiteRebuildTarget, del Delivery) (*http.Request, error) {
 	token, err := d.secret(t.Token)
 	if err != nil {
@@ -123,7 +129,7 @@ func (d *Direct) githubRequest(ctx context.Context, t *proxy.SiteRebuildTarget, 
 	if event == "" {
 		event = DefaultGitHubEvent
 	}
-	body, err := json.Marshal(map[string]any{"event_type": event, "client_payload": json.RawMessage(del.Body)})
+	body, err := json.Marshal(githubDispatch{EventType: event, ClientPayload: del.Body})
 	if err != nil {
 		return nil, err
 	}
@@ -142,20 +148,7 @@ func (d *Direct) githubRequest(ctx context.Context, t *proxy.SiteRebuildTarget, 
 }
 
 func (d *Direct) webhookRequest(ctx context.Context, t *proxy.SiteRebuildTarget, del Delivery) (*http.Request, error) {
-	// The address is read now and judged now, whether it was written in the config or held in the
-	// environment. It is never put in an error, since a build hook URL is itself the secret.
-	address, err := t.WebhookURL(d.reader())
-	if err != nil {
-		return nil, err
-	}
-	if err := d.checkWebhookURL(address); err != nil {
-		return nil, err
-	}
-	secret, err := d.secret(t.Secret)
-	if err != nil {
-		return nil, err
-	}
-	key, err := ParseSecret(secret)
+	address, key, err := d.webhookTarget(t)
 	if err != nil {
 		return nil, err
 	}
@@ -172,6 +165,25 @@ func (d *Direct) webhookRequest(ctx context.Context, t *proxy.SiteRebuildTarget,
 	req.Header.Set("webhook-timestamp", strconv.FormatInt(stamp, 10))
 	req.Header.Set("webhook-signature", Sign(key, del.ID, stamp, body))
 	return commonHeaders(req), nil
+}
+
+// webhookTarget is the address to post to and the key to sign with. The address is read now and judged
+// now, whether it was written in the config or held in the environment. It is never put in an error,
+// since a build hook URL is itself the secret.
+func (d *Direct) webhookTarget(t *proxy.SiteRebuildTarget) (string, []byte, error) {
+	address, err := t.WebhookURL(d.reader())
+	if err != nil {
+		return "", nil, err
+	}
+	if err := d.checkWebhookURL(address); err != nil {
+		return "", nil, err
+	}
+	secret, err := d.secret(t.Secret)
+	if err != nil {
+		return "", nil, err
+	}
+	key, err := ParseSecret(secret)
+	return address, key, err
 }
 
 func commonHeaders(req *http.Request) *http.Request {

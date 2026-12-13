@@ -55,8 +55,24 @@ func (s *Service) Handler(access Access) http.Handler {
 	return mux
 }
 
-func reply(w http.ResponseWriter, status int, data any) {
-	utilities.WriteJSONNoStore(w, status, map[string]any{"data": data})
+// envelope is every answer's shape: the data under one key.
+type envelope[T any] struct {
+	Data T `json:"data"`
+}
+
+func reply[T any](w http.ResponseWriter, status int, data T) {
+	utilities.WriteJSONNoStore(w, status, envelope[T]{Data: data})
+}
+
+// listView is the list route's answer: the trigger's state and the latest rebuilds.
+type listView struct {
+	State    stateView `json:"state"`
+	Rebuilds []Row     `json:"rebuilds"`
+}
+
+// resumeView is the resume route's answer.
+type resumeView struct {
+	Paused bool `json:"paused"`
 }
 
 func fail(w http.ResponseWriter, status int, code, message string) {
@@ -125,7 +141,7 @@ func (s *Service) list(w http.ResponseWriter, r *http.Request, _ string) {
 		fail(w, http.StatusInternalServerError, "internal_error", "could not read the rebuilds")
 		return
 	}
-	reply(w, http.StatusOK, map[string]any{"state": state, "rebuilds": rows})
+	reply(w, http.StatusOK, listView{State: state, Rebuilds: rows})
 }
 
 func (s *Service) get(w http.ResponseWriter, r *http.Request, _ string) {
@@ -214,7 +230,7 @@ func (s *Service) resume(w http.ResponseWriter, r *http.Request, _ string) {
 		fail(w, http.StatusInternalServerError, "internal_error", "could not resume")
 		return
 	}
-	reply(w, http.StatusOK, map[string]bool{"paused": false})
+	reply(w, http.StatusOK, resumeView{Paused: false})
 }
 
 // deployed is the self-host control plane reporting that a version is live.

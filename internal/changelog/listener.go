@@ -291,20 +291,7 @@ func (l *Listener) read(ctx context.Context, s slot) error {
 func (l *Listener) readBatch(ctx context.Context, s slot) (int, error) {
 	b := l.builder()
 	rebuild := l.rebuildMap()
-	wants := func(schema, table string) bool {
-		return b.handles(schema, table) || watchedRebuild(rebuild, schema, b.schema, table)
-	}
-	asm := newAssembler(wants)
-	var plans []plan
-	var txns []*Txn
-	last, err := s.peek(ctx, func(data []byte) error {
-		txn, err := asm.feed(data)
-		if txn != nil {
-			plans = append(plans, b.plan(txn))
-			txns = append(txns, txn)
-		}
-		return err
-	})
+	plans, txns, last, err := peekBatch(ctx, s, b, rebuild)
 	if err != nil || last == "" {
 		return 0, err
 	}
@@ -323,6 +310,25 @@ func (l *Listener) readBatch(ctx context.Context, s slot) (int, error) {
 		return 0, err
 	}
 	return len(owed) + 1, s.advance(ctx, last)
+}
+
+// peekBatch reads the batch without moving the slot: a plan for each transaction a hook wants, the
+// transactions themselves, and the LSN to move the slot to.
+func peekBatch(ctx context.Context, s slot, b builder, rebuild map[string]proxy.TableSiteRebuild) ([]plan, []*Txn, string, error) {
+	asm := newAssembler(func(schema, table string) bool {
+		return b.handles(schema, table) || watchedRebuild(rebuild, schema, b.schema, table)
+	})
+	var plans []plan
+	var txns []*Txn
+	last, err := s.peek(ctx, func(data []byte) error {
+		txn, err := asm.feed(data)
+		if txn != nil {
+			plans = append(plans, b.plan(txn))
+			txns = append(txns, txn)
+		}
+		return err
+	})
+	return plans, txns, last, err
 }
 
 // fold hands the batch's watched transactions to the content rebuild count.

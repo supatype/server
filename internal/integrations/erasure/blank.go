@@ -27,7 +27,7 @@ func (e *Eraser) blank(ctx context.Context, tx pgx.Tx, table string, rule spec.E
 	if err != nil {
 		return 0, err
 	}
-	sql, args := subjectSQL(e.qualified(table), rule, sets, changed, tenant, subject)
+	sql, args := subjectSQL(qualify(e.schema, table), rule, sets, changed, tenant, subject)
 	tag, err := tx.Exec(ctx, sql, args...)
 	if err != nil {
 		return 0, fmt.Errorf("update: %w", err)

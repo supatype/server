@@ -171,13 +171,14 @@ func (e *Eraser) inTx(ctx context.Context, work func(pgx.Tx) (int64, error)) (in
 	return n, nil
 }
 
-func (e *Eraser) qualified(table string) string {
-	return pgx.Identifier{e.schema, table}.Sanitize()
+// qualify is the quoted schema.table name, safe to put in a statement.
+func qualify(schema, table string) string {
+	return pgx.Identifier{schema, table}.Sanitize()
 }
 
 // deleteTenantRows deletes the tenant's rows of one table.
 func (e *Eraser) deleteTenantRows(ctx context.Context, tx pgx.Tx, table, tenantColumn, tenant string) (int64, error) {
-	sql := "DELETE FROM " + e.qualified(table) + " WHERE " + pgx.Identifier{tenantColumn}.Sanitize() + " = $1"
+	sql := "DELETE FROM " + qualify(e.schema, table) + " WHERE " + pgx.Identifier{tenantColumn}.Sanitize() + " = $1"
 	tag, err := tx.Exec(ctx, sql, tenant)
 	if err != nil {
 		return 0, fmt.Errorf("delete: %w", err)
@@ -231,7 +232,7 @@ func (e *Eraser) eraseIntegrationRows(ctx context.Context, rep *Report, integrat
 	return nil
 }
 
-var syncStateTable = pgx.Identifier{store.Schema, "sync_state"}.Sanitize()
+var syncStateTable = qualify(store.Schema, "sync_state")
 
 // deleteIfPresent deletes from one table of the integrations schema, and counts nothing when the
 // table is not there.
@@ -240,7 +241,7 @@ func deleteIfPresent(ctx context.Context, tx pgx.Tx, table, where string, args .
 	if err != nil || !ok {
 		return 0, err
 	}
-	tag, err := tx.Exec(ctx, "DELETE FROM "+pgx.Identifier{store.Schema, table}.Sanitize()+" WHERE "+where, args...)
+	tag, err := tx.Exec(ctx, "DELETE FROM "+qualify(store.Schema, table)+" WHERE "+where, args...)
 	if err != nil {
 		return 0, fmt.Errorf("delete from %s: %w", table, err)
 	}
@@ -250,7 +251,7 @@ func deleteIfPresent(ctx context.Context, tx pgx.Tx, table, where string, args .
 // tableExists reports whether a table of the integrations schema exists.
 func tableExists(ctx context.Context, tx pgx.Tx, table string) (bool, error) {
 	var ok bool
-	name := pgx.Identifier{store.Schema, table}.Sanitize()
+	name := qualify(store.Schema, table)
 	if err := tx.QueryRow(ctx, "SELECT to_regclass($1) IS NOT NULL", name).Scan(&ok); err != nil {
 		return false, fmt.Errorf("look up %s: %w", table, err)
 	}

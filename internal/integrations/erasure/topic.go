@@ -88,7 +88,7 @@ func (e *Eraser) removeConnection(ctx context.Context, integration, tenant strin
 		if err != nil || !ok {
 			return 0, err
 		}
-		tag, err := tx.Exec(ctx, "UPDATE "+pgx.Identifier{store.Schema, "connections"}.Sanitize()+
+		tag, err := tx.Exec(ctx, "UPDATE "+qualify(store.Schema, "connections")+
 			" SET state = 'removed', key_sealed = NULL, key_expires_at = NULL, renewal_sealed = NULL,"+
 			" renewal_expires_at = NULL, key_id = NULL, updated_at = now()"+
 			" WHERE integration = $1 AND tenant = $2 AND state <> 'removed'", integration, tenant)

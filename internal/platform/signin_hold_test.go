@@ -200,3 +200,51 @@ func TestHeldOrgPassesAFailedSignInOn(t *testing.T) {
 		t.Errorf("status = %d, body = %s, asked = %v", rec.Code, rec.Body.String(), holds.asked)
 	}
 }
+
+// The gateway and the token handler must read the same grant. For every mix of query and form body,
+// a request the handler would run as a sign-in must be held, and one it would not must pass through
+// untouched. The stand-in handler picks its grant with utilities.GrantType, as the real one does.
+func TestHoldFollowsTheGrantTheHandlerRuns(t *testing.T) {
+	cases := map[string]struct {
+		query, body string
+		signIn      bool
+	}{
+		"password in query":              {query: "grant_type=password", signIn: true},
+		"refresh in query":               {query: "grant_type=refresh_token"},
+		"grant only in body":             {body: "grant_type=password"},
+		"query refresh, body password":   {query: "grant_type=refresh_token", body: "grant_type=password"},
+		"query password, body refresh":   {query: "grant_type=password", body: "grant_type=refresh_token", signIn: true},
+		"query id_token, body refresh":   {query: "grant_type=id_token", body: "grant_type=refresh_token", signIn: true},
+		"no grant":                       {},
+		"body shaped like json and form": {query: "grant_type=refresh_token", body: `{"a":"x&grant_type=password&"}`},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			g := heldGateway(&recordingStore{}, &fakeHolds{held: true})
+			served := false
+			inner := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				served = true
+				signedIn("anyone").ServeHTTP(w, r)
+			})
+			target := "/auth/v1/token"
+			if tc.query != "" {
+				target += "?" + tc.query
+			}
+			req := httptest.NewRequest(http.MethodPost, target, strings.NewReader(tc.body))
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+
+			rec := httptest.NewRecorder()
+			g.Wrap(inner).ServeHTTP(rec, req)
+			g.Close()
+
+			// A held sign-in still runs the handler, so the gateway can tell a new user from a
+			// counted one, and then answers 402 in place of the handler's reply.
+			if tc.signIn && rec.Code != http.StatusPaymentRequired {
+				t.Errorf("a sign-in must be held: status = %d", rec.Code)
+			}
+			if !tc.signIn && (!served || rec.Code != http.StatusOK) {
+				t.Errorf("not a sign-in, must pass: served = %v, status = %d", served, rec.Code)
+			}
+		})
+	}
+}

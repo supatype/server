@@ -57,7 +57,7 @@ func (l *structuredLogger) NewLogEntry(r *http.Request) chimiddleware.LogEntry {
 	}
 
 	if r.URL.Path == "/token" {
-		logFields["grant_type"] = r.FormValue("grant_type")
+		logFields["grant_type"] = utilities.GrantType(r)
 	}
 
 	if reqID := utilities.GetRequestID(r.Context()); reqID != "" {

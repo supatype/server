@@ -22,6 +22,7 @@ import (
 	"github.com/supatype/server/internal/platform/controlplane"
 	"github.com/supatype/server/internal/platform/mau"
 	"github.com/supatype/server/internal/platform/robots"
+	"github.com/supatype/server/internal/utilities"
 )
 
 const (
@@ -214,7 +215,7 @@ func (g *Gateway) reportActivity(r *http.Request) {
 // the tally. A sign-in while the organisation takes no new users is the one
 // exception (signin_hold.go).
 func (g *Gateway) serveAuthAndTally(w http.ResponseWriter, r *http.Request, next http.Handler) {
-	eligible := mau.Eligible(r.Method, r.URL.Path, r.URL.Query().Get("grant_type"))
+	eligible := mau.Eligible(r.Method, r.URL.Path, utilities.GrantType(r))
 	if eligible && g.signInsHeld(r.Context()) {
 		g.serveHeldSignIn(w, r, next)
 		return

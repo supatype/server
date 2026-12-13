@@ -40,6 +40,8 @@ type Store interface {
 	PutConnection(ctx context.Context, in store.PutConnection) (*store.Connection, error)
 	DueConnections(ctx context.Context, q store.DueQuery) ([]store.ConnectionRef, error)
 	LockConnection(ctx context.Context, integration, tenant string, wait bool) (store.ConnectionLock, error)
+	MergeSessionValues(ctx context.Context, integration, tenant string, values map[string]any) error
+	ActiveTenantsHolding(ctx context.Context, integration, name, value string) ([]string, error)
 }
 
 // Manager hands out keys: stored ones, opened from the connection table, and static ones, read from

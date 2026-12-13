@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -325,4 +326,42 @@ func (h *harness) assertQuiet() {
 			}
 		}
 	}
+}
+
+// MergeSessionValues adds values to a row, as the real store does.
+func (f *fakeStore) MergeSessionValues(_ context.Context, integration, tenant string, values map[string]any) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err := f.failLocked("merge"); err != nil {
+		return err
+	}
+	r, ok := f.rows[integration+"|"+tenant]
+	if !ok {
+		return store.ErrNoConnection
+	}
+	if r.SessionValues == nil {
+		r.SessionValues = map[string]any{}
+	}
+	for name, v := range values {
+		r.SessionValues[name] = v
+	}
+	return nil
+}
+
+// ActiveTenantsHolding finds active rows holding name = value, compared as text, two at most and in
+// tenant order, as the real store does.
+func (f *fakeStore) ActiveTenantsHolding(_ context.Context, integration, name, value string) ([]string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err := f.failLocked("holding"); err != nil {
+		return nil, err
+	}
+	var tenants []string
+	for _, r := range f.rows {
+		if v, ok := r.SessionValues[name]; ok && r.Integration == integration && r.State == store.ConnectionActive && fmt.Sprint(v) == value {
+			tenants = append(tenants, r.Tenant)
+		}
+	}
+	sort.Strings(tenants)
+	return tenants[:min(len(tenants), 2)], nil
 }

@@ -1,10 +1,12 @@
 package integrations
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"strings"
 	"sync/atomic"
@@ -24,6 +26,8 @@ var errNotReady = errors.New("integrations: the connection store is not ready")
 type keyStore interface {
 	Current(ctx context.Context, integration, tenant string) (connections.Key, error)
 	ObtainOnSignIn(ctx context.Context, integration, tenant, subjectToken string) error
+	SessionValues(ctx context.Context, integration, tenant string) (map[string]any, error)
+	SaveSessionValues(ctx context.Context, integration, tenant string, values map[string]any) error
 }
 
 // callFunc sends a request to the outside service with the tenant's key (pacing.Client.Do).
@@ -98,9 +102,11 @@ func (k *SignIn) ObtainOnSignIn(ctx context.Context, integration, tenant, subjec
 	return err
 }
 
-// SessionValues makes the connection's session lookup for the claims appMetadata lacks and returns
-// the values found, keyed by their app_metadata name. It makes no call when the connection has no
-// session lookup or every named claim is already held.
+// SessionValues finds the values of the connection's session lookup and returns the ones appMetadata
+// lacks, keyed by their app_metadata name. The lookup is made when the user or the connection lacks a
+// named value, and only for what the connection lacks: a value the connection already holds goes to
+// the user from there, with no call. What the lookup finds is saved on the connection (decision 37).
+// It makes no call when the connection has no session lookup or holds every named value.
 func (k *SignIn) SessionValues(ctx context.Context, integration, tenant string, appMetadata map[string]any) (map[string]any, error) {
 	src := k.src.Load()
 	if src == nil {
@@ -110,15 +116,29 @@ func (k *SignIn) SessionValues(ctx context.Context, integration, tenant string, 
 	if !ok || conn.Session == nil {
 		return nil, nil
 	}
-	missing := missingClaims(conn.Session.Claims, appMetadata)
-	if len(missing) == 0 {
-		return nil, nil
-	}
-	_, call, ok := src.ready()
+	keys, call, ok := src.ready()
 	if !ok {
 		return nil, errNotReady
 	}
-	req := conn.Session.Request
+	stored, err := keys.SessionValues(ctx, integration, tenant)
+	if err != nil {
+		return nil, err
+	}
+	known := stored
+	if lacking := missingClaims(conn.Session.Claims, stored); len(lacking) > 0 {
+		found, err := k.lookup(ctx, call, integration, tenant, conn.Session, lacking)
+		if err != nil {
+			return nil, err
+		}
+		k.save(ctx, keys, integration, tenant, found)
+		known = mergeValues(stored, found)
+	}
+	return forUser(missingClaims(conn.Session.Claims, appMetadata), known), nil
+}
+
+// lookup makes the session request and reads the paths of the wanted values from the answer.
+func (k *SignIn) lookup(ctx context.Context, call callFunc, integration, tenant string, sess *spec.Session, wanted map[string]string) (map[string]any, error) {
+	req := sess.Request
 	if req.Method == "" {
 		req.Method = http.MethodGet
 	}
@@ -132,10 +152,40 @@ func (k *SignIn) SessionValues(ctx context.Context, integration, tenant string, 
 		return nil, fmt.Errorf("integration %s: the session lookup answered %d", integration, resp.Status)
 	}
 	var decoded any
-	if err := json.Unmarshal(resp.Body, &decoded); err != nil {
+	dec := json.NewDecoder(bytes.NewReader(resp.Body))
+	dec.UseNumber()
+	if err := dec.Decode(&decoded); err != nil {
 		return nil, fmt.Errorf("integration %s: the session lookup answer is not JSON", integration)
 	}
-	return pickClaims(missing, decoded), nil
+	return pickClaims(wanted, decoded), nil
+}
+
+// save keeps what the lookup found on the connection. A failure is logged and the sign-in carries
+// on: the user still gets the values, and the next sign-in finds the connection lacking and tries again.
+func (k *SignIn) save(ctx context.Context, keys keyStore, integration, tenant string, found map[string]any) {
+	if err := keys.SaveSessionValues(ctx, integration, tenant, found); err != nil {
+		k.log.WithFields(logrus.Fields{"integration": integration, "tenant": tenant}).
+			Warn("the session values could not be saved on the connection")
+	}
+}
+
+// mergeValues is the stored values with the found ones added.
+func mergeValues(stored, found map[string]any) map[string]any {
+	out := make(map[string]any, len(stored)+len(found))
+	maps.Copy(out, stored)
+	maps.Copy(out, found)
+	return out
+}
+
+// forUser picks the values the user lacks out of the ones known for the connection.
+func forUser(userLacks map[string]string, known map[string]any) map[string]any {
+	out := map[string]any{}
+	for name := range userLacks {
+		if v, ok := known[name]; ok && v != nil {
+			out[name] = v
+		}
+	}
+	return out
 }
 
 // missingClaims maps each named app_metadata field the user does not hold yet to the path in the

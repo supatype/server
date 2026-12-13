@@ -72,24 +72,39 @@ func New(db DB, set func() *spec.Set, schema string) *Eraser {
 // column, whose subject equals subject (and whose tenant equals tenant, for a table that names a
 // tenant column). A table that names no personal column is left alone.
 func (e *Eraser) Subject(ctx context.Context, tenant, subject string) (Report, error) {
+	return e.blankMatching(ctx, "subject", tenant, subject, func(x spec.Erasure) string { return x.Subject })
+}
+
+// SubjectFallback is Subject for an event that names no subject but carries a value of the
+// subjectFallback column (for example an email). It blanks the personal columns of every row, in
+// every table whose erasure names a subjectFallback column, where that column equals value (and the
+// tenant equals tenant, for a table that names a tenant column). A table with no subjectFallback is
+// left alone.
+func (e *Eraser) SubjectFallback(ctx context.Context, tenant, value string) (Report, error) {
+	return e.blankMatching(ctx, "subject_fallback", tenant, value, func(x spec.Erasure) string { return x.SubjectFallback })
+}
+
+// blankMatching blanks the personal columns of the rows whose column (the one matchColumn names for
+// each table, skipping tables where it is empty) equals value.
+func (e *Eraser) blankMatching(ctx context.Context, op, tenant, value string, matchColumn func(spec.Erasure) string) (Report, error) {
 	rep := Report{Tables: []TableCount{}}
 	if e.db == nil {
 		return rep, ErrUnavailable
 	}
-	if subject == "" {
+	if value == "" {
 		return rep, fmt.Errorf("%w: the subject is empty", ErrInvalid)
 	}
-	rules := e.rules(func(x spec.Erasure) bool { return x.Subject != "" && len(x.Personal) > 0 })
+	rules := e.rules(func(x spec.Erasure) bool { return matchColumn(x) != "" && len(x.Personal) > 0 })
 	for _, table := range sortedTables(rules) {
 		n, err := e.inTx(ctx, func(tx pgx.Tx) (int64, error) {
-			return e.blank(ctx, tx, table, rules[table], tenant, subject)
+			return e.blank(ctx, tx, table, rules[table], matchColumn(rules[table]), tenant, value)
 		})
 		if err != nil {
 			return rep, fmt.Errorf("erasure: table %s: %w", table, err)
 		}
 		rep.Tables = append(rep.Tables, TableCount{Table: table, Rows: n})
 	}
-	e.logReport("subject", rep)
+	e.logReport(op, rep)
 	return rep, nil
 }
 

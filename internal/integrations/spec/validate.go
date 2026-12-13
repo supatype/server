@@ -3,6 +3,7 @@ package spec
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -72,7 +73,7 @@ func (it Integration) Validate(name string) error {
 	add(it.Events.validate())
 	add(it.validateEventTenant())
 	add(it.Connection.validate())
-	add(validateErasureRules(it.Erasure))
+	add(it.validateErasure())
 	return errors.Join(errs...)
 }
 
@@ -274,16 +275,40 @@ func (s *Session) validate() error {
 	return nil
 }
 
-func validateErasureRules(rules map[string]ErasureRule) error {
-	for topic, r := range rules {
-		set := 0
-		for _, on := range []bool{r.EraseSubject != "", r.EraseTenant, r.RemoveConnection} {
-			if on {
-				set++
-			}
+// validateErasure checks every erasure rule, in topic order. A rule on an integration whose event
+// tenant is unsigned must name the tenant's path in the signed body (contract decision 38).
+func (it Integration) validateErasure() error {
+	unsigned := it.Events != nil && it.Events.Tenant != nil && it.Events.Tenant.Unsigned
+	var errs []error
+	for _, topic := range slices.Sorted(maps.Keys(it.Erasure)) {
+		errs = append(errs, it.Erasure[topic].validate(topic, unsigned))
+	}
+	return errors.Join(errs...)
+}
+
+func (r ErasureRule) validate(topic string, unsigned bool) error {
+	set := 0
+	for _, on := range []bool{r.EraseSubject != "", r.EraseTenant, r.RemoveConnection} {
+		if on {
+			set++
 		}
-		if set != 1 {
-			return fmt.Errorf("erasure %q sets %d operations, want exactly one", topic, set)
+	}
+	switch {
+	case set != 1:
+		return fmt.Errorf("erasure %q sets %d operations, want exactly one", topic, set)
+	case r.EraseSubjectFallback != "" && r.EraseSubject == "":
+		return fmt.Errorf("erasure %q: eraseSubjectFallback needs eraseSubject", topic)
+	case r.Tenant != nil && r.Tenant.Body == "":
+		return fmt.Errorf("erasure %q: tenant.body is empty, it must be a path in the body", topic)
+	case unsigned && r.Tenant == nil:
+		return fmt.Errorf("erasure %q needs tenant.body: this integration reads its tenant from a header the signature does not cover", topic)
+	}
+	for _, list := range []struct {
+		name  string
+		paths []string
+	}{{"requires", r.Requires}, {"forbids", r.Forbids}} {
+		if slices.Contains(list.paths, "") {
+			return fmt.Errorf("erasure %q: %s has an empty path", topic, list.name)
 		}
 	}
 	return nil
@@ -308,6 +333,9 @@ func (s Source) Validate(table string) error {
 		if err := validateListing("firstCopy", fc.Request, fc.Items, fc.Page); err != nil {
 			return err
 		}
+	}
+	if err := s.validateSessionColumns(); err != nil {
+		return err
 	}
 	return s.Changes.validate()
 }

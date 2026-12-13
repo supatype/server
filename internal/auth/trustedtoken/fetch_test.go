@@ -117,3 +117,22 @@ func TestRedirectsAreReCheckedAndLimited(t *testing.T) {
 	via := make([]*http.Request, maxRedirects+1)
 	require.Error(t, checkRedirect(next, via))
 }
+
+func TestFetchKeySetFailsTheSameWayWhenTheRequestCannotBeSent(t *testing.T) {
+	// A public address given as a literal needs no lookup, and a cancelled context stops the request
+	// before any connection is attempted.
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err := FetchKeySet(cancelled, "https://8.8.8.8/jwks.json")
+	require.ErrorIs(t, err, errFetchFailed, "a request that cannot be sent gives the generic error")
+
+	var missing context.Context
+	_, err = FetchKeySet(missing, "https://8.8.8.8/jwks.json")
+	require.ErrorIs(t, err, errFetchFailed, "a request that cannot be built gives the generic error")
+}
+
+func TestRedirectToAPublicHttpsAddressIsFollowed(t *testing.T) {
+	next, err := http.NewRequest(http.MethodGet, "https://8.8.8.8/jwks.json", nil)
+	require.NoError(t, err)
+	require.NoError(t, checkRedirect(next, make([]*http.Request, maxRedirects)))
+}

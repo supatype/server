@@ -343,3 +343,38 @@ func TestKeyCacheSharesOneFetchBetweenCallersOfOneAddress(t *testing.T) {
 	}
 	require.Equal(t, int32(1), fetcher.calls[address].Load(), "concurrent callers share one fetch")
 }
+
+func TestVerifyRefusesAKeyOfAnotherTypeThanTheEntryAlgorithm(t *testing.T) {
+	rsaPriv, ecPriv, edPriv := rsaKey(t), ecKey(t, elliptic.P256()), edKey(t)
+	cases := map[string]struct {
+		public any
+		alg    string
+		method jwt.SigningMethod
+		signer any
+	}{
+		"ecdsa key for an RS256 entry":   {&ecPriv.PublicKey, "RS256", jwt.SigningMethodRS256, rsaPriv},
+		"ed25519 key for an ES256 entry": {edPriv.Public(), "ES256", jwt.SigningMethodES256, ecPriv},
+		"ed25519 key for an RS256 entry": {edPriv.Public(), "RS256", jwt.SigningMethodRS256, rsaPriv},
+		"rsa key for an EdDSA entry":     {&rsaPriv.PublicKey, "EdDSA", jwt.SigningMethodEdDSA, edPriv},
+	}
+	for name, tc := range cases {
+		keys := &fakeKeys{body: keySetBody(t, publicJWK(t, tc.public, "k1", ""))}
+		v := verifierWith(keys, &testClock{testNow}, jwksEntry(tc.alg))
+		tok := signWith(t, tc.method, tc.signer, goodClaims(), map[string]any{"kid": "k1"})
+		_, err := v.Verify(context.Background(), tok)
+		require.Equal(t, ReasonKey, reasonOf(t, err), name)
+	}
+}
+
+func TestKeyCacheDefaultsToTheRealFetcherAndClock(t *testing.T) {
+	cache := NewKeyCache(nil, nil)
+	require.NotNil(t, cache.fetch)
+	require.NotNil(t, cache.now)
+	require.WithinDuration(t, time.Now(), cache.now(), time.Minute)
+
+	v := NewVerifier(conf.TrustedTokenIssuers{secretEntry()}, nil, nil)
+	require.NotNil(t, v.keys)
+	require.NotNil(t, v.now)
+	require.WithinDuration(t, time.Now(), v.now(), time.Minute)
+	require.Len(t, v.entries, 1)
+}

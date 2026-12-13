@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -46,13 +47,14 @@ const (
 		   set due_at = now(), attempts = 0, updated_at = now()
 		 where integrations.sync_state.status = 'due' and integrations.sync_state.due_at > now()`
 
-	// claimSyncSQL picks the first due row of each tenant that has no copy running, and marks it
-	// running. A running row not touched for a lease is a copy whose worker died: it is due again.
-	// Callers hold the leader lock, so no row locks are needed.
-	claimSyncSQL = `with picked as (
+	// claimTemplate picks the first due row of each tenant that has no sync running (of any phase), and
+	// marks it running. A running row not touched for a lease is a sync whose worker died: it is due
+	// again. Callers hold the leader lock, so no row locks are needed. {phase} is the filter on the
+	// phase: the first copy, or the periodic phases (ClaimPhases).
+	claimTemplate = `with picked as (
 		select distinct on (s.integration, s.tenant) s.integration, s.tenant, s.source_table, s.phase
 		  from integrations.sync_state s
-		 where s.phase = 'first_copy'
+		 where {phase}
 		   and ((s.status = 'due' and s.due_at <= now())
 		     or (s.status = 'running' and s.updated_at < now() - make_interval(secs => $2)))
 		   and not exists (
@@ -81,6 +83,11 @@ const (
 		where integration = $1 and tenant = $2 and source_table = $3 and phase = $4 and status = 'running'`
 )
 
+var (
+	claimSyncSQL   = strings.Replace(claimTemplate, "{phase}", "s.phase = 'first_copy'", 1)
+	claimPhasesSQL = strings.Replace(claimTemplate, "{phase}", "s.phase = any($3::text[])", 1)
+)
+
 // EnsureSyncState makes the first copy of tables due now for a tenant that just got a connection.
 func (s *Store) EnsureSyncState(ctx context.Context, integration, tenant string, tables []string) error {
 	return ensureSync(ctx, s.pool, integration, tenant, tables)
@@ -99,7 +106,12 @@ func (s *Store) ClaimSync(ctx context.Context, limit int, lease time.Duration) (
 }
 
 func claimSync(ctx context.Context, q querier, limit int, lease time.Duration) ([]SyncRow, error) {
-	rows, err := q.Query(ctx, claimSyncSQL, limit, lease.Seconds())
+	return claimRows(ctx, q, claimSyncSQL, limit, lease.Seconds())
+}
+
+// claimRows runs a claim statement and reads the rows it took.
+func claimRows(ctx context.Context, q querier, sql string, args ...any) ([]SyncRow, error) {
+	rows, err := q.Query(ctx, sql, args...)
 	if err != nil {
 		return nil, fmt.Errorf("integrations store: claim sync: %w", err)
 	}

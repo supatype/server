@@ -147,6 +147,15 @@ type RouteManifest struct {
 	// interval or a cron expression, written by `supatype push` from `schedules` in the project
 	// config. The server keeps the clock (internal/schedules). A manifest without the key has no jobs.
 	Schedules map[string]schedspec.Schedule `json:"schedules,omitempty"`
+
+	// SiteRebuild maps table name -> what a committed change on it does to the project's static sites,
+	// written by `supatype push` from each model's `site` option. An absent or empty map means no model
+	// rebuilds. A server from before it ignores the unknown key.
+	SiteRebuild map[string]TableSiteRebuild `json:"site_rebuild,omitempty"`
+
+	// SiteRebuildTarget is where a rebuild request goes (the user's CI or a webhook), written by
+	// `supatype push`. It names secrets and never carries one. Nil means no target.
+	SiteRebuildTarget *SiteRebuildTarget `json:"site_rebuild_target,omitempty"`
 }
 
 // SiteRef names the deployment a project's site is served from. Token is the bearer the gateway
@@ -160,6 +169,9 @@ type SiteRef struct {
 	// MaxBytes is the plan's byte cap for the site, which the syncer refuses a deployment over. Zero
 	// means the pointer carries none and the syncer's own fallback applies.
 	MaxBytes int64 `json:"max_bytes,omitempty"`
+	// RebuildID is the content rebuild request this deployment answers, when a rebuild asked for it.
+	// The gateway marks that request deployed once it serves this version. A rollback carries none.
+	RebuildID string `json:"rebuild_id,omitempty"`
 }
 
 // TableCache is what one table's schema permits. See RouteManifest.Cache.
@@ -341,6 +353,8 @@ func CloneRouteManifest(m *RouteManifest) *RouteManifest {
 	cm.Sources = spec.CloneSources(m.Sources)
 	cm.Erasure = spec.CloneErasures(m.Erasure)
 	cm.Schedules = schedspec.CloneSchedules(m.Schedules)
+	cm.SiteRebuild = cloneSiteRebuild(m.SiteRebuild)
+	cm.SiteRebuildTarget = cloneSiteRebuildTarget(m.SiteRebuildTarget)
 	// A copy, so one tenant's reload cannot write into another's.
 	cm.Services = maps.Clone(m.Services)
 	return &cm
@@ -442,6 +456,7 @@ func MergeRouteManifest(base, overlay *RouteManifest) {
 	mergeAppMCP(base, overlay)
 	mergeIntegrations(base, overlay)
 	mergeSchedules(base, overlay)
+	mergeSiteRebuild(base, overlay)
 	// Wholesale: a limit the control plane dropped has to stop applying, which a per-field merge
 	// would not do.
 	if overlay.Limits != nil {

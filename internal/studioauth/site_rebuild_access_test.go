@@ -1,0 +1,70 @@
+package studioauth
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	jwt "github.com/golang-jwt/jwt/v5"
+)
+
+// Who may do what to content rebuilds, per role of the shared matrix: reading needs read, "Rebuild
+// now" needs deploy or write (decided 2026-12-13), and test and resume need deploy.
+func TestSiteRebuildAccessFollowsTheRoleMatrix(t *testing.T) {
+	token := signClaims(jwt.MapClaims{"sub": "user-1", "exp": time.Now().Add(time.Hour).Unix()})
+	type allowed struct{ read, now, deploy, service bool }
+	for role, want := range map[string]allowed{
+		"admin":     {true, true, true, false},
+		"developer": {true, true, true, false},
+		"editor":    {true, true, false, false},
+		"viewer":    {true, false, false, false},
+		"unknown":   {false, false, false, false},
+	} {
+		cfg := Config{
+			JWTSecret:      testSecret,
+			ServiceRoleKey: "service-role-key",
+			AdminRoles:     DefaultAdminRoles,
+			StudioRole:     func(string) (string, bool) { return role, true },
+		}
+		for need, wantOK := range map[SiteRebuildNeed]bool{RebuildRead: want.read, RebuildNow: want.now, RebuildDeploy: want.deploy, RebuildServiceOnly: want.service} {
+			req := httptest.NewRequest(http.MethodGet, "/admin/site-rebuilds", nil)
+			req.Header.Set("Authorization", "Bearer "+token)
+			rec := httptest.NewRecorder()
+			who, got := SiteRebuildAccess(cfg)(rec, req, need)
+			if got != wantOK {
+				t.Errorf("%s need %d: allowed = %v, want %v", role, need, got, wantOK)
+			}
+			if got && who != "user-1" {
+				t.Errorf("%s need %d: who = %q, want the Studio user id", role, need, who)
+			}
+			if !got && rec.Code != http.StatusForbidden {
+				t.Errorf("%s need %d: refusal status = %d, want 403", role, need, rec.Code)
+			}
+		}
+	}
+}
+
+func TestSiteRebuildAccessAdmitsTheServiceRoleKeyForEveryNeedAndNothingLikeIt(t *testing.T) {
+	cfg := Config{JWTSecret: testSecret, ServiceRoleKey: "service-role-key", AdminRoles: DefaultAdminRoles}
+	for _, need := range []SiteRebuildNeed{RebuildRead, RebuildNow, RebuildDeploy, RebuildServiceOnly} {
+		for bearer, want := range map[string]bool{"service-role-key": true, "service-role-key2": false, "": false} {
+			req := httptest.NewRequest(http.MethodPost, "/admin/site-rebuilds", nil)
+			if bearer != "" {
+				req.Header.Set("Authorization", "Bearer "+bearer)
+			}
+			who, got := SiteRebuildAccess(cfg)(httptest.NewRecorder(), req, need)
+			if got != want {
+				t.Errorf("need %d bearer %q: allowed = %v, want %v", need, bearer, got, want)
+			}
+			if got && who != SiteRebuildCLI {
+				t.Errorf("who = %q, want %q", who, SiteRebuildCLI)
+			}
+		}
+	}
+	req := httptest.NewRequest(http.MethodPost, "/admin/site-rebuilds", nil)
+	req.Header.Set("Authorization", "Bearer ")
+	if _, ok := SiteRebuildAccess(Config{JWTSecret: testSecret})(httptest.NewRecorder(), req, RebuildRead); ok {
+		t.Error("an empty bearer must not match an unset key")
+	}
+}

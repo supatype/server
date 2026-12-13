@@ -1,0 +1,61 @@
+package studioauth
+
+import "net/http"
+
+// SiteRebuildNeed is what a call on the content rebuild API needs.
+type SiteRebuildNeed int
+
+const (
+	// RebuildRead lists and reads rebuilds: any role that may read content.
+	RebuildRead SiteRebuildNeed = iota
+	// RebuildNow presses "Rebuild now": a role that may deploy or write, since editors write the
+	// content they want to see live. The hourly limit and the one-in-flight rule bound the cost.
+	RebuildNow
+	// RebuildDeploy tests the target and resumes a paused trigger, which stay with deploy as
+	// setting up a target does.
+	RebuildDeploy
+	// RebuildServiceOnly reports a deployment live. Only the project's own control plane does it.
+	RebuildServiceOnly
+)
+
+// SiteRebuildCLI is who a caller is when the project's service role key admitted them: the CLI or the
+// control plane acting for it, neither of which names a person.
+const SiteRebuildCLI = "cli"
+
+// SiteRebuildAccess admits a caller to the content rebuild API and says who they are: the Studio
+// user's id, or SiteRebuildCLI for the service role key. The service role key is admitted for every
+// need; the Cloud control plane checks the member's role itself and then calls as the project.
+func SiteRebuildAccess(c Config) func(w http.ResponseWriter, req *http.Request, need SiteRebuildNeed) (string, bool) {
+	return func(w http.ResponseWriter, req *http.Request, need SiteRebuildNeed) (string, bool) {
+		if isServiceRole(req, c) {
+			return SiteRebuildCLI, true
+		}
+		if need == RebuildServiceOnly {
+			WriteErrorBody(w, http.StatusForbidden, "only the project's service role key may report a deployment")
+			return "", false
+		}
+		result := ResolveAccess(req, c)
+		if !result.Allowed {
+			writeRefusal(w, result)
+			return "", false
+		}
+		if !rebuildPermitted(permissionsOf(result), need) {
+			WriteErrorBody(w, http.StatusForbidden, "Studio role \""+result.Role+"\" cannot do this to content rebuilds")
+			return "", false
+		}
+		return result.Sub, true
+	}
+}
+
+// rebuildPermitted is whether a role's permissions cover a need.
+func rebuildPermitted(perms StudioPermissions, need SiteRebuildNeed) bool {
+	switch need {
+	case RebuildRead:
+		return perms.Read
+	case RebuildNow:
+		return perms.Deploy || perms.Write
+	case RebuildDeploy:
+		return perms.Deploy
+	}
+	return false
+}

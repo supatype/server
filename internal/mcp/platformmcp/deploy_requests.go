@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 )
 
@@ -42,18 +43,74 @@ func applyRequest(in planInput) (deployRequest, error) {
 }
 
 func functionSourceRequest(in functionSourceInput) (deployRequest, error) {
-	name := strings.TrimSpace(in.Name)
-	if !plainIdentifier.MatchString(name) {
-		return deployRequest{}, errors.New("name is required: the function's name, letters, digits, dash and underscore only")
+	name, err := functionNameOf(in.Name)
+	if err != nil {
+		return deployRequest{}, err
 	}
 	version := in.Version
 	if version == "" {
 		version = "live"
 	}
-	if version != "live" && version != "previous" {
-		return deployRequest{}, errors.New("version must be live or previous")
+	if version != "live" && version != "previous" && !isKeptVersion(version) {
+		return deployRequest{}, errors.New("version must be live, previous, or a kept version number such as 3 (list_function_versions returns them)")
 	}
 	return deployRequest{method: http.MethodGet, path: "/functions/" + url.PathEscape(name) + "/source", query: url.Values{"version": {version}}}, nil
+}
+
+// maxKeptVersion is the largest version number the control plane takes (MAX_VERSION in
+// src/services/edge-functions/function-versions-sql.ts in the cloud repo); a larger one is refused here.
+const maxKeptVersion = 999_999_999
+
+// isKeptVersion is whether text is a version number as the control plane reads one: 1 to maxKeptVersion
+// in plain digits, so 0, 1e3, 0x10, +3 and 03 are refused here.
+func isKeptVersion(text string) bool {
+	n, err := strconv.Atoi(text)
+	return err == nil && n >= 1 && n <= maxKeptVersion && strconv.Itoa(n) == text
+}
+
+// functionNameOf is the function name a call names, once it is plain enough to be one path segment.
+func functionNameOf(name string) (string, error) {
+	name = strings.TrimSpace(name)
+	if !plainIdentifier.MatchString(name) {
+		return "", errors.New("name is required: the function's name, letters, digits, dash and underscore only")
+	}
+	return name, nil
+}
+
+func functionVersionsRequest(in functionVersionsInput) (deployRequest, error) {
+	name, err := functionNameOf(in.Name)
+	if err != nil {
+		return deployRequest{}, err
+	}
+	return deployRequest{method: http.MethodGet, path: "/functions/" + url.PathEscape(name) + "/versions"}, nil
+}
+
+// functionsRollbackBody is what rollback_functions sends: a function and a kept version, or a plan id.
+type functionsRollbackBody struct {
+	Name    string `json:"name,omitempty"`
+	Version int    `json:"version,omitempty"`
+	Plan    string `json:"plan,omitempty"`
+}
+
+func rollbackFunctionsRequest(in rollbackFunctionsInput) (deployRequest, error) {
+	asksForVersion := in.Name != "" || in.Version != 0
+	if asksForVersion == (in.Plan != "") {
+		return deployRequest{}, errors.New("send either name and version (to plan the rollback) or plan (a plan id to apply once approved), not both and not neither")
+	}
+	if in.Plan != "" {
+		if err := planIDOf(in.Plan); err != nil {
+			return deployRequest{}, err
+		}
+		return deployRequest{method: http.MethodPost, path: "/functions/rollback", body: functionsRollbackBody{Plan: in.Plan}}, nil
+	}
+	name, err := functionNameOf(in.Name)
+	if err != nil {
+		return deployRequest{}, err
+	}
+	if in.Version < 1 || in.Version > maxKeptVersion {
+		return deployRequest{}, errors.New("version is required: a kept version number from list_function_versions, from 1 to 999999999")
+	}
+	return deployRequest{method: http.MethodPost, path: "/functions/rollback", body: functionsRollbackBody{Name: name, Version: in.Version}}, nil
 }
 
 func deployFunctionsRequest(in deployFunctionsInput) (deployRequest, error) {
@@ -82,7 +139,7 @@ func getPlanRequest(in planInput) (deployRequest, error) {
 // planIDOf refuses a plan id that is not one segment of plain characters, before it is placed in a path.
 func planIDOf(id string) error {
 	if !plainIdentifier.MatchString(id) {
-		return errors.New("plan is required: the plan id that plan_schema_change or deploy_functions returned")
+		return errors.New("plan is required: the plan id that plan_schema_change, deploy_functions or rollback_functions returned")
 	}
 	return nil
 }

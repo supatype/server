@@ -5,13 +5,16 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/url"
 	"sort"
 	"strconv"
 	"time"
 
 	"github.com/gofrs/uuid"
 
+	"github.com/supatype/server/internal/config"
 	"github.com/supatype/server/internal/outbound"
+	"github.com/supatype/server/internal/proxy"
 	"github.com/supatype/server/internal/studioauth"
 	"github.com/supatype/server/internal/utilities"
 )
@@ -69,9 +72,14 @@ func (s *Service) admit(w http.ResponseWriter) *Store {
 	return st
 }
 
+// targetView is what the state says of the target: its kind, and a GitHub repo or a webhook host.
+// Never a webhook's full URL, which may be the secret. A URL held in the environment shows the
+// variable's name.
 type targetView struct {
-	Kind string `json:"kind"`
-	Repo string `json:"repo,omitempty"`
+	Kind   string `json:"kind"`
+	Repo   string `json:"repo,omitempty"`
+	Host   string `json:"host,omitempty"`
+	URLEnv string `json:"urlEnv,omitempty"`
 }
 
 type stateView struct {
@@ -82,14 +90,13 @@ type stateView struct {
 	LimitPerHour  int         `json:"limitPerHour"`
 }
 
-// stateOf is what the list route says about the trigger. The target is its kind and repo, never a URL
-// or a secret name.
+// stateOf is what the list route says about the trigger.
 func (s *Service) stateOf(ctx context.Context, st *Store) (stateView, error) {
 	state, err := st.LoadState(ctx)
 	m := s.manifest()
 	view := stateView{Watching: []string{}, Paused: state.PausedAt != nil, NextVisibleAt: state.NextVisibleAt, LimitPerHour: m.Limits.SiteRebuildLimit()}
 	if t := m.SiteRebuildTarget; t != nil {
-		view.Target = &targetView{Kind: t.Kind, Repo: t.Repo}
+		view.Target = viewOfTarget(t)
 	}
 	for _, entry := range m.SiteRebuild {
 		view.Watching = append(view.Watching, entry.Model)
@@ -226,4 +233,22 @@ func (s *Service) deployed(w http.ResponseWriter, r *http.Request, _ string) {
 	}
 	row, err := st.MarkDeployed(r.Context(), id, body.Version, s.now())
 	s.answerRow(w, http.StatusOK, row, err)
+}
+
+// viewOfTarget keeps the host of a webhook and drops the rest of its address. A URL held in the
+// environment is shown by the variable's name, and by its host when the variable is set.
+func viewOfTarget(t *proxy.SiteRebuildTarget) *targetView {
+	view := &targetView{Kind: t.Kind, Repo: t.Repo}
+	if t.Kind != proxy.SiteRebuildWebhook {
+		return view
+	}
+	if t.URLEnv != nil {
+		view.URLEnv = t.URLEnv.Env
+	}
+	if address, err := t.WebhookURL(config.IntegrationSecret); err == nil {
+		if u, perr := url.Parse(address); perr == nil {
+			view.Host = u.Host
+		}
+	}
+	return view
 }

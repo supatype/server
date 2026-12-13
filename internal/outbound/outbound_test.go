@@ -306,3 +306,59 @@ func TestControlPlaneAnAnswerItCannotReadIsRetried(t *testing.T) {
 		t.Errorf("result = %+v", got)
 	}
 }
+
+func envURLTarget(name string) func() *proxy.SiteRebuildTarget {
+	return func() *proxy.SiteRebuildTarget {
+		return &proxy.SiteRebuildTarget{Kind: proxy.SiteRebuildWebhook, URLEnv: &proxy.EnvRef{Env: name}, Secret: &proxy.EnvRef{Env: "HOOK"}}
+	}
+}
+
+func TestAWebhookURLNamedByEnvIsReadAtSendTime(t *testing.T) {
+	f := loadFixture(t)
+	var got captured
+	srv := httptest.NewServer(got.handler(http.StatusOK))
+	defer srv.Close()
+	values := map[string]string{"HOOK": f.Secret, "BUILD_HOOK": srv.URL + "/build/abc"}
+	d := &Direct{Target: envURLTarget("BUILD_HOOK"), AllowPrivate: true, Secret: func(name string) (string, bool) { v, ok := values[name]; return v, ok }}
+	if res := d.Send(context.Background(), Delivery{ID: f.ID, Attempt: 1, Body: []byte(`{}`)}); res.Outcome != Delivered {
+		t.Fatalf("result = %+v", res)
+	}
+	if got.reqs[0].URL.Path != "/build/abc" {
+		t.Errorf("path = %s", got.reqs[0].URL.Path)
+	}
+	values["BUILD_HOOK"] = srv.URL + "/build/rotated"
+	d.Send(context.Background(), Delivery{ID: f.ID, Attempt: 2, Body: []byte(`{}`)})
+	if got.reqs[1].URL.Path != "/build/rotated" {
+		t.Errorf("a rotated URL was not read again: %s", got.reqs[1].URL.Path)
+	}
+}
+
+func TestAnUnsetURLEnvIsFinalNamesTheVariableAndSendsNothing(t *testing.T) {
+	var hit bool
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { hit = true }))
+	defer srv.Close()
+	d := &Direct{Target: envURLTarget("BUILD_HOOK"), AllowPrivate: true, Secret: secrets(map[string]string{"HOOK": loadFixture(t).Secret})}
+	got := d.Send(context.Background(), Delivery{ID: "i", Attempt: 1, Body: []byte(`{}`)})
+	if got.Outcome != Final || hit || got.Reason != "the secret BUILD_HOOK is not set" {
+		t.Errorf("result = %+v, reached = %v", got, hit)
+	}
+}
+
+func TestAResolvedURLStillMeetsTheHTTPSRuleAndTheAddressGuardAndIsNeverQuoted(t *testing.T) {
+	secret := "https-only-secret-path"
+	f := loadFixture(t)
+	values := map[string]string{"HOOK": f.Secret, "BUILD_HOOK": "http://example.com/" + secret}
+	d := &Direct{Target: envURLTarget("BUILD_HOOK"), Secret: func(n string) (string, bool) { v, ok := values[n]; return v, ok }}
+	got := d.Send(context.Background(), Delivery{ID: "i", Body: []byte(`{}`)})
+	if got.Outcome != Final || !strings.Contains(got.Reason, "https") || strings.Contains(got.Reason, secret) {
+		t.Errorf("http result = %+v", got)
+	}
+	var hit bool
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { hit = true }))
+	defer srv.Close()
+	values["BUILD_HOOK"] = srv.URL + "/" + secret
+	got = d.Send(context.Background(), Delivery{ID: "i", Body: []byte(`{}`)})
+	if got.Outcome != Final || hit || strings.Contains(got.Reason, secret) || strings.Contains(got.Reason, srv.URL) {
+		t.Errorf("private address result = %+v, reached = %v", got, hit)
+	}
+}

@@ -48,7 +48,7 @@ func (s *Service) targetHash() string {
 	if t == nil {
 		return hashOf("none")
 	}
-	return hashOf(fmt.Sprintf("%s|%s|%s|%s|%s|%s", t.Kind, t.Repo, t.Event, t.URL, envName(t.Token), envName(t.Secret)))
+	return hashOf(fmt.Sprintf("%s|%s|%s|%s|%s|%s|%s", t.Kind, t.Repo, t.Event, t.URL, envName(t.URLEnv), envName(t.Token), envName(t.Secret)))
 }
 
 func envName(ref *proxy.EnvRef) string {

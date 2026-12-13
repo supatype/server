@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 )
 
@@ -100,8 +101,11 @@ type SiteRebuildTarget struct {
 	Event string `json:"event,omitempty"`
 	// Token is the fine-grained GitHub token's secret name.
 	Token *EnvRef `json:"token,omitempty"`
-	// URL is the https address a webhook target receives the request at.
-	URL string `json:"url,omitempty"`
+	// URL is the https address a webhook target receives the request at. Empty when URLEnv names it.
+	URL string
+	// URLEnv names the variable the address is read from, for a build hook whose URL is itself the
+	// secret. In JSON it is the url key as { "env": NAME }, where a literal address is a string.
+	URLEnv *EnvRef
 	// Secret is the Standard Webhooks secret's name (whsec_<base64>), for a webhook target.
 	Secret *EnvRef `json:"secret,omitempty"`
 }
@@ -131,6 +135,10 @@ func cloneSiteRebuildTarget(t *SiteRebuildTarget) *SiteRebuildTarget {
 		secret := *t.Secret
 		c.Secret = &secret
 	}
+	if t.URLEnv != nil {
+		urlEnv := *t.URLEnv
+		c.URLEnv = &urlEnv
+	}
 	return &c
 }
 
@@ -144,4 +152,66 @@ func mergeSiteRebuild(base, overlay *RouteManifest) {
 	if overlay.SiteRebuildTarget != nil {
 		base.SiteRebuildTarget = cloneSiteRebuildTarget(overlay.SiteRebuildTarget)
 	}
+}
+
+// siteRebuildTargetWire is SiteRebuildTarget as JSON: `url` is a string, or { "env": NAME }.
+type siteRebuildTargetWire struct {
+	Kind   string          `json:"kind"`
+	Repo   string          `json:"repo,omitempty"`
+	Event  string          `json:"event,omitempty"`
+	Token  *EnvRef         `json:"token,omitempty"`
+	URL    json.RawMessage `json:"url,omitempty"`
+	Secret *EnvRef         `json:"secret,omitempty"`
+}
+
+// MarshalJSON writes the url key as a string, or as { "env": NAME } when the address is read from the environment.
+func (t SiteRebuildTarget) MarshalJSON() ([]byte, error) {
+	wire := siteRebuildTargetWire{Kind: t.Kind, Repo: t.Repo, Event: t.Event, Token: t.Token, Secret: t.Secret}
+	var err error
+	switch {
+	case t.URLEnv != nil:
+		wire.URL, err = json.Marshal(t.URLEnv)
+	case t.URL != "":
+		wire.URL, err = json.Marshal(t.URL)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(wire)
+}
+
+// UnmarshalJSON reads the url key as a string or as { "env": NAME } and refuses anything else.
+func (t *SiteRebuildTarget) UnmarshalJSON(data []byte) error {
+	var wire siteRebuildTargetWire
+	if err := json.Unmarshal(data, &wire); err != nil {
+		return err
+	}
+	*t = SiteRebuildTarget{Kind: wire.Kind, Repo: wire.Repo, Event: wire.Event, Token: wire.Token, Secret: wire.Secret}
+	if len(wire.URL) == 0 || string(wire.URL) == "null" {
+		return nil
+	}
+	if wire.URL[0] == '"' {
+		return json.Unmarshal(wire.URL, &t.URL)
+	}
+	var ref EnvRef
+	dec := json.NewDecoder(bytes.NewReader(wire.URL))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&ref); err != nil || ref.Env == "" {
+		return errors.New("site_rebuild_target.url must be a string or { \"env\": NAME }")
+	}
+	t.URLEnv = &ref
+	return nil
+}
+
+// WebhookURL is the address a webhook target posts to: the literal one, or what the variable URLEnv
+// names holds right now. The error names the variable, never a value.
+func (t *SiteRebuildTarget) WebhookURL(read func(name string) (string, bool)) (string, error) {
+	if t.URLEnv == nil {
+		return t.URL, nil
+	}
+	value, ok := read(t.URLEnv.Env)
+	if !ok {
+		return "", fmt.Errorf("the secret %s is not set", t.URLEnv.Env)
+	}
+	return value, nil
 }

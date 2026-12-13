@@ -79,15 +79,18 @@ func (d *Direct) client() *http.Client {
 	return netguard.Client(AttemptTimeout, d.AllowPrivate)
 }
 
+func (d *Direct) reader() func(string) (string, bool) {
+	if d.Secret != nil {
+		return d.Secret
+	}
+	return config.IntegrationSecret
+}
+
 func (d *Direct) secret(ref *proxy.EnvRef) (string, error) {
 	if ref == nil || ref.Env == "" {
 		return "", errors.New("the target names no secret")
 	}
-	read := d.Secret
-	if read == nil {
-		read = config.IntegrationSecret
-	}
-	value, ok := read(ref.Env)
+	value, ok := d.reader()(ref.Env)
 	if !ok {
 		return "", fmt.Errorf("the secret %s is not set", ref.Env)
 	}
@@ -139,7 +142,13 @@ func (d *Direct) githubRequest(ctx context.Context, t *proxy.SiteRebuildTarget, 
 }
 
 func (d *Direct) webhookRequest(ctx context.Context, t *proxy.SiteRebuildTarget, del Delivery) (*http.Request, error) {
-	if err := d.checkWebhookURL(t.URL); err != nil {
+	// The address is read now and judged now, whether it was written in the config or held in the
+	// environment. It is never put in an error, since a build hook URL is itself the secret.
+	address, err := t.WebhookURL(d.reader())
+	if err != nil {
+		return nil, err
+	}
+	if err := d.checkWebhookURL(address); err != nil {
 		return nil, err
 	}
 	secret, err := d.secret(t.Secret)
@@ -154,9 +163,9 @@ func (d *Direct) webhookRequest(ctx context.Context, t *proxy.SiteRebuildTarget,
 	if err != nil {
 		return nil, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, t.URL, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, address, bytes.NewReader(body))
 	if err != nil {
-		return nil, err
+		return nil, errors.New("the webhook request could not be built")
 	}
 	stamp := d.now().Unix()
 	req.Header.Set("webhook-id", del.ID)

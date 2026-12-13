@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/supatype/server/internal/outbound"
+	"github.com/supatype/server/internal/proxy"
 	"github.com/supatype/server/internal/studioauth"
 )
 
@@ -264,4 +265,39 @@ func TestMarkDeployedIgnoresAnIDItHasNoRowFor(t *testing.T) {
 	a.svc.MarkDeployed(context.Background(), "0f9c2c1e-6a1b-4f43-9d1e-2b6f3c1d8a77", "v1")
 	a.svc.MarkDeployed(context.Background(), "not-a-uuid", "v1")
 	New(Deps{}).MarkDeployed(context.Background(), "x", "v1")
+}
+
+func TestListShowsAWebhookTargetsHostAndNeverItsURL(t *testing.T) {
+	secretPath := "/build/hook-secret-1234"
+	a := newAPIRig(t)
+	a.manifest.SiteRebuildTarget = &proxy.SiteRebuildTarget{Kind: proxy.SiteRebuildWebhook, URL: "https://api.netlify.com" + secretPath + "?trigger=x", Secret: &proxy.EnvRef{Env: "HOOK"}}
+	raw := a.listBody(t)
+	if !strings.Contains(raw, `"host":"api.netlify.com"`) || strings.Contains(raw, "hook-secret-1234") || strings.Contains(raw, "trigger=x") {
+		t.Errorf("literal URL: %s", raw)
+	}
+}
+
+func TestListShowsAnEnvURLAsItsVariableNameAndTheResolvedHostOnly(t *testing.T) {
+	a := newAPIRig(t)
+	a.manifest.SiteRebuildTarget = &proxy.SiteRebuildTarget{Kind: proxy.SiteRebuildWebhook, URLEnv: &proxy.EnvRef{Env: "BUILD_HOOK"}, Secret: &proxy.EnvRef{Env: "HOOK"}}
+	unset := a.listBody(t)
+	if !strings.Contains(unset, `"urlEnv":"BUILD_HOOK"`) || strings.Contains(unset, `"host"`) {
+		t.Errorf("unset: %s", unset)
+	}
+	t.Setenv("SUPATYPE_INTEGRATION_BUILD_HOOK", "https://api.vercel.com/v1/integrations/deploy/prj_1/secretpart")
+	set := a.listBody(t)
+	if !strings.Contains(set, `"host":"api.vercel.com"`) || !strings.Contains(set, `"urlEnv":"BUILD_HOOK"`) || strings.Contains(set, "secretpart") || strings.Contains(set, "prj_1") {
+		t.Errorf("set: %s", set)
+	}
+}
+
+func (a *apiRig) listBody(t *testing.T) string {
+	t.Helper()
+	req := httptest.NewRequest("GET", Base, nil)
+	rec := httptest.NewRecorder()
+	a.h.ServeHTTP(rec, req)
+	if rec.Code != 200 {
+		t.Fatalf("status %d: %s", rec.Code, rec.Body)
+	}
+	return rec.Body.String()
 }

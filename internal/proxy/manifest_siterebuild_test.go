@@ -132,3 +132,53 @@ func TestSiteRebuildLimitOfANilOrNegativeLimitsIsNone(t *testing.T) {
 		t.Error("no limit must read as zero")
 	}
 }
+
+func TestAWebhookURLIsALiteralOrAnEnvReferenceAndRoundTripsAsEither(t *testing.T) {
+	cases := map[string]SiteRebuildTarget{
+		`{"kind":"webhook","url":"https://hooks.example.com/x","secret":{"env":"HOOK"}}`: {Kind: SiteRebuildWebhook, URL: "https://hooks.example.com/x", Secret: &EnvRef{Env: "HOOK"}},
+		`{"kind":"webhook","url":{"env":"BUILD_HOOK"},"secret":{"env":"HOOK"}}`:          {Kind: SiteRebuildWebhook, URLEnv: &EnvRef{Env: "BUILD_HOOK"}, Secret: &EnvRef{Env: "HOOK"}},
+	}
+	for raw, want := range cases {
+		m, err := ParseRouteManifestJSON([]byte(`{"schema":"public","site_rebuild_target":` + raw + `}`))
+		if err != nil {
+			t.Fatalf("%s: %v", raw, err)
+		}
+		if !reflect.DeepEqual(*m.SiteRebuildTarget, want) {
+			t.Errorf("%s: target = %+v, want %+v", raw, *m.SiteRebuildTarget, want)
+		}
+		out, err := json.Marshal(m.SiteRebuildTarget)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !jsonEqual(t, out, []byte(raw)) {
+			t.Errorf("round trip = %s, want %s", out, raw)
+		}
+	}
+}
+
+func TestAWebhookURLThatIsNeitherAStringNorAnEnvReferenceIsRefused(t *testing.T) {
+	for _, url := range []string{`5`, `{"env":""}`, `{"name":"X"}`, `["https://x"]`} {
+		raw := `{"schema":"public","site_rebuild_target":{"kind":"webhook","url":` + url + `}}`
+		if _, err := ParseRouteManifestJSON([]byte(raw)); err == nil {
+			t.Errorf("url %s was accepted", url)
+		}
+	}
+}
+
+func TestCloningATargetKeepsTheURLEnvReferenceDeep(t *testing.T) {
+	in := &SiteRebuildTarget{Kind: SiteRebuildWebhook, URLEnv: &EnvRef{Env: "A"}}
+	c := cloneSiteRebuildTarget(in)
+	c.URLEnv.Env = "B"
+	if in.URLEnv.Env != "A" {
+		t.Error("the clone shares the URL reference with the original")
+	}
+}
+
+func jsonEqual(t *testing.T, a, b []byte) bool {
+	t.Helper()
+	var x, y any
+	if json.Unmarshal(a, &x) != nil || json.Unmarshal(b, &y) != nil {
+		return false
+	}
+	return reflect.DeepEqual(x, y)
+}

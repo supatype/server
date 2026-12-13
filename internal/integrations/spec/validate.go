@@ -264,9 +264,32 @@ func (s Source) Validate(table string) error {
 		return errors.New("source.version sets exactly one of path, envelope, header")
 	}
 	if fc := s.FirstCopy; fc != nil {
-		return validateListing("firstCopy", fc.Request, fc.Items, fc.Page)
+		if err := validateListing("firstCopy", fc.Request, fc.Items, fc.Page); err != nil {
+			return err
+		}
 	}
-	return nil
+	return s.Changes.validate()
+}
+
+// validate checks a changes block. A style the server does not build still validates when its
+// own fields are there, so the push can name it and the server can log that it is skipped.
+func (ch *Changes) validate() error {
+	if ch == nil {
+		return nil
+	}
+	switch ch.Style {
+	case ChangesUpdatedSince:
+		if ch.Cursor == "" {
+			return errors.New("changes.cursor: updated-since needs the path of each record's update time")
+		}
+	case ChangesEventList:
+		if ch.WindowSeconds <= 0 {
+			return errors.New("changes.windowSeconds: event-list needs a window")
+		}
+	default:
+		return fmt.Errorf("changes: unknown style %q", ch.Style)
+	}
+	return validateListing("changes", ch.Request, ch.Items, ch.Page)
 }
 
 func countSet(values ...string) int {

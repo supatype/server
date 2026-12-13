@@ -78,6 +78,13 @@ func GetBodyBytes(req *http.Request) ([]byte, error) {
 	return buf, nil
 }
 
+// GrantType is the grant a token request asks for. It is read from the query string and nowhere
+// else, so the gateway that counts and holds sign-ins, the captcha check and the token handler all
+// see the same value; reading the body as a form would let the three disagree.
+func GrantType(r *http.Request) string {
+	return r.URL.Query().Get("grant_type")
+}
+
 func GetReferrer(r *http.Request, config *conf.GlobalConfiguration) string {
 	// try get redirect url from query or post data first
 	reqref := getRedirectTo(r)

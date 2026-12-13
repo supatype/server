@@ -51,7 +51,7 @@ type API struct {
 	// trustedTokens checks the tokens of the trusted outside issuers. It is built from the
 	// configuration, so a reload builds a new one.
 	trustedTokens *trustedtoken.Verifier
-	// trustedKeys holds the issuers' fetched key sets. A reload carries it over (WithTrustedTokenKeys).
+	// trustedKeys holds the issuers' fetched key sets. A reload carries it over (WithTrustedSignIn).
 	trustedKeys *trustedtoken.KeyCache
 	// keyObtainer fetches an integration's connection key at sign-in. Nil when none is wired.
 	keyObtainer KeyObtainer

@@ -197,11 +197,12 @@ func (q handoutRequest) matchPair() (name, value string, ok bool) {
 	if len(q.Match) != 1 {
 		return "", "", false
 	}
-	for name, raw := range q.Match {
-		value, ok = matchText(raw)
-		return name, value, ok && name != ""
+	var raw json.RawMessage
+	for name, raw = range q.Match {
+		break // the one entry
 	}
-	return "", "", false
+	value, ok = matchText(raw)
+	return name, value, ok && name != ""
 }
 
 // matchText reads a match value: a non-empty JSON string, or a JSON number as written.

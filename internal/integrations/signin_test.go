@@ -278,3 +278,19 @@ func TestBindReadsTheServiceStateOnEveryCall(t *testing.T) {
 		t.Fatal("a ready service should supply its manager and client")
 	}
 }
+
+func TestSessionValuesCanReadTheTailOfAGlobalId(t *testing.T) {
+	session := &spec.Session{
+		Request: spec.RequestSpec{Path: "/account"},
+		Claims:  map[string]string{"app_metadata.account_id": "account.id|tail"},
+	}
+	calls := &fakeCalls{status: 200, body: `{"account":{"id":"gid://acme/Account/1234"}}`}
+	k := boundSignIn(signInIntegration("token-exchange", session), &fakeKeys{}, calls, true)
+	got, err := k.SessionValues(context.Background(), "acme", "one", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got["account_id"] != "1234" || len(got) != 1 {
+		t.Fatalf("want account_id 1234, got %v", got)
+	}
+}

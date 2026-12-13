@@ -329,3 +329,27 @@ func equalJSON(a, b any) bool {
 	y, _ := json.Marshal(b)
 	return string(x) == string(y)
 }
+
+func TestTheTailFilterReadsThePartAfterTheLastSlash(t *testing.T) {
+	doc := map[string]any{
+		"gid":    "gid://acme/Account/1234",
+		"plain":  "1234",
+		"slash":  "gid://acme/Account/",
+		"empty":  "",
+		"number": float64(4),
+	}
+	cases := map[string]any{
+		"gid|tail":   "1234",
+		"plain|tail": "1234",
+	}
+	for path, want := range cases {
+		if got, ok := Get(doc, path); !ok || got != want {
+			t.Errorf("Get(%q) = %v, %v; want %v", path, got, ok, want)
+		}
+	}
+	for _, path := range []string{"slash|tail", "empty|tail", "number|tail", "missing|tail"} {
+		if got, ok := Get(doc, path); ok {
+			t.Errorf("Get(%q) = %v, want no value (an empty tail names nothing)", path, got)
+		}
+	}
+}

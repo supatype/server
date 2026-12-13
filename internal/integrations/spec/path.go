@@ -7,8 +7,8 @@ import (
 )
 
 // Get reads a value from decoded JSON (maps, slices, strings, numbers) by dotted path. A numeric
-// segment indexes an array. A path may end in a filter, "|host" or "|lower", applied to a string
-// result. An empty path returns v itself. The second result is false when the path leads nowhere.
+// segment indexes an array. A path may end in a filter, "|host", "|lower" or "|tail", applied to a
+// string result. An empty path returns v itself. The second result is false when the path leads nowhere.
 func Get(v any, path string) (any, bool) {
 	path, filter, _ := strings.Cut(path, "|")
 	cur := v
@@ -52,8 +52,21 @@ func applyFilter(cur any, filter string) (any, bool) {
 		return strings.ToLower(s), true
 	case "host":
 		return hostOf(s)
+	case "tail":
+		return tailOf(s)
 	}
 	return nil, false
+}
+
+// tailOf is the part of s after its last "/", which is the id at the end of a global id such as
+// "gid://acme/Account/1234". A string with no "/" is returned as it is. A tail that is empty (the
+// string ends in "/", or is empty) is no value, so a lookup that cannot name anything finds nothing.
+func tailOf(s string) (any, bool) {
+	tail := s[strings.LastIndex(s, "/")+1:]
+	if tail == "" {
+		return nil, false
+	}
+	return tail, true
 }
 
 // hostOf is the host of a URL, or the string itself when it is a bare host.

@@ -22,8 +22,8 @@ const (
 // top-level claim whose own name contains dots is never matched by its whole name, so a path
 // means one thing only.
 //
-// The last part may end in a filter, "|host" or "|lower", applied to a string value. An integration
-// definition writes a tenant that way, for example "dest|host".
+// The last part may end in a filter, "|host", "|lower" or "|tail", applied to a string value. An
+// integration definition writes a tenant that way, for example "dest|host".
 func lookup(claims map[string]any, path []string) (any, bool) {
 	return spec.Get(claims, strings.Join(path, "."))
 }

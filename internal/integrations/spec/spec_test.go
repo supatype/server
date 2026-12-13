@@ -92,17 +92,17 @@ func TestAValueRoundTripsAndRefusesOtherShapes(t *testing.T) {
 
 func TestValidateNamesWhatIsWrong(t *testing.T) {
 	cases := map[string]func(*Integration){
-		"name does not match":   func(it *Integration) { it.Name = "Bad Name" },
-		"no tenantPattern":      func(it *Integration) { it.TenantPattern = "" },
-		"unknown placeholder":   func(it *Integration) { it.Connection.BaseURL = "https://{account}/api" },
-		"HS256 needs a secret":  func(it *Integration) { it.SignIn.Verify.Secret = nil },
-		"unknown style":         func(it *Integration) { it.Events.Signature.Style = "rot13" },
-		"exactly one of header": func(it *Integration) { it.Events.ID = Locator{Header: "a", Body: "b"} },
-		"outside 0..":           func(it *Integration) { it.Events.MaxBytes = MaxBytesCeiling + 1 },
-		"not allowed":           func(it *Integration) { it.Events.Signature.Secret = SecretRef{Env: []string{"lower"}} },
-		"sets 2 operations":     func(it *Integration) { it.Erasure["x"] = ErasureRule{EraseTenant: true, RemoveConnection: true} },
-		"unknown obtain":        func(it *Integration) { it.Connection.Obtain = "magic" },
-		"tenantPattern:":        func(it *Integration) { it.TenantPattern = "(" },
+		`name "Bad Name" does not match`: func(it *Integration) { it.Name = "Bad Name" },
+		"no tenantPattern":               func(it *Integration) { it.TenantPattern = "" },
+		"unknown placeholder":            func(it *Integration) { it.Connection.BaseURL = "https://{account}/api" },
+		"HS256 needs a secret":           func(it *Integration) { it.SignIn.Verify.Secret = nil },
+		"unknown style":                  func(it *Integration) { it.Events.Signature.Style = "rot13" },
+		"exactly one of header":          func(it *Integration) { it.Events.ID = Locator{Header: "a", Body: "b"} },
+		"outside 0..":                    func(it *Integration) { it.Events.MaxBytes = MaxBytesCeiling + 1 },
+		"not allowed":                    func(it *Integration) { it.Events.Signature.Secret = SecretRef{Env: []string{"lower"}} },
+		"sets 2 operations":              func(it *Integration) { it.Erasure["x"] = ErasureRule{EraseTenant: true, RemoveConnection: true} },
+		"unknown obtain":                 func(it *Integration) { it.Connection.Obtain = "magic" },
+		"tenantPattern:":                 func(it *Integration) { it.TenantPattern = "(" },
 		`integration "acme": events.tenant is read from header`: func(it *Integration) {
 			it.Events.Tenant = &Locator{Header: "X-Tenant"}
 		},

@@ -153,7 +153,9 @@ func (s *SignIn) validate() error {
 		return errors.New("signIn lifetimes must be positive")
 	}
 	if s.Audience.Secret != nil {
-		return fmt.Errorf("signIn.audience: %w", s.Audience.Secret.Check())
+		if err := s.Audience.Secret.Check(); err != nil {
+			return fmt.Errorf("signIn.audience: %w", err)
+		}
 	}
 	return nil
 }

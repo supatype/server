@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"context"
 	"net/http"
 	"strings"
 	"testing"
@@ -48,6 +49,28 @@ func TestWithoutTheServiceTheRebuildRoutesAreNotMounted(t *testing.T) {
 	}
 }
 
+// A managed gateway that cannot reach the control plane must not send on its own: it has no egress
+// and holds no target secret, and a direct send would skip the control plane's checks.
+func TestAManagedGatewayWithoutAControlPlaneFailsClosed(t *testing.T) {
+	manifest := func() *proxy.RouteManifest {
+		return &proxy.RouteManifest{SiteRebuildTarget: &proxy.SiteRebuildTarget{Kind: proxy.SiteRebuildWebhook, URL: "https://hooks.example.com/x"}}
+	}
+	for name, cfg := range map[string]*config.Config{
+		"no key":  {Mode: "managed", ManagedProjectRef: "abcd1234", SiteSourceURL: "http://cp:4001"},
+		"no addr": {Mode: "managed", ManagedProjectRef: "abcd1234", InternalHMACSecret: "s"},
+		"no ref":  {Mode: "managed", SiteSourceURL: "http://cp:4001", InternalHMACSecret: "s"},
+	} {
+		sender := siteRebuildSender(cfg, manifest)
+		if _, direct := sender.(*outbound.Direct); direct {
+			t.Errorf("%s: a managed gateway fell back to sending directly", name)
+		}
+		res := sender.Send(context.Background(), outbound.Delivery{ID: "i", Body: []byte(`{}`)})
+		if res.Outcome != outbound.Final || !strings.Contains(res.Reason, "control plane not configured") {
+			t.Errorf("%s: result = %+v, want Final, control plane not configured", name, res)
+		}
+	}
+}
+
 // Cloud sends through the control plane, which holds the target and its secrets. Everywhere else the
 // server sends itself.
 func TestTheSenderIsTheControlPlaneOnCloudAndDirectElsewhere(t *testing.T) {
@@ -58,9 +81,7 @@ func TestTheSenderIsTheControlPlaneOnCloudAndDirectElsewhere(t *testing.T) {
 		t.Errorf("managed sender = %#v", siteRebuildSender(managed, manifest))
 	}
 	for name, cfg := range map[string]*config.Config{
-		"self-host":        {Mode: "standalone"},
-		"managed, no key":  {Mode: "managed", ManagedProjectRef: "abcd1234", SiteSourceURL: "http://cp:4001"},
-		"managed, no addr": {Mode: "managed", ManagedProjectRef: "abcd1234", InternalHMACSecret: "s"},
+		"self-host": {Mode: "standalone"},
 	} {
 		if _, ok := siteRebuildSender(cfg, manifest).(*outbound.Direct); !ok {
 			t.Errorf("%s: sender = %T, want Direct", name, siteRebuildSender(cfg, manifest))

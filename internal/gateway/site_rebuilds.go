@@ -50,11 +50,15 @@ func newSiteRebuildService(cfg *config.Config, manifest func() *proxy.RouteManif
 
 // siteRebuildSender is the control plane on Cloud, which keeps the target and its secrets and sends,
 // and a direct sender everywhere else. A managed gateway with no address or key to reach the control
-// plane falls back to sending directly rather than not at all.
+// plane fails closed: it has no egress and holds no target secret, and sending directly would skip
+// the checks the control plane makes.
 func siteRebuildSender(cfg *config.Config, manifest func() *proxy.RouteManifest) outbound.Sender {
-	ref := strings.TrimSpace(cfg.ManagedProjectRef)
-	source := strings.TrimRight(strings.TrimSpace(cfg.SiteSourceURL), "/")
-	if cfg.IsManaged() && ref != "" && source != "" && cfg.InternalHMACSecret != "" {
+	if cfg.IsManaged() {
+		ref := strings.TrimSpace(cfg.ManagedProjectRef)
+		source := strings.TrimRight(strings.TrimSpace(cfg.SiteSourceURL), "/")
+		if ref == "" || source == "" || cfg.InternalHMACSecret == "" {
+			return unconfiguredSender{}
+		}
 		return &outbound.ControlPlane{BaseURL: source, TenantID: ref, Secret: cfg.InternalHMACSecret}
 	}
 	return &outbound.Direct{
@@ -77,4 +81,12 @@ func withRebuildDeployed(s *siterebuild.Service) func(*site.Config) {
 	return func(c *site.Config) {
 		c.OnServed = func(ref *proxy.SiteRef) { s.MarkDeployed(context.Background(), ref.RebuildID, ref.Version) }
 	}
+}
+
+// unconfiguredSender is what a managed gateway sends with when it cannot reach the control plane. Its
+// answer is final, so the rebuild fails with a reason an operator can read instead of retrying.
+type unconfiguredSender struct{}
+
+func (unconfiguredSender) Send(context.Context, outbound.Delivery) outbound.Result {
+	return outbound.Result{Outcome: outbound.Final, Reason: "control plane not configured"}
 }

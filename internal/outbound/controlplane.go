@@ -47,7 +47,8 @@ type controlPlaneAnswer struct {
 	} `json:"data"`
 }
 
-// Send makes one attempt through the control plane.
+// Send makes one attempt through the control plane. The signature covers the body's hash as well as
+// the time, method and path, so a captured request cannot be replayed with another body.
 func (c *ControlPlane) Send(ctx context.Context, d Delivery) Result {
 	body, err := json.Marshal(controlPlaneRequest{RebuildID: d.ID, Attempt: d.Attempt, Payload: d.Body})
 	if err != nil {
@@ -58,8 +59,9 @@ func (c *ControlPlane) Send(ctx context.Context, d Delivery) Result {
 	if err != nil {
 		return Result{Outcome: Final, Reason: err.Error()}
 	}
-	stamp, sig := controlplane.Sign(c.Secret, http.MethodPost, path, c.now())
+	stamp, sig, bodyHash := controlplane.SignWithBody(c.Secret, http.MethodPost, path, body, c.now())
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set(controlplane.BodyHashHeader, bodyHash)
 	req.Header.Set("X-Supatype-Internal-Ts", stamp)
 	req.Header.Set("X-Supatype-Internal-Sig", sig)
 	return c.exchange(req)

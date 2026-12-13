@@ -2,6 +2,9 @@ package outbound
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -13,7 +16,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/supatype/server/internal/platform/controlplane"
 	"github.com/supatype/server/internal/proxy"
 )
 
@@ -242,12 +244,46 @@ func TestControlPlaneSendsTheSignedRequestAndReadsTheVerdict(t *testing.T) {
 		t.Errorf("result = %+v", res)
 	}
 	r := got.reqs[0]
-	ts, sig := controlplane.Sign("internal", "POST", "/internal/site-rebuilds/abcd1234/send", now)
+	wantBody := `{"rebuildId":"id-9","attempt":2,"payload":{"project":"abcd1234"}}`
+	ts, sig := signedWithBody("internal", "/internal/site-rebuilds/abcd1234/send", wantBody, now)
 	if r.URL.Path != "/internal/site-rebuilds/abcd1234/send" || r.Header.Get("X-Supatype-Internal-Ts") != ts || r.Header.Get("X-Supatype-Internal-Sig") != sig {
 		t.Errorf("request = %s %v", r.URL.Path, r.Header)
 	}
-	if string(got.body[0]) != `{"rebuildId":"id-9","attempt":2,"payload":{"project":"abcd1234"}}` {
+	if got, want := r.Header.Get("X-Supatype-Body-Sha256"), hexSHA256(wantBody); got != want {
+		t.Errorf("X-Supatype-Body-Sha256 = %q, want %q", got, want)
+	}
+	if string(got.body[0]) != wantBody {
 		t.Errorf("body = %s", got.body[0])
+	}
+}
+
+// signedWithBody is the rule the control plane checks, written out apart from the code under test:
+// HMAC-SHA256 over "<unix>\nPOST\n<path>\n<hex sha256 of the body>", as v1=<hex>.
+func signedWithBody(secret, path, body string, now time.Time) (ts, sig string) {
+	ts = strconv.FormatInt(now.Unix(), 10)
+	mac := hmac.New(sha256.New, []byte(secret))
+	mac.Write([]byte(ts + "\nPOST\n" + path + "\n" + hexSHA256(body)))
+	return ts, "v1=" + hex.EncodeToString(mac.Sum(nil))
+}
+
+func hexSHA256(s string) string {
+	sum := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(sum[:])
+}
+
+// A captured request replayed with a different body must not verify under the captured signature.
+func TestControlPlaneSignatureCoversTheBody(t *testing.T) {
+	var sigs []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sigs = append(sigs, r.Header.Get("X-Supatype-Internal-Sig"))
+		_, _ = w.Write([]byte(`{"data":{"outcome":"delivered"}}`))
+	}))
+	defer srv.Close()
+	c := &ControlPlane{BaseURL: srv.URL, TenantID: "t", Secret: "s", Now: func() time.Time { return time.Unix(1700000000, 0) }}
+	c.Send(context.Background(), Delivery{ID: "a", Body: []byte(`{"x":1}`)})
+	c.Send(context.Background(), Delivery{ID: "a", Body: []byte(`{"x":2}`)})
+	if len(sigs) != 2 || sigs[0] == sigs[1] {
+		t.Errorf("two bodies, same time and path, signed alike: %v", sigs)
 	}
 }
 

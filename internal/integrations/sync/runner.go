@@ -52,6 +52,9 @@ type RunnerConfig struct {
 	DB     DB
 	Set    func() *spec.Set
 	Caller Caller
+	// Values supplies the session values of a tenant's connection for fromSession columns. Nil
+	// leaves those columns out of every row.
+	Values SessionSource
 	// Schema is the schema the model tables live in. Empty means public.
 	Schema string
 	// Phases is the store of the nightly changes and the weekly sweep. Nil turns both off.
@@ -435,6 +438,10 @@ func callFailure(err error) error {
 // savePage writes every record of a page, and its children, in one transaction as the service role.
 // The version guard of Apply keeps a row that an event already made newer.
 func (r *Runner) savePage(ctx context.Context, row store.SyncRow, src spec.Source, items []any) error {
+	session, err := loadSession(ctx, r.cfg.Values, src, row.Tenant)
+	if err != nil {
+		return err
+	}
 	tx, err := r.cfg.DB.Begin(ctx)
 	if err != nil {
 		return err
@@ -445,15 +452,17 @@ func (r *Runner) savePage(ctx context.Context, row store.SyncRow, src spec.Sourc
 	}
 	target := Target{Schema: r.cfg.Schema, Table: row.Table}
 	for _, node := range items {
-		if err := applyNode(ctx, tx, target, src, row.Tenant, node); err != nil {
+		if err := applyNode(ctx, tx, target, src, Incoming{Tenant: row.Tenant, Session: session}, node); err != nil {
 			return nodeFailure(err)
 		}
 	}
 	return tx.Commit(ctx)
 }
 
-func applyNode(ctx context.Context, tx pgx.Tx, target Target, src spec.Source, tenant string, node any) error {
-	in := Incoming{Tenant: tenant, Object: node}
+// applyNode saves one listed record. base carries the tenant and its session values.
+func applyNode(ctx context.Context, tx pgx.Tx, target Target, src spec.Source, base Incoming, node any) error {
+	in := base
+	in.Object = node
 	if src.Columns.Version != "" {
 		v, ok := spec.Get(node, src.Version.Path)
 		if !ok || v == nil {

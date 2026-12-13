@@ -18,7 +18,7 @@ type column struct {
 
 // blank blanks the personal columns of one table for one subject and returns how many rows changed.
 // A row already blank is not matched, so a second call reports 0.
-func (e *Eraser) blank(ctx context.Context, tx pgx.Tx, table string, rule spec.Erasure, tenant, subject string) (int64, error) {
+func (e *Eraser) blank(ctx context.Context, tx pgx.Tx, table string, rule spec.Erasure, match, tenant, subject string) (int64, error) {
 	cols, err := readColumns(ctx, tx, e.schema, table)
 	if err != nil {
 		return 0, err
@@ -27,7 +27,7 @@ func (e *Eraser) blank(ctx context.Context, tx pgx.Tx, table string, rule spec.E
 	if err != nil {
 		return 0, err
 	}
-	sql, args := subjectSQL(qualify(e.schema, table), rule, sets, changed, tenant, subject)
+	sql, args := subjectSQL(qualify(e.schema, table), rule, match, sets, changed, tenant, subject)
 	tag, err := tx.Exec(ctx, sql, args...)
 	if err != nil {
 		return 0, fmt.Errorf("update: %w", err)
@@ -36,10 +36,11 @@ func (e *Eraser) blank(ctx context.Context, tx pgx.Tx, table string, rule spec.E
 }
 
 // subjectSQL is the UPDATE for one table: set every personal column to its blank value, for the rows
-// of the subject (and of the tenant, when the table names a tenant column) that are not blank yet.
-func subjectSQL(qualified string, rule spec.Erasure, sets, changed []string, tenant, subject string) (string, []any) {
+// whose match column (the subject column, or the subject fallback column) equals the subject, and of
+// the tenant when the table names a tenant column, that are not blank yet.
+func subjectSQL(qualified string, rule spec.Erasure, match string, sets, changed []string, tenant, subject string) (string, []any) {
 	sql := "UPDATE " + qualified + " SET " + strings.Join(sets, ", ") +
-		" WHERE " + pgx.Identifier{rule.Subject}.Sanitize() + "::text = $1"
+		" WHERE " + pgx.Identifier{match}.Sanitize() + "::text = $1"
 	args := []any{subject}
 	if rule.Tenant != "" {
 		sql += " AND " + pgx.Identifier{rule.Tenant}.Sanitize() + " = $2"

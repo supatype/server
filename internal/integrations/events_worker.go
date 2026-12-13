@@ -23,6 +23,7 @@ func (s *Service) buildWorker(st *store.Store, pacer *pacing.Client) eventWorker
 		Caller: pacer,
 		Eraser: lazyEraser{s},
 		Hooks:  s.deps.Hooks,
+		Values: st,
 		Schema: s.deps.Schema,
 		Now:    s.deps.Now,
 		Log:    s.log,

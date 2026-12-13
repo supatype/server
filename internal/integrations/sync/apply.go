@@ -41,6 +41,9 @@ type Incoming struct {
 	Tenant  string
 	Object  any
 	Version any
+	// Session is the tenant's session values, read once for the batch the record belongs to. Rows
+	// and children take their fromSession columns from it. Nil means the tenant holds none.
+	Session map[string]any
 }
 
 // Row is column name to value, ready to be a statement's parameters.
@@ -104,12 +107,13 @@ func MapRow(src spec.Source, in Incoming) (Row, error) {
 // ApplyRows saves rows (each carrying the source's id column) and, for the row that is the record
 // itself, its children. A row older than the stored one is skipped and its children are not
 // written. Whatever a row says about the tenant column, it is saved with in.Tenant, the tenant of
-// the connection being synced (decision 25).
+// the connection being synced (decision 25), and its fromSession columns come from in.Session
+// (decision 37).
 func ApplyRows(ctx context.Context, tx pgx.Tx, target Target, src spec.Source, in Incoming, rows []Row) (Result, error) {
 	var res Result
 	recordID, _ := spec.Get(in.Object, src.ID)
 	for _, row := range rows {
-		saved, err := upsertRow(ctx, tx, target, src, stampTenant(src, in.Tenant, row))
+		saved, err := upsertRow(ctx, tx, target, src, stampRow(src, in, row))
 		if err != nil {
 			return res, err
 		}
@@ -127,6 +131,11 @@ func ApplyRows(ctx context.Context, tx pgx.Tx, target Target, src spec.Source, i
 		}
 	}
 	return res, nil
+}
+
+// stampRow sets the model's tenant column and its fromSession columns on a copy of the row.
+func stampRow(src spec.Source, in Incoming, row Row) Row {
+	return stampSession(src.Columns.FromSession, in.Session, stampTenant(src, in.Tenant, row))
 }
 
 // stampTenant returns the row with the model's tenant column set to tenant. The caller's row is not

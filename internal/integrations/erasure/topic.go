@@ -3,6 +3,7 @@ package erasure
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strconv"
 
@@ -29,12 +30,7 @@ import (
 func (e *Eraser) HandleTopic(ctx context.Context, integration string, rule spec.ErasureRule, tenant string, body any) error {
 	switch {
 	case rule.EraseSubject != "":
-		subject, err := subjectAt(body, rule.EraseSubject)
-		if err != nil {
-			return err
-		}
-		_, err = e.Subject(ctx, tenant, subject)
-		return err
+		return e.eraseSubject(ctx, rule, tenant, body)
 	case rule.EraseTenant:
 		_, err := e.Tenant(ctx, tenant, integration)
 		return err
@@ -44,15 +40,44 @@ func (e *Eraser) HandleTopic(ctx context.Context, integration string, rule spec.
 	return fmt.Errorf("%w: the rule names no operation", ErrInvalid)
 }
 
+// eraseSubject blanks the personal columns of the subject the body names at the rule's path. When
+// that value is missing or empty and the rule names a fallback path, it blanks by the models'
+// subjectFallback column instead, using the value at the fallback path. A value that is there but
+// not usable (a fraction, an object) is refused, not replaced by the fallback.
+func (e *Eraser) eraseSubject(ctx context.Context, rule spec.ErasureRule, tenant string, body any) error {
+	subject, err := subjectAt(body, rule.EraseSubject)
+	if err == nil {
+		_, err = e.Subject(ctx, tenant, subject)
+		return err
+	}
+	if rule.EraseSubjectFallback == "" || !errors.Is(err, errNoSubject) {
+		return err
+	}
+	value, ferr := subjectAt(body, rule.EraseSubjectFallback)
+	if ferr != nil {
+		return fmt.Errorf("%w: the event has no subject at %q and no usable fallback at %q",
+			ErrInvalid, rule.EraseSubject, rule.EraseSubjectFallback)
+	}
+	_, err = e.SubjectFallback(ctx, tenant, value)
+	return err
+}
+
+// errNoSubject marks a value that is missing or empty, as opposed to one that is not usable.
+var errNoSubject = errors.New("no subject")
+
 // subjectAt reads the subject from the event body as text. A string, or a whole number, is a
-// subject; anything else, or a missing value, is not.
+// subject; anything else, or a missing value, is not. A missing or empty value also wraps
+// errNoSubject.
 func subjectAt(body any, path string) (string, error) {
 	v, ok := spec.Get(body, path)
 	if !ok {
-		return "", fmt.Errorf("%w: the event has no value at %q", ErrInvalid, path)
+		return "", fmt.Errorf("%w: the event has no value at %q: %w", ErrInvalid, path, errNoSubject)
 	}
 	text, ok := subjectText(v)
-	if !ok || text == "" {
+	if text == "" && ok {
+		return "", fmt.Errorf("%w: the value at %q is empty: %w", ErrInvalid, path, errNoSubject)
+	}
+	if !ok {
 		return "", fmt.Errorf("%w: the value at %q is not a usable subject", ErrInvalid, path)
 	}
 	return text, nil

@@ -61,10 +61,11 @@ func (s *Set) checkSource(table string, src Source) error {
 	if err := src.Validate(table); err != nil {
 		return err
 	}
-	if _, ok := s.Integrations[src.Integration]; !ok {
+	it, ok := s.Integrations[src.Integration]
+	if !ok {
 		return fmt.Errorf("integration %q is not defined or is not valid", src.Integration)
 	}
-	return nil
+	return src.checkSessionValues(it)
 }
 
 // SourcesFor returns the sources that belong to one integration, by table.

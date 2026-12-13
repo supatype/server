@@ -3,6 +3,7 @@ package integrations
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -23,6 +24,21 @@ type fakeKeys struct {
 	current   error
 	obtainErr error
 	obtained  []string
+
+	// values are the session values the connection holds; readErr and saveErr fail the two calls.
+	values  map[string]any
+	readErr error
+	saveErr error
+	saved   []map[string]any
+}
+
+func (f *fakeKeys) SessionValues(context.Context, string, string) (map[string]any, error) {
+	return f.values, f.readErr
+}
+
+func (f *fakeKeys) SaveSessionValues(_ context.Context, _, _ string, values map[string]any) error {
+	f.saved = append(f.saved, values)
+	return f.saveErr
 }
 
 func (f *fakeKeys) Current(context.Context, string, string) (connections.Key, error) {
@@ -185,12 +201,124 @@ func TestSessionValuesAreReadFromTheLookupAnswer(t *testing.T) {
 	}
 }
 
-func TestSessionValuesMakeNoCallWhenTheUserHoldsThem(t *testing.T) {
+func TestSessionValuesMakeNoCallWhenTheUserAndTheConnectionHoldThem(t *testing.T) {
 	calls := &fakeCalls{status: 200, body: `{}`}
-	k := boundSignIn(signInIntegration("token-exchange", accountSession()), &fakeKeys{}, calls, true)
+	keys := &fakeKeys{values: map[string]any{"account_id": "1234"}}
+	k := boundSignIn(signInIntegration("token-exchange", accountSession()), keys, calls, true)
 	got, err := k.SessionValues(context.Background(), "acme", "one", map[string]any{"account_id": "1234"})
-	if got != nil || err != nil || len(calls.reqs) != 0 {
-		t.Fatalf("a held value needs no call: %v %v %d", got, err, len(calls.reqs))
+	if len(got) != 0 || err != nil || len(calls.reqs) != 0 || len(keys.saved) != 0 {
+		t.Fatalf("a held value needs no call: %v %v %d %v", got, err, len(calls.reqs), keys.saved)
+	}
+}
+
+func TestTheLookupRunsWhenOnlyTheConnectionLacksTheValueAndSavesIt(t *testing.T) {
+	calls := &fakeCalls{status: 200, body: `{"account":{"id":"1234"}}`}
+	keys := &fakeKeys{}
+	k := boundSignIn(signInIntegration("token-exchange", accountSession()), keys, calls, true)
+	got, err := k.SessionValues(context.Background(), "acme", "one", map[string]any{"account_id": "1234"})
+	if err != nil || len(got) != 0 {
+		t.Fatalf("the user already holds it, so nothing is returned: %v %v", got, err)
+	}
+	if len(calls.reqs) != 1 || len(keys.saved) != 1 || keys.saved[0]["account_id"] != "1234" {
+		t.Fatalf("want one lookup and the value saved: %d %v", len(calls.reqs), keys.saved)
+	}
+}
+
+func TestTheLookupSavesWhatItFindsAndReturnsIt(t *testing.T) {
+	calls := &fakeCalls{status: 200, body: `{"account":{"id":"1234"}}`}
+	keys := &fakeKeys{}
+	k := boundSignIn(signInIntegration("token-exchange", accountSession()), keys, calls, true)
+	got, err := k.SessionValues(context.Background(), "acme", "one", nil)
+	if err != nil || got["account_id"] != "1234" || len(keys.saved) != 1 || keys.saved[0]["account_id"] != "1234" {
+		t.Fatalf("got %v %v saved %v", got, err, keys.saved)
+	}
+}
+
+func TestAValueTheConnectionHoldsGoesToTheUserWithNoCall(t *testing.T) {
+	calls := &fakeCalls{status: 200, body: `{}`}
+	keys := &fakeKeys{values: map[string]any{"account_id": "1234"}}
+	k := boundSignIn(signInIntegration("token-exchange", accountSession()), keys, calls, true)
+	got, err := k.SessionValues(context.Background(), "acme", "one", nil)
+	if err != nil || got["account_id"] != "1234" || len(got) != 1 {
+		t.Fatalf("want the stored value: %v %v", got, err)
+	}
+	if len(calls.reqs) != 0 || len(keys.saved) != 0 {
+		t.Fatalf("no call and no save expected: %d %v", len(calls.reqs), keys.saved)
+	}
+}
+
+func twoValueSession() *spec.Session {
+	return &spec.Session{
+		Request: spec.RequestSpec{Path: "/account"},
+		Claims: map[string]string{
+			"app_metadata.account_id": "account.id",
+			"app_metadata.plan":       "account.plan",
+		},
+	}
+}
+
+func TestOnlyTheValuesTheConnectionLacksAreLookedUp(t *testing.T) {
+	calls := &fakeCalls{status: 200, body: `{"account":{"id":"other","plan":"pro"}}`}
+	keys := &fakeKeys{values: map[string]any{"account_id": "1234"}}
+	k := boundSignIn(signInIntegration("token-exchange", twoValueSession()), keys, calls, true)
+	got, err := k.SessionValues(context.Background(), "acme", "one", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got["account_id"] != "1234" || got["plan"] != "pro" || len(got) != 2 {
+		t.Fatalf("the stored id must win over the answer: %v", got)
+	}
+	if len(keys.saved) != 1 || len(keys.saved[0]) != 1 || keys.saved[0]["plan"] != "pro" {
+		t.Fatalf("only the new value is saved: %v", keys.saved)
+	}
+}
+
+func TestAValueTheUserHoldsIsNotReturnedAgain(t *testing.T) {
+	calls := &fakeCalls{status: 200, body: `{"account":{"id":"1234","plan":"pro"}}`}
+	keys := &fakeKeys{}
+	k := boundSignIn(signInIntegration("token-exchange", twoValueSession()), keys, calls, true)
+	got, err := k.SessionValues(context.Background(), "acme", "one", map[string]any{"plan": "pro"})
+	if err != nil || got["account_id"] != "1234" || len(got) != 1 {
+		t.Fatalf("only what the user lacks comes back: %v %v", got, err)
+	}
+	if len(keys.saved) != 1 || len(keys.saved[0]) != 2 {
+		t.Fatalf("everything found is saved on the connection: %v", keys.saved)
+	}
+}
+
+func TestAFailureToSaveStillGivesTheUserTheValues(t *testing.T) {
+	logger, hook := logtest.NewNullLogger()
+	calls := &fakeCalls{status: 200, body: `{"account":{"id":"1234"}}`}
+	keys := &fakeKeys{saveErr: errors.New("database down")}
+	k := boundSignIn(signInIntegration("token-exchange", accountSession()), keys, calls, true)
+	k.log = logrus.NewEntry(logger)
+	got, err := k.SessionValues(context.Background(), "acme", "one", nil)
+	if err != nil || got["account_id"] != "1234" {
+		t.Fatalf("the sign-in should carry on: %v %v", got, err)
+	}
+	entries := hook.AllEntries()
+	if len(entries) != 1 || entries[0].Data["integration"] != "acme" || entries[0].Data["tenant"] != "one" {
+		t.Fatalf("want one line naming integration and tenant: %+v", entries)
+	}
+}
+
+func TestAnUnreadableConnectionFailsTheLookupClosed(t *testing.T) {
+	calls := &fakeCalls{status: 200, body: `{"account":{"id":"1234"}}`}
+	keys := &fakeKeys{readErr: errors.New("database down")}
+	k := boundSignIn(signInIntegration("token-exchange", accountSession()), keys, calls, true)
+	got, err := k.SessionValues(context.Background(), "acme", "one", nil)
+	if err == nil || got != nil || len(calls.reqs) != 0 {
+		t.Fatalf("want an error and no call: %v %v %d", got, err, len(calls.reqs))
+	}
+}
+
+func TestALargeNumberInTheAnswerKeepsEveryDigit(t *testing.T) {
+	calls := &fakeCalls{status: 200, body: `{"account":{"id":9007199254740993}}`}
+	keys := &fakeKeys{}
+	k := boundSignIn(signInIntegration("token-exchange", accountSession()), keys, calls, true)
+	got, err := k.SessionValues(context.Background(), "acme", "one", nil)
+	if err != nil || fmt.Sprint(got["account_id"]) != "9007199254740993" {
+		t.Fatalf("got %v %v", got, err)
 	}
 }
 

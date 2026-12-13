@@ -337,6 +337,12 @@ func (e *errStore) DueConnections(context.Context, store.DueQuery) ([]store.Conn
 func (e *errStore) LockConnection(context.Context, string, string, bool) (store.ConnectionLock, error) {
 	return nil, e.err
 }
+func (e *errStore) MergeSessionValues(context.Context, string, string, map[string]any) error {
+	return e.err
+}
+func (e *errStore) ActiveTenantsHolding(context.Context, string, string, string) ([]string, error) {
+	return nil, e.err
+}
 
 func TestHandoutRenewsAKeyAboutToExpire(t *testing.T) {
 	var renewed int

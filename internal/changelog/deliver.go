@@ -2,6 +2,7 @@ package changelog
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -24,7 +25,20 @@ type sender struct {
 	// attempts is how many times a hook that does not answer is called before giving up.
 	attempts int
 	backoff  func(attempt int) time.Duration
+	// dead receives a delivery whose attempts ran out. Nil keeps the old behaviour of logging it.
+	dead DeadLetterStore
 }
+
+// AfterHookTimeout is how long the listener waits for a hook that declares no timeout of its own.
+// A hook that calls out to another service needs longer than the two seconds (modelhooks.DefaultTimeout)
+// a request-path hook gets, and the change log, unlike a request, has no caller waiting. Set a hook's
+// `timeout` to change it. The listener's dispatcher is built with this as its default
+// (modelhooks.Dispatcher.WithDefaultTimeout), and attemptOnce holds a call to it as a second guard.
+// It is unrelated to modelhooks' afterHookTimeout, the 30 s bound on a request's whole after-phase.
+const AfterHookTimeout = 10 * time.Second
+
+// deadLetterWrite bounds saving one dead letter, so a stuck database cannot stall a worker.
+const deadLetterWrite = 5 * time.Second
 
 // defaultBackoff doubles from half a second, capped at ten.
 func defaultBackoff(attempt int) time.Duration {
@@ -64,28 +78,54 @@ func (s *sender) sendOne(ctx context.Context, d Delivery) {
 		"function":    d.Function,
 		"delivery_id": d.DeliveryID,
 	})
+	var reason string
 	for attempt := 0; attempt < s.attempts; attempt++ {
 		if attempt > 0 && !sleep(ctx, s.backoff(attempt-1)) {
 			return
 		}
-		reason, done := s.try(ctx, d, log)
-		if done {
+		var done bool
+		if reason, done = attemptOnce(ctx, s.call, s.resolve, d, log); done {
 			return
 		}
 		log.WithFields(logrus.Fields{"attempt": attempt + 1, "reason": reason}).Warn("after hook did not answer")
 	}
 	if ctx.Err() == nil {
-		log.WithField("attempts", s.attempts).Error("after hook gave up; this change was not delivered")
+		s.giveUp(ctx, d, reason, log)
 	}
 }
 
-// try makes one call. done is true when the hook answered, whatever it said.
-func (s *sender) try(ctx context.Context, d Delivery, log *logrus.Entry) (string, bool) {
-	url, err := s.resolve(d.Function)
+// giveUp keeps a delivery whose attempts ran out as a dead letter, so the slot can move on without
+// losing it. A store that fails leaves the delivery lost, as it was before dead letters, and says so.
+func (s *sender) giveUp(ctx context.Context, d Delivery, reason string, log *logrus.Entry) {
+	log = log.WithField("attempts", s.attempts)
+	if s.dead == nil {
+		log.Error("after hook gave up; this change was not delivered")
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), deadLetterWrite)
+	defer cancel()
+	if err := s.dead.Save(ctx, newDeadLetter(d, s.attempts, reason)); err != nil {
+		log.WithError(err).Error("after hook gave up and the dead letter could not be saved; this change was not delivered")
+		return
+	}
+	log.Error("after hook gave up; the delivery is kept as a dead letter and can be replayed")
+}
+
+// attemptOnce makes one call. done is true when the hook answered, whatever it said.
+func attemptOnce(ctx context.Context, call caller, resolve func(string) (string, error), d Delivery, log *logrus.Entry) (string, bool) {
+	url, err := resolve(d.Function)
 	if err != nil {
 		return fmt.Sprintf("resolving the function: %v", err), false
 	}
-	outcome := s.call.Call(ctx, url, d.Event, d.View, d.Body, d.Depth)
+	// The limit is enforced here as well as by the dispatcher, so a caller that ignores it still
+	// cannot hold a worker past it.
+	limit := d.View.TimeoutOr(AfterHookTimeout)
+	callCtx, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+	outcome := call.Call(callCtx, url, d.Event, d.View, d.Body, d.Depth)
+	if ctx.Err() == nil && errors.Is(callCtx.Err(), context.DeadlineExceeded) {
+		outcome = modelhooks.Outcome{Kind: modelhooks.OutcomeUnavailable, Reason: fmt.Sprintf("timed out after %dms", limit.Milliseconds())}
+	}
 	switch outcome.Kind {
 	case modelhooks.OutcomeUnavailable:
 		return outcome.Reason, false

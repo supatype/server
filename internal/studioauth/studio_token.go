@@ -39,7 +39,7 @@ const (
 // studioRouteFor is how a request acting as Studio reaches path.
 func studioRouteFor(method, path string) studioRoute {
 	switch {
-	case under(path, "/rest/v1"), under(path, "/graphql/v1"):
+	case under(path, "/rest/v1"), under(path, "/nested/v1"), under(path, "/graphql/v1"):
 		return studioRows
 	case under(path, "/storage/v1/object"):
 		return studioFiles

@@ -11,6 +11,7 @@ import (
 
 	"github.com/sirupsen/logrus"
 	"github.com/supatype/server/internal/admin"
+	"github.com/supatype/server/internal/changelog"
 	"github.com/supatype/server/internal/config"
 	"github.com/supatype/server/internal/corsorigins"
 	"github.com/supatype/server/internal/draftinsert"
@@ -90,6 +91,8 @@ func buildAdminAPI(d *Deps) http.Handler {
 		Site:      d.SiteSettings,
 		MCPSwitch: d.MCPSwitch,
 		MCPApp:    d.pushedAppMCP,
+		// Read when asked, since the listener is supplied by option after the handler is built.
+		HookDeadLetters: func() *changelog.DeadLetters { return d.AfterHookListener.DeadLetters() },
 	})
 }
 
@@ -168,7 +171,9 @@ func buildStudioModels(d *Deps) http.Handler {
 // buildStudioProxy fronts every other service on this router, which is why it
 // needs the router itself.
 func buildStudioProxy(d *Deps) http.Handler {
-	return studioauth.ProxyHandler(d.Router, d.Studio)
+	cfg := d.Studio
+	cfg.Manifest = d.ManifestFor
+	return studioauth.ProxyHandler(d.Router, cfg)
 }
 
 // buildStudioConfig serves the engine's generated admin config to Studio.
@@ -235,7 +240,7 @@ func restProxyHandler(d *Deps) http.Handler {
 				headers["Prefer"] = fmt.Sprintf("max-rows=%s", maxRows)
 			}
 			return headers
-		}), readOnlyRefusal).ServeHTTP(w, req)
+		}), readOnlyRefusal, withWriteRuleAnswers()).ServeHTTP(w, req)
 	})
 }
 

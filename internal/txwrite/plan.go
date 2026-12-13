@@ -94,7 +94,13 @@ type Plan struct {
 	// Guard runs first inside the transaction, on its own connection state, and ends the call with its
 	// error. A bulk upsert uses it to re-check under lock what it classified outside.
 	Guard func(ctx context.Context, tx pgx.Tx) error
+	// Settings are transaction-local settings (set_config(name, value, true)) put in place right after BEGIN,
+	// before the guard and the first write, so a trigger can read them.
+	Settings []Setting
 }
+
+// Setting is one transaction-local setting a plan asks for.
+type Setting struct{ Name, Value string }
 
 // Written is one row a step wrote, as the database returned it.
 type Written struct {

@@ -18,8 +18,8 @@ const (
 	RebuildServiceOnly
 )
 
-// SiteRebuildCLI is who a caller is when the project's service role key admitted them: the CLI or the
-// control plane acting for it, neither of which names a person.
+// SiteRebuildCLI is who a caller is when the project's service role key admitted them and named no
+// member: the CLI, or the control plane acting for itself.
 const SiteRebuildCLI = "cli"
 
 // SiteRebuildAccess admits a caller to the content rebuild API and says who they are: the Studio
@@ -28,7 +28,7 @@ const SiteRebuildCLI = "cli"
 func SiteRebuildAccess(c Config) func(w http.ResponseWriter, req *http.Request, need SiteRebuildNeed) (string, bool) {
 	return func(w http.ResponseWriter, req *http.Request, need SiteRebuildNeed) (string, bool) {
 		if isServiceRole(req, c) {
-			return SiteRebuildCLI, true
+			return serviceRoleActor(req), true
 		}
 		if need == RebuildServiceOnly {
 			refuseNotService(w, req)
@@ -45,6 +45,17 @@ func SiteRebuildAccess(c Config) func(w http.ResponseWriter, req *http.Request, 
 		}
 		return result.Sub, true
 	}
+}
+
+// serviceRoleActor is who a service role call acts for: the member the Cloud control plane names in the
+// identity headers, read as the preview routes read them, or SiteRebuildCLI when there is none. It
+// decides only who is recorded; the key admits the call either way, and the headers mean nothing
+// without it.
+func serviceRoleActor(req *http.Request) string {
+	if relayed := serviceRoleCaller(req); relayed.Allowed {
+		return relayed.Sub
+	}
+	return SiteRebuildCLI
 }
 
 // rebuildPermitted is whether a role's permissions cover a need.

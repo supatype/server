@@ -86,3 +86,33 @@ func TestSiteRebuildAccessAdmitsTheServiceRoleKeyForEveryNeedAndNothingLikeIt(t 
 		t.Error("an empty bearer must not match an unset key")
 	}
 }
+
+// The control plane calls as the project and names the member in the identity headers, so the row's
+// requested_by is the person. Admission does not depend on the headers, and without the key they mean
+// nothing.
+func TestSiteRebuildAccessNamesTheMemberAServiceRoleCallRelays(t *testing.T) {
+	cfg := Config{JWTSecret: testSecret, ServiceRoleKey: svcKey, AdminRoles: DefaultAdminRoles}
+	for name, tc := range map[string]struct{ role, actor, want string }{
+		"relayed member":     {"editor", svcActor, svcActor},
+		"no headers":         {"", "", SiteRebuildCLI},
+		"role only":          {"editor", "", SiteRebuildCLI},
+		"actor only":         {"", svcActor, SiteRebuildCLI},
+		"unknown role":       {"owner-of-everything", svcActor, SiteRebuildCLI},
+		"actor is not an id": {"editor", "someone-else", SiteRebuildCLI},
+	} {
+		for _, need := range []SiteRebuildNeed{RebuildRead, RebuildNow, RebuildDeploy, RebuildServiceOnly} {
+			req := svcRequest(http.MethodPost, "/admin/site-rebuilds", svcKey, tc.role, tc.actor)
+			who, ok := SiteRebuildAccess(cfg)(httptest.NewRecorder(), req, need)
+			if !ok {
+				t.Errorf("%s need %d: the service role key was refused", name, need)
+			}
+			if who != tc.want {
+				t.Errorf("%s need %d: who = %q, want %q", name, need, who, tc.want)
+			}
+		}
+	}
+	req := svcRequest(http.MethodPost, "/admin/site-rebuilds", "wrong-key", "admin", svcActor)
+	if _, ok := SiteRebuildAccess(cfg)(httptest.NewRecorder(), req, RebuildRead); ok {
+		t.Error("identity headers without the key admitted a caller")
+	}
+}

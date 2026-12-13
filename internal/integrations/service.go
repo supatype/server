@@ -125,6 +125,7 @@ type Service struct {
 	manager    *connections.Manager
 	worker     eventWorker
 	syncer     syncWorker
+	scheduler  eventsync.CopyScheduler
 	pacer      *pacing.Client
 
 	// The Set built from the manifest builtFor, see Set. Guarded by setMu, which is taken before mu.
@@ -254,6 +255,7 @@ func (s *Service) prepare(ctx context.Context) bool {
 	s.pacer = pacer
 	s.worker = s.buildWorker(st, pacer)
 	s.syncer = syncer
+	s.scheduler = syncer
 	s.mu.Unlock()
 	s.setState(Ready, "")
 	s.log.Info("integrations ready")
@@ -393,6 +395,8 @@ func (s *Service) Handler() http.Handler {
 	mux.HandleFunc("POST /events/v1/{integration}", s.eventsRoute())
 	mux.HandleFunc("POST /integrations/v1/connections/{integration}/key", s.handout)
 	mux.HandleFunc("POST /integrations/v1/events/replay", s.replay)
+	mux.HandleFunc("POST /integrations/v1/first-copy", s.firstCopy)
+	mux.HandleFunc("POST /integrations/v1/first-copy/retry", s.retryCopies)
 	mux.HandleFunc("POST /erasure/v1/subject", s.erasureRoute)
 	mux.HandleFunc("POST /erasure/v1/tenant", s.erasureRoute)
 	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {

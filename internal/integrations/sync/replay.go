@@ -8,7 +8,6 @@ import (
 	"github.com/sirupsen/logrus"
 
 	"github.com/supatype/server/internal/integrations/store"
-	"github.com/supatype/server/internal/modes"
 	"github.com/supatype/server/internal/utilities"
 )
 
@@ -34,12 +33,7 @@ type replayRequest struct {
 // no attempts and the worker picks them up. The answer is {"replayed": n}.
 func ReplayHandler(r Replayer, serviceKey func() string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		key := ""
-		if serviceKey != nil {
-			key = serviceKey()
-		}
-		if !modes.ServiceRoleBearer(req, key) {
-			utilities.WriteCodeMessage(w, http.StatusUnauthorized, "service_role_required", "this route needs the service role key")
+		if !requireServiceRole(w, req, serviceKey) {
 			return
 		}
 		filter, msg := readReplay(w, req)

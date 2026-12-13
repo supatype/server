@@ -55,6 +55,8 @@ var stubRoutes = []struct {
 }{
 	{handoutPath, true},
 	{"/integrations/v1/events/replay", true},
+	{"/integrations/v1/first-copy", true},
+	{"/integrations/v1/first-copy/retry", true},
 	{"/erasure/v1/subject", true},
 	{"/erasure/v1/tenant", true},
 }

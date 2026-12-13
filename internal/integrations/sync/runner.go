@@ -119,14 +119,24 @@ func sleepFor(ctx context.Context, d time.Duration) error {
 // signing in again resumes it. It never fails the caller: a failure is logged and the next
 // connection tries again.
 func (r *Runner) OnNewTenant(ctx context.Context, integration, tenant string) {
-	tables := r.copyTables(integration)
-	if len(tables) == 0 {
-		return
-	}
-	if err := r.cfg.Store.EnsureSyncState(ctx, integration, tenant, tables); err != nil {
+	if _, err := r.ScheduleFirstCopy(ctx, integration, tenant); err != nil {
 		r.cfg.Log.WithFields(logrus.Fields{"integration": integration, "tenant": tenant, "status": "unrecorded"}).
 			Error("the first copy could not be scheduled")
 	}
+}
+
+// ScheduleFirstCopy is what OnNewTenant does, with the failure returned: it makes the first copy of
+// each copyable model due now and says how many models that was. The admin route that starts a
+// static-key integration's first copy calls it.
+func (r *Runner) ScheduleFirstCopy(ctx context.Context, integration, tenant string) (int, error) {
+	tables := r.copyTables(integration)
+	if len(tables) == 0 {
+		return 0, nil
+	}
+	if err := r.cfg.Store.EnsureSyncState(ctx, integration, tenant, tables); err != nil {
+		return 0, err
+	}
+	return len(tables), nil
 }
 
 // copyTables lists, in name order, the tables of an integration whose first copy this server can run.

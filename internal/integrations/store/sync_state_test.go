@@ -174,3 +174,37 @@ func TestEachSettleCarriesItsOwnValues(t *testing.T) {
 		t.Error("a failed copy keeps its cursor and says why")
 	}
 }
+
+func TestRetryingFailedCopiesMovesOnlyFailedFirstCopiesBackToDue(t *testing.T) {
+	q := &syncQuerier{}
+	n, err := retryFailed(context.Background(), q, "acme", "t1")
+	if err != nil || n != 1 {
+		t.Fatalf("retryFailed = %d, %v", n, err)
+	}
+	sql := strings.ToLower(q.calls[0].sql)
+	for _, want := range []string{"status = 'due'", "attempts = 0", "last_error = null", "phase = 'first_copy'", "status = 'failed'"} {
+		if !strings.Contains(sql, want) {
+			t.Errorf("retry SQL lacks %q", want)
+		}
+	}
+	if strings.Contains(sql, "cursor") {
+		t.Error("the cursor must be kept so a copy resumes where it stopped")
+	}
+	if got, ok := q.calls[0].args[1].(*string); !ok || got == nil || *got != "t1" {
+		t.Errorf("tenant arg = %v", q.calls[0].args[1])
+	}
+}
+
+func TestRetryingWithNoTenantCoversEveryTenantOfTheIntegration(t *testing.T) {
+	q := &syncQuerier{}
+	if _, err := retryFailed(context.Background(), q, "acme", ""); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := q.calls[0].args[1].(*string); !ok || got != nil {
+		t.Errorf("tenant arg = %v, want a null", q.calls[0].args[1])
+	}
+	q.execErr = errors.New("down")
+	if _, err := retryFailed(context.Background(), q, "acme", ""); err == nil {
+		t.Error("want an error")
+	}
+}

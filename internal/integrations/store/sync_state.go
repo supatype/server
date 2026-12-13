@@ -159,3 +159,29 @@ func writeSync(ctx context.Context, q querier, sql string, k SyncKey, extra ...a
 	}
 	return nil
 }
+
+// retryFailedSQL puts failed first copies back to due now with their attempts reset. The cursor is
+// kept, so a copy resumes where it stopped. $2 is the tenant, or null for every tenant of the
+// integration.
+const retryFailedSQL = `update integrations.sync_state
+	set status = 'due', due_at = now(), attempts = 0, last_error = null, updated_at = now()
+	where integration = $1 and phase = 'first_copy' and status = 'failed'
+	  and ($2::text is null or tenant = $2)`
+
+// RetryFailedCopies puts the failed first copies of an integration back to due, for one tenant or,
+// when tenant is empty, for every tenant. It returns how many rows it moved.
+func (s *Store) RetryFailedCopies(ctx context.Context, integration, tenant string) (int64, error) {
+	return retryFailed(ctx, s.pool, integration, tenant)
+}
+
+func retryFailed(ctx context.Context, q querier, integration, tenant string) (int64, error) {
+	var only *string
+	if tenant != "" {
+		only = &tenant
+	}
+	tag, err := q.Exec(ctx, retryFailedSQL, integration, only)
+	if err != nil {
+		return 0, fmt.Errorf("integrations store: retry failed copies: %w", err)
+	}
+	return tag.RowsAffected(), nil
+}

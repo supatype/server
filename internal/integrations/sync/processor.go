@@ -64,6 +64,9 @@ type Config struct {
 	Caller Caller
 	Eraser Eraser
 	Hooks  HookCaller
+	// Values supplies the session values of a tenant's connection for fromSession columns. Nil
+	// leaves those columns out of every row.
+	Values SessionSource
 	// Schema is the schema the model tables live in. Empty means public.
 	Schema string
 	Batch  int
@@ -101,6 +104,7 @@ func (p *Processor) RunOnce(ctx context.Context) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	ctx = withSessionCache(ctx)
 	for _, ev := range events {
 		if ctx.Err() != nil {
 			break
@@ -280,7 +284,11 @@ func (p *Processor) planSave(ctx context.Context, ev store.Event, body, obj any,
 	if err != nil {
 		return action{}, err
 	}
-	in := Incoming{Tenant: ev.Tenant, Object: obj, Version: version}
+	session, err := loadSession(ctx, p.cfg.Values, a.src, ev.Tenant)
+	if err != nil {
+		return action{}, err
+	}
+	in := Incoming{Tenant: ev.Tenant, Object: obj, Version: version, Session: session}
 	base, err := MapRow(a.src, in)
 	if err != nil {
 		return action{}, permanent(err)

@@ -43,6 +43,7 @@ func replaceChildren(ctx context.Context, tx pgx.Tx, schema string, child spec.C
 		if err != nil {
 			return 0, err
 		}
+		row = stampSession(child.Columns.FromSession, in.Session, row)
 		sql, args := upsertStatement(target.ident(), conflict, row, "")
 		if _, err := tx.Exec(ctx, sql, args...); err != nil {
 			return 0, fmt.Errorf("save child: %w", err)

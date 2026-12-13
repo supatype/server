@@ -675,7 +675,7 @@ SUPATYPE_INTEGRATIONS_EVENT_RETENTION
 SUPATYPE_INTEGRATIONS_FAILED_EVENT_RETENTION
     struct internal/config.Config
 SUPATYPE_INTEGRATION_*
-    call internal/integrations/spec/secrets.go:38
+    call internal/config/integration_secret.go:12
 SUPATYPE_INTERNAL_ADDR
     struct internal/config.Config
 SUPATYPE_INTERNAL_HMAC_SECRET

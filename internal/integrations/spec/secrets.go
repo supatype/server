@@ -3,13 +3,14 @@ package spec
 import (
 	"errors"
 	"fmt"
-	"os"
 	"regexp"
+
+	"github.com/supatype/server/internal/config"
 )
 
 // EnvPrefix is put in front of every name a definition gives, so a definition cannot point the
 // server at its own secrets (SUPATYPE_JWT_SECRET and the rest).
-const EnvPrefix = "SUPATYPE_INTEGRATION_"
+const EnvPrefix = config.IntegrationSecretPrefix
 
 // maxSecretNames is how many names a secret may list: current, and previous during a rotation.
 const maxSecretNames = 2
@@ -29,15 +30,14 @@ type Secrets interface {
 	Lookup(name string) (string, bool)
 }
 
-type envSecrets struct{}
+// SecretsFunc is a Secrets made from a lookup function.
+type SecretsFunc func(name string) (string, bool)
 
-// EnvSecrets reads SUPATYPE_INTEGRATION_<NAME> from the environment at the moment of use.
-func EnvSecrets() Secrets { return envSecrets{} }
+// Lookup calls f.
+func (f SecretsFunc) Lookup(name string) (string, bool) { return f(name) }
 
-func (envSecrets) Lookup(name string) (string, bool) {
-	v, ok := os.LookupEnv(EnvPrefix + name)
-	return v, ok && v != ""
-}
+// EnvSecrets reads SUPATYPE_INTEGRATION_<NAME> through internal/config at the moment of use.
+func EnvSecrets() Secrets { return SecretsFunc(config.IntegrationSecret) }
 
 // ValidSecretName reports whether name may be named by a definition.
 func ValidSecretName(name string) bool { return secretNamePattern.MatchString(name) }

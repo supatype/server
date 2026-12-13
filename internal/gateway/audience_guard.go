@@ -163,10 +163,11 @@ func (g tokenGuard) middleware(next http.Handler) http.Handler {
 		// admitted (appMCP.forward). Whatever a caller sent is dropped before a hook or an upstream sees it.
 		stripMCPMarkers(r.Header)
 		if !g.carriesForeignToken(r, "") {
-			r, relayProofBad := g.markRelayed(r)
+			var relayProofBad bool
+			r, relayProofBad = g.markRelayed(r)
 			if g.refusesUnadmittedRelay(r) {
 				if relayProofBad {
-					g.tellKeyVersion(w, r)
+					refusedProof(w, r, g.keyVersion)
 				}
 				refuseRelayMarker(w)
 				return
@@ -178,7 +179,7 @@ func (g tokenGuard) middleware(next http.Handler) http.Handler {
 		bearer, resource, verdict := g.judgeMCPCall(r)
 		if verdict != callProven {
 			if verdict == callProofBad {
-				g.tellKeyVersion(w, r)
+				refusedProof(w, r, g.keyVersion)
 			}
 			refuseAudience(w)
 			return
@@ -225,17 +226,6 @@ func (g tokenGuard) carriesForeignToken(r *http.Request, except string) bool {
 	return false
 }
 
-// provenMCPCall reports whether r is a route of the surface its foreign token was issued for, carrying
-// that token as the bearer and nowhere else, with a valid proof for exactly this call. It returns that
-// bearer and the surface.
-func (g tokenGuard) provenMCPCall(r *http.Request) (string, mcpResource, bool) {
-	bearer, resource, verdict := g.judgeMCPCall(r)
-	if verdict != callProven {
-		return "", 0, false
-	}
-	return bearer, resource, true
-}
-
 // callVerdict is how judgeMCPCall found a call.
 type callVerdict int
 
@@ -247,8 +237,10 @@ const (
 	callProven
 )
 
-// judgeMCPCall is provenMCPCall with the reason a call was refused: only a call that is shaped like an MCP
-// call and then fails its proof is callProofBad, the one case a caller can mend by deriving another key.
+// judgeMCPCall says whether r is a route of the surface its foreign token was issued for, carrying that
+// token as the bearer and nowhere else, with a valid proof for exactly this call, and returns that bearer and
+// the surface. Only a call that is shaped like an MCP call and then fails its proof is callProofBad, the one
+// case a caller can mend by deriving another key.
 func (g tokenGuard) judgeMCPCall(r *http.Request) (string, mcpResource, callVerdict) {
 	bearer := bearerToken(r)
 	if bearer == "" {
@@ -263,11 +255,6 @@ func (g tokenGuard) judgeMCPCall(r *http.Request) (string, mcpResource, callVerd
 		return "", 0, callProofBad
 	}
 	return bearer, resource, callProven
-}
-
-// tellKeyVersion adds the key version header to a refusal of a call whose proof did not verify.
-func (g tokenGuard) tellKeyVersion(w http.ResponseWriter, r *http.Request) {
-	refusedProof(w, r, g.keyVersion)
 }
 
 // refusedProof says, on the refusal of a call whose MCP proof did not verify, which tenant key version this

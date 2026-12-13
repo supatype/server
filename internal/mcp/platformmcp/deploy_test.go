@@ -19,7 +19,8 @@ func deployClaims() jwt.MapClaims {
 
 var deployToolNames = []string{
 	"get_schema_source", "list_migrations", "plan_schema_change", "apply_schema_plan",
-	"get_function_source", "deploy_functions", "get_deploy_plan",
+	"get_function_source", "list_function_versions", "deploy_functions", "rollback_functions", "get_deploy_plan", "rollback_schema",
+	"stage_site_files", "publish_site", "rollback_site",
 }
 
 func toolNamesOf(t *testing.T, cs *sdk.ClientSession) map[string]*sdk.Tool {
@@ -78,8 +79,8 @@ func TestAWriteGrantCallingADeployToolItIsNotShownIsRefused(t *testing.T) {
 func TestEveryDeployToolHasATitleAndTheRightHints(t *testing.T) {
 	r := newRig(t, 0)
 	listed := toolNamesOf(t, r.connect(t, mint(t, deployClaims())))
-	reads := map[string]bool{"get_schema_source": true, "list_migrations": true, "get_function_source": true, "get_deploy_plan": true}
-	destructive := map[string]bool{"apply_schema_plan": true, "deploy_functions": true}
+	reads := map[string]bool{"get_schema_source": true, "list_migrations": true, "get_function_source": true, "list_function_versions": true, "get_deploy_plan": true}
+	destructive := map[string]bool{"apply_schema_plan": true, "deploy_functions": true, "rollback_functions": true, "rollback_schema": true, "publish_site": true, "rollback_site": true}
 	for _, name := range deployToolNames {
 		tool := listed[name]
 		if tool == nil || tool.Title == "" || tool.Annotations == nil || tool.Annotations.Title != tool.Title {
@@ -154,8 +155,23 @@ var routeCases = []routeCase{
 		`{"base":"20261201_init","files":[{"path":"schema/a.ts","content":"export {}"}],"removed":["schema/b.ts"],"hooks":[{"name":"h","source":"x"}]}`},
 	{"apply_schema_plan", map[string]any{"plan": "p-1"}, "POST", stagingDeploy + "/schema/apply", `{"plan":"p-1"}`},
 	{"get_function_source", map[string]any{"name": "hello", "version": "previous"}, "GET", stagingDeploy + "/functions/hello/source?version=previous", ""},
+	{"get_function_source", map[string]any{"name": "hello", "version": "3"}, "GET", stagingDeploy + "/functions/hello/source?version=3", ""},
+	{"list_function_versions", map[string]any{"name": "hello"}, "GET", stagingDeploy + "/functions/hello/versions", ""},
+	{"rollback_functions", map[string]any{"name": "hello", "version": 2}, "POST", stagingDeploy + "/functions/rollback", `{"name":"hello","version":2}`},
+	{"rollback_functions", map[string]any{"plan": "p-1"}, "POST", stagingDeploy + "/functions/rollback", `{"plan":"p-1"}`},
 	{"deploy_functions", map[string]any{"functions": []map[string]any{{"name": "hello", "entrypoint": "index.ts", "source": "x"}}}, "POST", stagingDeploy + "/functions/deploy", `{"functions":[{"name":"hello","entrypoint":"index.ts","source":"x"}]}`},
 	{"get_deploy_plan", map[string]any{"plan": "p-1"}, "GET", stagingDeploy + "/plans/p-1", ""},
+	{"plan_schema_change", map[string]any{"base": "20261201_init", "files": []map[string]any{{"path": "schema/a.ts", "content": "export {}"}}, "allow_destructive": true},
+		"POST", stagingDeploy + "/schema/plan",
+		`{"base":"20261201_init","files":[{"path":"schema/a.ts","content":"export {}"}],"allow_destructive":true}`},
+	{"rollback_schema", map[string]any{"allow_destructive": true}, "POST", stagingDeploy + "/schema/rollback", `{"allow_destructive":true}`},
+	{"rollback_schema", map[string]any{"plan": "p-1"}, "POST", stagingDeploy + "/schema/rollback", `{"plan":"p-1"}`},
+	{"stage_site_files", map[string]any{"base": "empty", "spa": true, "files": []map[string]any{{"path": "index.html", "content": "<p>hi</p>"}, {"path": "logo.png", "content": "iVBORw0=", "encoding": "base64"}}, "remove": []string{"old.html"}},
+		"POST", stagingDeploy + "/site/stage",
+		`{"base":"empty","files":[{"path":"index.html","content":"<p>hi</p>"},{"path":"logo.png","content":"iVBORw0=","encoding":"base64"}],"remove":["old.html"],"spa":true}`},
+	{"publish_site", map[string]any{"draft": "d-1"}, "POST", stagingDeploy + "/site/publish", `{"draft":"d-1"}`},
+	{"rollback_site", map[string]any{"to": "dep-1"}, "POST", stagingDeploy + "/site/rollback", `{"to":"dep-1"}`},
+	{"rollback_site", map[string]any{}, "POST", stagingDeploy + "/site/rollback", `{}`},
 }
 
 func (c routeCase) input() map[string]any {
@@ -228,9 +244,30 @@ func TestDeployToolsRefuseAnIdThatCouldLeaveItsPathSegment(t *testing.T) {
 		{"get_function_source", map[string]any{"name": "hello", "version": "latest"}, "", "", ""},
 		{"get_deploy_plan", map[string]any{"plan": "a/../b"}, "", "", ""},
 		{"apply_schema_plan", map[string]any{"plan": ""}, "", "", ""},
+		{"get_function_source", map[string]any{"name": "hello", "version": "0"}, "", "", ""},
+		{"get_function_source", map[string]any{"name": "hello", "version": "03"}, "", "", ""},
+		{"get_function_source", map[string]any{"name": "hello", "version": "+3"}, "", "", ""},
+		{"get_function_source", map[string]any{"name": "hello", "version": "1e3"}, "", "", ""},
+		{"get_function_source", map[string]any{"name": "hello", "version": "-1"}, "", "", ""},
+		{"list_function_versions", map[string]any{"name": "../x"}, "", "", ""},
+		{"rollback_functions", map[string]any{}, "", "", ""},
+		{"rollback_functions", map[string]any{"name": "hello"}, "", "", ""},
+		{"rollback_functions", map[string]any{"version": 2}, "", "", ""},
+		{"rollback_functions", map[string]any{"name": "hello", "version": 0}, "", "", ""},
+		{"rollback_functions", map[string]any{"name": "hello", "version": -2}, "", "", ""},
+		{"rollback_functions", map[string]any{"name": "hello", "version": 1000000000}, "", "", ""},
+		{"rollback_functions", map[string]any{"name": "hello", "version": 9007199254740991}, "", "", ""},
+		{"get_function_source", map[string]any{"name": "hello", "version": "1000000000"}, "", "", ""},
+		{"rollback_functions", map[string]any{"name": "../x", "version": 2}, "", "", ""},
+		{"rollback_functions", map[string]any{"name": "hello", "version": 2, "plan": "p-1"}, "", "", ""},
+		{"rollback_functions", map[string]any{"plan": "a/../b"}, "", "", ""},
 		{"deploy_functions", map[string]any{}, "", "", ""},
 		{"deploy_functions", map[string]any{"plan": "p-1", "functions": []map[string]any{{"name": "f", "entrypoint": "i.ts", "source": "x"}}}, "", "", ""},
 		{"plan_schema_change", map[string]any{"base": nil, "files": []map[string]any{}}, "", "", ""},
+		{"rollback_schema", map[string]any{}, "", "", ""},
+		{"rollback_schema", map[string]any{"allow_destructive": false}, "", "", ""},
+		{"rollback_schema", map[string]any{"plan": "p-1", "allow_destructive": true}, "", "", ""},
+		{"rollback_schema", map[string]any{"plan": "a/../b"}, "", "", ""},
 	} {
 		if res := callTool(t, cs, c.tool, c.input()); !res.IsError {
 			t.Errorf("%s %v was accepted: %s", c.tool, c.args, textOf(res))
@@ -242,7 +279,7 @@ func TestDeployToolsRefuseAnIdThatCouldLeaveItsPathSegment(t *testing.T) {
 }
 
 func TestAnApprovalRequiredAnswerIsANormalResultWithThePlanAndTheLink(t *testing.T) {
-	for _, tool := range []string{"apply_schema_plan", "deploy_functions"} {
+	for _, tool := range []string{"apply_schema_plan", "deploy_functions", "rollback_functions", "rollback_schema"} {
 		t.Run(tool, func(t *testing.T) {
 			r := newRig(t, 0)
 			r.cp.reply(202, `{"error":"approval_required","plan":{"id":"p-9","needsApproval":true,"approvalUrl":"https://studio.example.test/project/st1/deploy-plans/p-9","expiresAt":"2026-12-10T12:30:00Z"}}`)
@@ -271,6 +308,7 @@ func TestAnApprovalRequiredAnswerIsANormalResultWithThePlanAndTheLink(t *testing
 func TestEveryRefusalCodeOfTheContractReachesTheAgentWithItsMessage(t *testing.T) {
 	statuses := map[string]int{
 		"deploy_not_granted": 403, "no_deploy_role": 403, "destructive_refused": 422, "config_refused": 422, "compile_failed": 422,
+		"nothing_to_roll_back": 409, "no_rollback_sql": 409, "engine_too_old": 409, "plan_is_rollback": 409, "plan_not_rollback": 409,
 		"hooks_refused": 422, "base_moved": 409, "plan_applied": 409, "plan_expired": 410,
 		"too_large": 413, "compile_busy": 429, "rate_limited": 429, "audit_unavailable": 503, "validation_error": 400,
 	}
@@ -484,5 +522,123 @@ func TestATokenTheControlPlaneRefusedLosesTheDeployLimit(t *testing.T) {
 	r.post(t, bearerHeader(token), listOrgsCall)
 	if got := r.post(t, bearerHeader(token), bigPlanCall()).StatusCode; got != http.StatusRequestEntityTooLarge {
 		t.Errorf("after a 401 from the control plane: status %d, want 413", got)
+	}
+}
+
+// destructiveCalls are the calls that can drop data, each with the arguments that would do it.
+var destructiveCalls = []routeCase{
+	{"plan_schema_change", map[string]any{"base": nil, "files": []map[string]any{{"path": "schema/a.ts", "content": "x"}}, "allow_destructive": true}, "", "", ""},
+	{"apply_schema_plan", map[string]any{"plan": "p-1"}, "", "", ""},
+	{"rollback_schema", map[string]any{"allow_destructive": true}, "", "", ""},
+	{"rollback_schema", map[string]any{"plan": "p-1"}, "", "", ""},
+}
+
+func TestAReadOrWriteGrantCannotReachADestructiveCallEvenByNamingTheTool(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		claims jwt.MapClaims
+	}{
+		{"read only", claims()},
+		{"read and write", writeClaims()},
+		{"deploy without write", with(claims(), "scope", "mcp:read mcp:deploy org:o1")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRig(t, 0)
+			cs := r.connect(t, mint(t, tc.claims))
+			for _, c := range destructiveCalls {
+				if res, err := cs.CallTool(context.Background(), &sdk.CallToolParams{Name: c.tool, Arguments: c.input()}); err == nil && !res.IsError {
+					t.Errorf("%s with %v: %s", c.tool, c.args, textOf(res))
+				}
+			}
+			if n := len(r.cp.requests()); n != 0 {
+				t.Errorf("%d control plane calls, want none", n)
+			}
+		})
+	}
+}
+
+func TestAllowDestructiveIsOffUnlessTheAgentSendsItTrue(t *testing.T) {
+	r := newRig(t, 0)
+	r.cp.reply(200, `{"data":{"id":"p"}}`)
+	cs := r.connect(t, mint(t, deployClaims()))
+	base := map[string]any{"project": "shop", "environment": "staging", "base": nil, "files": []map[string]any{{"path": "schema/a.ts", "content": "x"}}}
+	for _, flag := range []any{nil, false} {
+		args := map[string]any{}
+		for k, v := range base {
+			args[k] = v
+		}
+		if flag != nil {
+			args["allow_destructive"] = flag
+		}
+		if res := callTool(t, cs, "plan_schema_change", args); res.IsError {
+			t.Fatalf("plan with allow_destructive %v: %s", flag, textOf(res))
+		}
+	}
+	for _, got := range r.cp.requests() {
+		if strings.Contains(string(got.body), "allow_destructive") {
+			t.Errorf("a plan without the flag sent it: %s", got.body)
+		}
+	}
+}
+
+func TestADestructiveToolSaysWhatItDestroysAndTheOthersDoNotPromiseSafety(t *testing.T) {
+	r := newRig(t, 0)
+	listed := toolNamesOf(t, r.connect(t, mint(t, deployClaims())))
+	for _, name := range []string{"rollback_schema", "apply_schema_plan", "plan_schema_change"} {
+		desc := strings.ToLower(listed[name].Description)
+		if !strings.Contains(desc, "allow_destructive") {
+			t.Errorf("%s does not tell the agent about allow_destructive: %s", name, listed[name].Description)
+		}
+	}
+	if strings.Contains(listed["plan_schema_change"].Description, "is refused."+deployRules) {
+		t.Errorf("plan_schema_change still says a destructive change is always refused")
+	}
+	raw, _ := json.Marshal(listed["rollback_schema"].InputSchema)
+	if !strings.Contains(string(raw), "allow_destructive") || !strings.Contains(string(raw), `"plan"`) {
+		t.Errorf("rollback_schema input schema: %s", raw)
+	}
+}
+
+// base_moved and not_found come from the schema, function and site routes alike, so their advice must
+// name the path of the tool that was called, not only the schema's.
+func TestSharedRefusalAdviceNamesNoOneToolsNextStep(t *testing.T) {
+	cases := []struct{ tool, code, want string }{
+		{"publish_site", "base_moved", "stage_site_files"},
+		{"deploy_functions", "base_moved", "get_function_source"},
+		{"apply_schema_plan", "not_found", "plan"},
+	}
+	for _, c := range cases {
+		t.Run(c.tool+"/"+c.code, func(t *testing.T) {
+			r := newRig(t, 0)
+			r.cp.reply(409, `{"error":"`+c.code+`"}`)
+			in := map[string]any{"project": "shop", "environment": "staging", "plan": "p-1"}
+			if c.tool == "publish_site" {
+				in = map[string]any{"project": "shop", "environment": "staging", "draft": "d-1"}
+			}
+			text := textOf(callTool(t, r.connect(t, mint(t, deployClaims())), c.tool, in))
+			if !strings.Contains(text, c.want) {
+				t.Errorf("%s advice for %s does not say %q: %q", c.code, c.tool, c.want, text)
+			}
+		})
+	}
+}
+
+// A refusal code the deploy contract does not list, such as one the schema engine raised, reaches the
+// agent as itself, never as the account service's guess from the status alone.
+func TestAnUnlistedDeployRefusalReachesTheAgentAsItself(t *testing.T) {
+	r := newRig(t, 0)
+	r.cp.reply(409, `{"error":"some_engine_refusal","message":"the engine says no"}`)
+	text := textOf(callTool(t, r.connect(t, mint(t, deployClaims())), "rollback_schema", map[string]any{"project": "shop", "environment": "staging", "allow_destructive": true}))
+	if !strings.Contains(text, "some_engine_refusal:") || !strings.Contains(text, "the engine says no") || strings.Contains(text, "slug") {
+		t.Errorf("text %q", text)
+	}
+}
+
+func TestARollbackThatWouldLoseDataSaysToFixForward(t *testing.T) {
+	r := newRig(t, 0)
+	r.cp.reply(409, `{"error":"data_not_restorable","message":"This migration dropped posts.body"}`)
+	text := textOf(callTool(t, r.connect(t, mint(t, deployClaims())), "rollback_schema", map[string]any{"project": "shop", "environment": "staging", "allow_destructive": true}))
+	if !strings.Contains(text, "data_not_restorable:") || !strings.Contains(text, "fix it forward") {
+		t.Errorf("text %q", text)
 	}
 }

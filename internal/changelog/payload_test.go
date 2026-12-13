@@ -244,3 +244,20 @@ func TestRenderingRewritesRowsAndOldAndKeepsDecodedValuesOnFailure(t *testing.T)
 		t.Fatalf("a render failure keeps the decoded row and is reported: %d %+v", failures, got)
 	}
 }
+
+func TestDeliveriesNameTheirTableOperationAndRowKeys(t *testing.T) {
+	ds := build(t, fullTxn(t, recActor, recInsert, recInsert2, recDelete), "")
+	if len(ds) != 2 {
+		t.Fatalf("want an insert and a delete, got %d", len(ds))
+	}
+	ins, del := ds[0], ds[1]
+	if ins.Schema != "public" || ins.Table != "posts" || ins.Operation != "insert" {
+		t.Fatalf("insert: %+v", ins)
+	}
+	if string(ins.RowKeys) != `[{"id":1},{"id":2}]` {
+		t.Fatalf("row keys hold the primary key and nothing else, got %s", ins.RowKeys)
+	}
+	if del.Operation != "delete" || string(del.RowKeys) != `[{"id":1}]` {
+		t.Fatalf("a delete is named by its old row: %s", del.RowKeys)
+	}
+}

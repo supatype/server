@@ -14,6 +14,7 @@ import (
 
 	"github.com/supatype/server/internal/apiconfig"
 	"github.com/supatype/server/internal/cacheceiling"
+	"github.com/supatype/server/internal/changelog"
 	"github.com/supatype/server/internal/config"
 	"github.com/supatype/server/internal/data/keyspace"
 	"github.com/supatype/server/internal/modes"
@@ -106,6 +107,9 @@ type Deps struct {
 	// pushed app MCP section. Nil MCPSwitch answers /config/mcp with 503.
 	MCPSwitch apiconfig.MCPSwitchStore
 	MCPApp    func(*http.Request) *proxy.AppMCP
+	// HookDeadLetters resolves the after-hook dead-letter service, or nil where this server keeps
+	// none. Nil answers /hooks/dead-letters with 503.
+	HookDeadLetters func() *changelog.DeadLetters
 }
 
 func Handler(d Deps) http.Handler {
@@ -123,6 +127,7 @@ func Handler(d Deps) http.Handler {
 
 	mux.HandleFunc("/site/status", only(http.MethodGet, siteStatusHandler(d.Site)))
 
+	mountHookDeadLetterRoutes(mux, d.HookDeadLetters)
 	mountCacheRoutes(mux, cfg, vc, platform, stats)
 	mountKeyspaceStatsRoutes(mux, cfg, d.Monitor)
 

@@ -220,7 +220,13 @@ func isIgnoreCaptchaRoute(req *http.Request) bool {
 		return false
 	}
 
-	switch utilities.GrantType(req) {
+	grant := utilities.GrantType(req)
+	if isTokenExchangeGrant(grant) {
+		// The outside issuer's signature is the proof; there is no person to show a challenge to.
+		return true
+	}
+
+	switch grant {
 	case "pkce":
 		return true
 

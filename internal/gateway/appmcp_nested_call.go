@@ -11,8 +11,9 @@ import (
 	"github.com/supatype/server/internal/txwrite"
 )
 
-// The request side of POST /app-mcp/nested/{table}: reading the body and holding it to the manifest.
-// Everything here is the gateway re-checking what the MCP checked, so nothing is trusted from it, and
+// The request side of POST /app-mcp/nested/{table} and POST /nested/v1/{table}: reading the body and
+// holding it to the manifest. On the MCP route everything here is the gateway re-checking what the MCP
+// checked, so nothing is trusted from it. What the two routes read differently is behind nestedRules, and
 // none of it touches SQL (a refused call never takes a connection).
 
 const (
@@ -45,6 +46,14 @@ type nestedBody struct {
 	Key      map[string]json.RawMessage `json:"key"`
 	Record   map[string]json.RawMessage `json:"record"`
 	Children map[string]nestedLists     `json:"children"`
+
+	VersionBump     string `json:"version_bump"`
+	ChangeSummary   string `json:"change_summary"`
+	ExpectedVersion string `json:"expected_version"`
+}
+
+func (b nestedBody) versions() versionSettings {
+	return versionSettings{bump: b.VersionBump, summary: b.ChangeSummary, expected: b.ExpectedVersion}
 }
 
 // nestedRelation is one declared relation the call writes, with the child model it resolved to.
@@ -59,6 +68,7 @@ type nestedRelation struct {
 
 // nestedCall is a request that passed the checks that need only the manifest.
 type nestedCall struct {
+	rules  nestedRules
 	op     string
 	parent proxy.AppMCPModel
 	// key is the parent's key as sent, and keyText the same as the text a Row.Match takes. Both are empty on a create.
@@ -66,6 +76,8 @@ type nestedCall struct {
 	keyText map[string]string
 	record  map[string]json.RawMessage
 	rels    []nestedRelation
+	// versions are the version settings the body carried, checked.
+	versions versionSettings
 }
 
 func (r nestedRelation) size() int {
@@ -81,29 +93,39 @@ func tooMany(path string, limit int) *txwrite.Error {
 	return &txwrite.Error{Status: http.StatusBadRequest, Code: txwrite.CodeTooMany, Path: path, Max: limit}
 }
 
-// readNested reads the body and resolves it against the manifest: the parent is exposed for the
-// operation, nothing it touches keeps drafts, every relation is declared with the operations used and
-// its child model exposed for them, the runtime switches allow all of it and the token may write.
+// readNested is readNestedWith for the app MCP: the parent is exposed for the operation, every relation
+// is declared with the operations used and its child model exposed for them, the runtime switches allow
+// all of it and the token may write.
 func readNested(r *http.Request, app *proxy.AppMCP, restSchema, table string, scopes []string) (*nestedCall, *appRefusal) {
+	return readNestedWith(r, mcpRules{app: app, scopes: scopes}, restSchema, table)
+}
+
+// readNestedWith reads the body and resolves it against the manifest as rules read it: the parent
+// is allowed the operation, nothing it touches keeps drafts and every relation is declared with the
+// operations used.
+func readNestedWith(r *http.Request, rules nestedRules, restSchema, table string) (*nestedCall, *appRefusal) {
 	body, ref := readNestedBody(r)
 	if ref != nil {
 		return nil, ref
 	}
-	parent, ok := app.ModelForTable(restSchema, table)
-	if !ok || !app.Allows(parent, body.Op) {
+	parent, ok := rules.model(restSchema, table)
+	if !ok || !rules.allows(parent, body.Op) {
 		return nil, notExposed(http.StatusForbidden, "")
 	}
 	if parent.Drafts {
 		return nil, notExposed(http.StatusBadRequest, "")
 	}
-	if ref := requireWrite(scopes); ref != nil {
+	if ref := rules.mayWrite(); ref != nil {
 		return nil, ref
 	}
-	call := &nestedCall{op: body.Op, parent: parent, key: body.Key, record: body.Record}
+	if ref := checkVersionSettings(body.versions(), rules, parent.Versions); ref != nil {
+		return nil, ref
+	}
+	call := &nestedCall{rules: rules, op: body.Op, parent: parent, key: body.Key, record: body.Record, versions: body.versions()}
 	if ref := call.readKey(); ref != nil {
 		return nil, ref
 	}
-	if call.rels, ref = resolveRelations(app, restSchema, call, body.Children); ref != nil {
+	if call.rels, ref = resolveRelations(restSchema, call, body.Children); ref != nil {
 		return nil, ref
 	}
 	if len(call.rels) == 0 {
@@ -116,6 +138,9 @@ func readNestedBody(r *http.Request) (nestedBody, *appRefusal) {
 	raw, ref := readAppBody(r)
 	if ref != nil {
 		return nestedBody{}, ref
+	}
+	if !exactNestedKeys(raw) {
+		return nestedBody{}, invalidBody()
 	}
 	var body nestedBody
 	dec := json.NewDecoder(bytes.NewReader(raw))
@@ -162,10 +187,10 @@ func scalarKey(obj map[string]json.RawMessage, cols []string) (map[string]string
 	return out, true
 }
 
-func resolveRelations(app *proxy.AppMCP, restSchema string, c *nestedCall, children map[string]nestedLists) ([]nestedRelation, *appRefusal) {
+func resolveRelations(restSchema string, c *nestedCall, children map[string]nestedLists) ([]nestedRelation, *appRefusal) {
 	var rels []nestedRelation
 	for _, name := range sortedKeys(children) {
-		rel, ref := resolveRelation(app, restSchema, c, name, children[name])
+		rel, ref := resolveRelation(restSchema, c, name, children[name])
 		if ref != nil {
 			return nil, ref
 		}
@@ -177,7 +202,7 @@ func resolveRelations(app *proxy.AppMCP, restSchema string, c *nestedCall, child
 }
 
 // resolveRelation holds one relation to the manifest. A refusal names the relation as its column.
-func resolveRelation(app *proxy.AppMCP, restSchema string, c *nestedCall, name string, lists nestedLists) (nestedRelation, *appRefusal) {
+func resolveRelation(restSchema string, c *nestedCall, name string, lists nestedLists) (nestedRelation, *appRefusal) {
 	refuse := notExposed(http.StatusBadRequest, name)
 	link, ok := c.parent.Child(name)
 	if !ok {
@@ -187,16 +212,19 @@ func resolveRelation(app *proxy.AppMCP, restSchema string, c *nestedCall, name s
 	if schema == "" {
 		schema = restSchema
 	}
-	model, ok := app.ModelForTable(schema, link.Table)
-	rel := nestedRelation{name: name, link: link, model: model, lists: lists, keyCols: link.KeyColumns(model.Key)}
-	if !ok || model.Drafts || len(rel.keyCols) == 0 || len(link.ForeignKey) == 0 || len(link.ForeignKey) != len(link.References) {
+	model, ok := c.rules.model(schema, link.Table)
+	rel := nestedRelation{name: name, link: link, model: model, lists: lists, keyCols: childKeyColumns(link, model)}
+	if !ok || model.Drafts || (len(rel.keyCols) == 0 && !link.IsHasOne()) || len(link.ForeignKey) == 0 || len(link.ForeignKey) != len(link.References) {
+		return nestedRelation{}, refuse
+	}
+	if link.IsHasOne() && (!c.rules.hasOne() || len(lists.Delete) > 0) {
 		return nestedRelation{}, refuse
 	}
 	if c.op == opCreate && (len(lists.Update) > 0 || len(lists.Delete) > 0) {
 		return nestedRelation{}, &appRefusal{status: http.StatusBadRequest, code: "invalid_body", message: "a create takes only children to create"}
 	}
 	for _, g := range lists.groups() {
-		if len(g.rows) > 0 && (!slices.Contains(link.Ops, g.kind) || !app.Allows(model, g.kind)) {
+		if len(g.rows) > 0 && (!slices.Contains(link.Ops, g.kind) || !c.rules.allows(model, g.kind)) {
 			return nestedRelation{}, refuse
 		}
 	}
@@ -204,6 +232,15 @@ func resolveRelation(app *proxy.AppMCP, restSchema string, c *nestedCall, name s
 		return nestedRelation{}, refuse
 	}
 	return rel, nil
+}
+
+// childKeyColumns are the child columns that name one child under its parent. A has-one is named by the
+// parent alone, so it has none: its row is found by the foreign key, whatever key the child table has.
+func childKeyColumns(link proxy.AppMCPChild, model proxy.AppMCPModel) []string {
+	if link.IsHasOne() {
+		return nil
+	}
+	return link.KeyColumns(model.Key)
 }
 
 // check holds the call's rows to the caps, the fields and the one-key-once rule. It runs before any
@@ -234,20 +271,20 @@ func (c *nestedCall) limits() *txwrite.Error {
 }
 
 func (c *nestedCall) checkFields() *appRefusal {
-	if ref := refuseUnwritable(c.parent, c.record); ref != nil {
+	if ref := c.rules.unwritable(c.parent, c.record); ref != nil {
 		return ref
 	}
 	for _, r := range c.rels {
-		if ref := r.checkFields(); ref != nil {
+		if ref := r.checkFields(c.rules); ref != nil {
 			return ref
 		}
 	}
 	return nil
 }
 
-// checkFields holds every row of the relation to the child model's own exposure, as checkAppBody does a
-// write to it, and refuses a row that sends the foreign key the server fills.
-func (r nestedRelation) checkFields() *appRefusal {
+// checkFields holds every row of the relation to what the rules let the child model's fields take, as
+// checkAppBody does a write to it, and refuses a row that sends the foreign key the server fills.
+func (r nestedRelation) checkFields(rules nestedRules) *appRefusal {
 	for _, group := range r.lists.groups() {
 		for _, e := range group.rows {
 			if e == nil {
@@ -260,21 +297,21 @@ func (r nestedRelation) checkFields() *appRefusal {
 			}
 		}
 	}
-	if ref := refuseUnwritable(r.model, r.lists.Create...); ref != nil {
+	if ref := rules.unwritable(r.model, r.lists.Create...); ref != nil {
 		return ref
 	}
-	return r.checkNamed()
+	return r.checkNamed(rules)
 }
 
 // checkNamed checks the rows that name an existing child: its whole key is there, an update changes
 // something, a delete carries nothing else.
-func (r nestedRelation) checkNamed() *appRefusal {
+func (r nestedRelation) checkNamed(rules nestedRules) *appRefusal {
 	for _, e := range r.lists.Update {
 		fields := r.fieldsOf(e)
-		if _, ok := scalarKey(e, r.keyCols); !ok || len(fields) == 0 {
+		if _, ok := scalarKey(e, r.keyCols); (!ok && !r.link.IsHasOne()) || len(fields) == 0 {
 			return invalidBody()
 		}
-		if ref := refuseUnwritable(r.model, fields); ref != nil {
+		if ref := rules.unwritable(r.model, fields); ref != nil {
 			return ref
 		}
 	}

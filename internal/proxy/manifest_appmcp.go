@@ -75,8 +75,11 @@ type AppMCPModel struct {
 // AppMCPChild is one relation an agent can write through the parent's tools: the child table, the
 // columns that tie it to the parent, and what may be done to it.
 type AppMCPChild struct {
-	// Field is the parent's HasMany field, and the key of the call's children object.
-	Field  string `json:"field"`
+	// Field is the parent's relation field, and the key of the call's children object.
+	Field string `json:"field"`
+	// Kind is ChildHasMany or ChildHasOne. A manifest from before has-one children carries none, and every
+	// child in it is a has-many: read it through IsHasOne.
+	Kind   string `json:"kind,omitempty"`
 	Table  string `json:"table"`
 	Schema string `json:"schema,omitempty"`
 	// ForeignKey are the child's columns that point at the parent's References, pairwise. The server fills
@@ -93,8 +96,21 @@ type AppMCPChild struct {
 // the whole call, whatever a manifest declares. Zero or more than it reads as it (spec 6, rule 6).
 const AppMCPChildCeiling = 50
 
-// EffectiveMax is the relation's cap: its declared Max, never above the ceiling.
+// The kinds of a child relation.
+const (
+	ChildHasMany = "hasMany"
+	ChildHasOne  = "hasOne"
+)
+
+// IsHasOne says the relation is one detail row keyed by the parent, not a list. An absent kind is an
+// older manifest, which knew only lists.
+func (c AppMCPChild) IsHasOne() bool { return c.Kind == ChildHasOne }
+
+// EffectiveMax is the relation's cap: its declared Max, never above the ceiling, and 1 for a has-one.
 func (c AppMCPChild) EffectiveMax() int {
+	if c.IsHasOne() {
+		return 1
+	}
 	if c.Max <= 0 || c.Max > AppMCPChildCeiling {
 		return AppMCPChildCeiling
 	}

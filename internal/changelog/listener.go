@@ -66,12 +66,18 @@ type Config struct {
 	// FiredOnRequest verifies a request-path mark from the actor marker and names the table whose
 	// after hook the request path already fired. Wired to modelhooks.RequestPathMarks.Verify.
 	FiredOnRequest func(token string) (string, bool)
+	// DeadLetters keeps deliveries whose retries ran out. Nil means they are only logged.
+	DeadLetters DeadLetterStore
+	// CloseDeadLetters releases whatever DeadLetters holds, such as its connection pool. Optional.
+	CloseDeadLetters func()
 }
 
 // Listener is the change-log reader. Safe to share; Run it once.
 type Listener struct {
 	cfg    Config
 	sender *sender
+
+	dead *DeadLetters
 
 	mu     sync.RWMutex
 	status Status
@@ -88,11 +94,33 @@ func New(cfg Config) *Listener {
 	if cfg.Slot == "" {
 		cfg.Slot = SlotName
 	}
-	return &Listener{
+	l := &Listener{
 		cfg:    cfg,
 		sender: &sender{call: cfg.Dispatcher, resolve: cfg.Resolve, workers: cfg.Workers, attempts: 5, backoff: defaultBackoff},
 		status: Status{Path: PathUnknown, Slot: cfg.Slot},
 	}
+	if cfg.DeadLetters != nil {
+		l.sender.dead = cfg.DeadLetters
+		l.dead = NewDeadLetters(cfg.DeadLetters, cfg.Dispatcher, cfg.Resolve, cfg.Hooks)
+	}
+	return l
+}
+
+// Close releases the dead-letter store's resources. Call it once, after Run has returned for good
+// (its context ended), since replays and discards use the store until then. Safe on a nil listener.
+func (l *Listener) Close() {
+	if l != nil && l.cfg.CloseDeadLetters != nil {
+		l.cfg.CloseDeadLetters()
+	}
+}
+
+// DeadLetters is the service for listing, replaying and discarding dead letters, or nil when the
+// listener has no store (and on a nil listener).
+func (l *Listener) DeadLetters() *DeadLetters {
+	if l == nil {
+		return nil
+	}
+	return l.dead
 }
 
 // Status is a snapshot for health reporting.

@@ -469,3 +469,17 @@ func TestAOneChildDeleteQuestionSaysRecord(t *testing.T) {
 		t.Errorf("message = %v", got)
 	}
 }
+
+// The app MCP offers lists only: a has-one a manifest hands it is left out of every tool, as a relation
+// whose child is not exposed is.
+func TestAHasOneRelationIsLeftOutOfEveryTool(t *testing.T) {
+	_, cs := nestedRig(t, func(s string) string {
+		return strings.Replace(s, `{"field": "fields", "table"`, `{"field": "fields", "kind": "hasOne", "table"`, 1)
+	})
+	tools := toolNames(t, cs)
+	for _, name := range []string{"interface_create", "interface_update"} {
+		if properties(t, tools[name])["fields"] != nil {
+			t.Errorf("%s offers a has-one relation as a list", name)
+		}
+	}
+}

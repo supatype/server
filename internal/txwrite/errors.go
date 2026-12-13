@@ -22,9 +22,13 @@ type Error struct {
 	Field      string // a validator's field
 	Constraint string // a constraint a conflict names, when it is not the upsert key
 	Message    string
-	RetryAfter int    // seconds, for busy
-	Max        int    // the cap a too_many answer names
-	Body       []byte // a hook's own refusal body, passed on verbatim
+	RetryAfter int // seconds, for busy
+	Max        int // the cap a too_many answer names
+	// Column is the column an immutable_column or inherit_mismatch answer blames.
+	Column string
+	// Expected and Current are the versions a version_conflict answer names.
+	Expected, Current string
+	Body              []byte // a hook's own refusal body, passed on verbatim
 }
 
 func (e *Error) Error() string {
@@ -137,6 +141,9 @@ func mapError(err error, key, upsertConstraint string, mode mapMode) *Error {
 }
 
 func mapWriteState(pg *pgconn.PgError, key, upsertConstraint string) *Error {
+	if rule, ok := ParseRuleDetail(pg.Detail); ok {
+		return rule.Error(key, pg.Message)
+	}
 	switch {
 	case pg.Code == "23505":
 		e := &Error{Status: http.StatusConflict, Code: CodeConflict, Key: key}

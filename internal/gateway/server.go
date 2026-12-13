@@ -27,6 +27,7 @@ import (
 	"github.com/supatype/server/internal/auth/provider"
 	smsprovider "github.com/supatype/server/internal/auth/sms_provider"
 	"github.com/supatype/server/internal/auth/storage"
+	"github.com/supatype/server/internal/auth/trustedtoken"
 	"github.com/supatype/server/internal/conf"
 	"github.com/supatype/server/internal/config"
 	"github.com/supatype/server/internal/corsorigins"
@@ -139,9 +140,11 @@ func NewWithApp(ctx context.Context) (http.Handler, http.Handler, func(), error)
 
 	mrCache := templatemailer.NewCache()
 	limiterOpts := auth.NewLimiterOptions(authCfg)
+	trustedKeys := trustedtoken.NewKeyCache(nil, nil)
 	initialAPI := auth.NewAPIWithVersion(
 		authCfg, db, utilities.Version,
 		limiterOpts,
+		auth.WithTrustedTokenKeys(trustedKeys),
 		auth.WithMailer(templatemailer.FromConfig(authCfg, mrCache)),
 	)
 	logrus.WithField("version", initialAPI.Version()).Info("auth API initialised")
@@ -263,6 +266,10 @@ func NewWithApp(ctx context.Context) (http.Handler, http.Handler, func(), error)
 		go func() {
 			defer wg.Done()
 			afterHooks.Run(ctx)
+			// Run can return early, and replays still use the dead-letter pool then, so it is
+			// released only once the server is stopping.
+			<-ctx.Done()
+			afterHooks.Close()
 		}()
 	}
 
@@ -350,6 +357,7 @@ func NewWithApp(ctx context.Context) (http.Handler, http.Handler, func(), error)
 				db:        db,
 				templates: mrCache,
 				limiters:  limiterOpts,
+				keys:      trustedKeys,
 			}
 
 			rl := reloader.NewReloader(rc, WatchDir)

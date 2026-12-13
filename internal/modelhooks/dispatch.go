@@ -16,8 +16,10 @@ import (
 	"github.com/supatype/server/internal/stff"
 )
 
-// DefaultTimeout is used when a hook declares none. Well below the edge-function ceiling, so a hung
-// hook fails fast instead of occupying an invocation slot for ten seconds.
+// DefaultTimeout is used on the request path when a hook declares none. Well below the edge-function
+// ceiling, so a hung hook fails fast instead of occupying an invocation slot for ten seconds. A
+// dispatcher can be given another default (WithDefaultTimeout), as the change-log listener's is.
+// Not to be confused with afterHookTimeout, which bounds a request's whole after-phase.
 const DefaultTimeout = 2 * time.Second
 
 // maxVerdictBytes caps what we will read back from a hook. A verdict is a small JSON object; a hook
@@ -67,6 +69,15 @@ type Dispatcher struct {
 	// URL for previous() carries its own token, and a hook's verdict only affects the request that
 	// invoked it.
 	secret []byte
+	// defaultTimeout applies to a hook that declares none. Zero means DefaultTimeout.
+	defaultTimeout time.Duration
+}
+
+// WithDefaultTimeout sets the timeout this dispatcher gives a hook that declares none, and returns
+// the dispatcher. Without it the default is DefaultTimeout.
+func (d *Dispatcher) WithDefaultTimeout(timeout time.Duration) *Dispatcher {
+	d.defaultTimeout = timeout
+	return d
 }
 
 // NewDispatcher builds a dispatcher. A nil client means the default HTTP client.
@@ -92,7 +103,7 @@ func (d *Dispatcher) Call(
 	// itself: a handler's own writes carry it onward, and this middleware refuses past MaxHookDepth.
 	depth int,
 ) Outcome {
-	timeout := cfg.Timeout()
+	timeout := cfg.TimeoutOr(d.defaultTimeout)
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
@@ -198,10 +209,19 @@ type HookConfigView struct {
 	OnUnavailable string
 }
 
-// Timeout is the configured timeout, or the default.
+// Timeout is the configured timeout, or DefaultTimeout.
 func (h HookConfigView) Timeout() time.Duration {
-	if h.TimeoutMs > 0 {
+	return h.TimeoutOr(DefaultTimeout)
+}
+
+// TimeoutOr is the configured timeout, or def when none is configured. A def that is not positive
+// means DefaultTimeout.
+func (h HookConfigView) TimeoutOr(def time.Duration) time.Duration {
+	switch {
+	case h.TimeoutMs > 0:
 		return time.Duration(h.TimeoutMs) * time.Millisecond
+	case def > 0:
+		return def
 	}
 	return DefaultTimeout
 }

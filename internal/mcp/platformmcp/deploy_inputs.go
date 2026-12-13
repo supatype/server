@@ -69,6 +69,8 @@ type planBody struct {
 	Entry   string          `json:"entry,omitempty" jsonschema:"the schema entry file, when it is not the one get_schema_source returned"`
 	Renames json.RawMessage `json:"renames,omitempty" jsonschema:"renames the change makes, so a rename is not planned as a drop and a create"`
 	Hooks   []hookSource    `json:"hooks,omitempty" jsonschema:"the source of every hook handler that is new or changed"`
+
+	AllowDestructive bool `json:"allow_destructive,omitempty" jsonschema:"true only when the person asked for a change that drops or rewrites data (a removed table or column, a column rewrite). Without it such a change is refused. With it the plan marks those operations destructive: preview and staging then apply it when you call apply_schema_plan, and production still waits for a person to approve it in Studio, who sees them on their own"`
 }
 
 type planSchemaInput struct {
@@ -78,7 +80,7 @@ type planSchemaInput struct {
 
 // planRef names a stored plan by its id.
 type planRef struct {
-	Plan string `json:"plan" jsonschema:"the plan id that plan_schema_change or deploy_functions returned"`
+	Plan string `json:"plan" jsonschema:"the plan id that plan_schema_change, deploy_functions or rollback_functions returned"`
 }
 
 // planInput is what the tools that name a stored plan take.
@@ -87,10 +89,32 @@ type planInput struct {
 	planRef
 }
 
+// rollbackSchemaInput takes the choice to plan a rollback, or the id of a rollback plan to apply.
+type rollbackSchemaInput struct {
+	onEnvironment
+	AllowDestructive bool   `json:"allow_destructive,omitempty" jsonschema:"true only when the person asked to roll back the environment's latest migration, which drops what it created. Send this or plan, not both"`
+	Plan             string `json:"plan,omitempty" jsonschema:"the plan id a production rollback returned, to roll back once a person has approved it. Send this or allow_destructive, not both"`
+}
+
 type functionSourceInput struct {
 	onEnvironment
 	Name    string `json:"name" jsonschema:"the function's name"`
-	Version string `json:"version,omitempty" jsonschema:"live (the default) or previous, the one bundle kept from before the last deploy"`
+	Version string `json:"version,omitempty" jsonschema:"live (the default), previous (the kept version just below the live one), or a kept version number as list_function_versions returns it"`
+}
+
+// functionVersionsInput names the function whose kept versions list_function_versions returns.
+type functionVersionsInput struct {
+	onEnvironment
+	Name string `json:"name" jsonschema:"the function's name"`
+}
+
+// rollbackFunctionsInput names a kept version of one function to put back, or the plan a production
+// rollback returned, to apply once a person approved it.
+type rollbackFunctionsInput struct {
+	onEnvironment
+	Name    string `json:"name,omitempty" jsonschema:"the function's name. Send name and version, or plan, not both"`
+	Version int    `json:"version,omitempty" jsonschema:"the kept version to put back, a number list_function_versions returned (the last 10 are kept)"`
+	Plan    string `json:"plan,omitempty" jsonschema:"the plan id a production rollback returned, to apply it once a person has approved it. Send this or name and version, not both"`
 }
 
 // deployFunctionsInput takes the functions to deploy, or the id of a plan that already holds them.

@@ -35,6 +35,9 @@ It can:
 - `/admin/v1/functions/*` -> functions admin API (service-role key required)
 - `/admin/v1/*` -> admin API
   - `GET /admin/v1/site/status` -> what the app mount serves (mode, dir or upstream, SPA fallback, file count, bytes); read-only
+  - `GET /admin/v1/hooks/dead-letters` -> after-hook deliveries whose retries ran out (`function`, `table`, `after`, `limit`); oldest first, without payloads
+  - `POST /admin/v1/hooks/dead-letters/replay` -> call the hook again with the same delivery id; body `{"ids":[..]}` or `{"function":"name"}`, at most 100 per call
+  - `POST /admin/v1/hooks/dead-letters/discard` -> drop dead letters; same body
 - `/studio-config` -> Studio config payload
 - `/sql` -> SQL runner endpoint
 - `/supatype-env.json`, `/supatype-env.js` -> the public API address, anon key and the site's public values (see `SUPATYPE_PUBLIC_ENV`)

@@ -22,6 +22,9 @@ const (
 	LoginTypeToken     LoginType = "token" // for refresh token flows, to be backward-compatible with existing data
 	LoginTypeMFA       LoginType = "mfa"   // for MFA verifications
 	LoginTypePasskey   LoginType = "passkey"
+
+	// LoginTypeTokenExchange is a sign-in with a token from a trusted outside issuer.
+	LoginTypeTokenExchange LoginType = "token_exchange"
 )
 
 // Provider constants for consistent login analytics

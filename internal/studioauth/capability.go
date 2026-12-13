@@ -102,7 +102,7 @@ func KnownStudioRoles() []string {
 	return append([]string(nil), selfHostRoles...)
 }
 
-// dataPlanePrefixes are the routes that carry content: rows, files, realtime and
+// dataPlanePrefixes are the routes that carry content: rows (plain and nested), files, realtime and
 // function invocation. Every role works with content, so these are the only
 // routes that `Read` and `Write` open. Function administration lives under
 // `/admin/v1/functions` and bucket management under `/storage/v1/bucket`, and
@@ -110,7 +110,7 @@ func KnownStudioRoles() []string {
 // also where a project function named admin is called: by its path it is a
 // function call, and the proxy judges it as administration only when the
 // gateway will hand it to the admin API (servesFunctionsAdmin).
-var dataPlanePrefixes = []string{"/rest/v1", "/graphql/v1", "/storage/v1", "/realtime/v1", "/functions/v1"}
+var dataPlanePrefixes = []string{"/rest/v1", "/nested/v1", "/graphql/v1", "/storage/v1", "/realtime/v1", "/functions/v1"}
 
 // AllowsRequest reports whether a capability set covers one proxied request.
 //

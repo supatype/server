@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.20.0](https://github.com/supatype/server/compare/v2.19.0...v2.20.0) (2026-12-13)
+
+
+### Features
+
+* **integrations:** keep session values on a connection, stamp them on rows, hand out keys by them ([#203](https://github.com/supatype/server/issues/203)) ([d669dfb](https://github.com/supatype/server/commit/d669dfbbf428856f77791047d010b9ac278ab4e4))
+
 ## [2.19.0](https://github.com/supatype/server/compare/v2.18.0...v2.19.0) (2026-12-13)
 
 

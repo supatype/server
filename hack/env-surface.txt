@@ -19,8 +19,6 @@
 #
 # total: 635 names
 
-<unresolved:expression>
-    dynamic internal/integrations/spec/secrets.go:38
 DATABASE_URL
     struct internal/conf.GlobalConfiguration
     struct internal/config.Config
@@ -676,6 +674,8 @@ SUPATYPE_INTEGRATIONS_EVENT_RETENTION
     struct internal/config.Config
 SUPATYPE_INTEGRATIONS_FAILED_EVENT_RETENTION
     struct internal/config.Config
+SUPATYPE_INTEGRATION_*
+    call internal/integrations/spec/secrets.go:38
 SUPATYPE_INTERNAL_ADDR
     struct internal/config.Config
 SUPATYPE_INTERNAL_HMAC_SECRET

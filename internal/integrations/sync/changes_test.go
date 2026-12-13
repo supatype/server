@@ -347,7 +347,8 @@ func TestAPeriodicClaimThatFailsEndsThePassUnlessCopiesWereClaimed(t *testing.T)
 }
 
 func TestChangesHelpers(t *testing.T) {
-	if !later("2026-12-02T00:00:00+01:00", "2026-12-01T23:30:00Z") || later("2026-12-01T00:00:00Z", "2026-12-01T00:00:00Z") {
+	// The first is 01:30 UTC on the 2nd, so it is later in time though it sorts first as text.
+	if !later("2026-12-01T23:30:00-02:00", "2026-12-02T00:00:00Z") || later("2026-12-01T00:00:00Z", "2026-12-01T00:00:00Z") {
 		t.Error("two RFC 3339 times compare as times")
 	}
 	if !later("b", "a") || later("a", "b") || !later("x", "") {

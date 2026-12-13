@@ -216,7 +216,7 @@ func (f *fakeStore) PutConnection(_ context.Context, in store.PutConnection) (*s
 	r := &store.Connection{
 		ID: rowID, Integration: in.Integration, Tenant: in.Tenant, State: store.ConnectionActive,
 		KeyKind: in.KeyKind, Scopes: in.Scopes, KeySealed: sealed.Key, KeyExpiresAt: in.KeyExpiresAt,
-		RenewalSealed: sealed.Renewal, KeyID: sealed.KeyID,
+		RenewalSealed: sealed.Renewal, RenewalExpiresAt: in.RenewalExpiresAt, KeyID: sealed.KeyID,
 	}
 	f.rows[in.Integration+"|"+in.Tenant] = r
 	return r, nil

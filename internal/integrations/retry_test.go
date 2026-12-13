@@ -88,14 +88,15 @@ func TestASuccessfulRetryTurnsTheRoutesOnAndServesThatRequest(t *testing.T) {
 		return true
 	})
 	clock.advance(time.Minute)
-	if code := post(t, s); code != http.StatusNotImplemented {
-		t.Errorf("the request that triggered the retry answered %d, want 501 from the ready stub", code)
+	// A ready feature reaches the events route, which does not know "acme": 404, not the 503 of an off feature.
+	if code := post(t, s); code != http.StatusNotFound {
+		t.Errorf("the request that triggered the retry answered %d, want 404 from the ready events route", code)
 	}
 	if state, _ := s.State(); state != Ready {
 		t.Errorf("state = %d, want Ready", state)
 	}
-	if code := post(t, s); code != http.StatusNotImplemented {
-		t.Errorf("a later request answered %d", code)
+	if code := post(t, s); code != http.StatusNotFound {
+		t.Errorf("a later request answered %d, want 404", code)
 	}
 }
 

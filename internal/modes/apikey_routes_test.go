@@ -34,6 +34,7 @@ var keyExemptRoutes = map[string]string{
 	"/auth/v1":                     "the auth service enforces its own credentials; sign-in and OAuth callbacks cannot carry a key",
 	"/hooks/v1/previous":           "model hook callback, authenticated by its signed token",
 	"/admin/v1/functions":          "functions admin, requires the service role key itself",
+	"/admin/v1/schedules":          "timed jobs admin, requires the service role key itself",
 	"/platform/v1":                 "control plane proxy, authenticated by tenant signature and its own credentials",
 	"/_vite/*":                     "dev-mode asset server, only mounted in dev mode",
 	"/studio/auth/verify":          "Studio token verification, the token is the credential",

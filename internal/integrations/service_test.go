@@ -177,7 +177,8 @@ func TestRetentionFallsBackToTheDefaultsForANonPositiveValue(t *testing.T) {
 }
 
 func TestSetReadsTheManifestEachTimeAndLogsAProblemOncePerContent(t *testing.T) {
-	bad := spec.Integration{Name: "broken"}
+	// A definition with no parts at all is valid; a name that is not a valid name is not.
+	bad := spec.Integration{Name: "Broken"}
 	current := &proxy.RouteManifest{Integrations: map[string]spec.Integration{"broken": bad}}
 	s := New(Deps{Manifest: func() *proxy.RouteManifest { return current }})
 	logger, hook := logtest.NewNullLogger()

@@ -670,8 +670,10 @@ func TestLogsCarryOnlyIntegrationTenantModelPagesAndStatus(t *testing.T) {
 		t.Fatalf("entries = %d, want 1", len(entries))
 	}
 	e := entries[0]
-	if len(e.Data) != 5 || e.Data["integration"] != "acme" || e.Data["tenant"] != testTenant ||
-		e.Data["model"] != "orders" || e.Data["pages"] != 2 || e.Data["status"] != "done" {
+	// The pass's phase and its row count are names and numbers; nothing a row holds is logged.
+	if len(e.Data) != 7 || e.Data["integration"] != "acme" || e.Data["tenant"] != testTenant ||
+		e.Data["model"] != "orders" || e.Data["phase"] != store.PhaseFirstCopy ||
+		e.Data["pages"] != 2 || e.Data["rows"] != 0 || e.Data["status"] != "done" {
 		t.Errorf("fields = %v", e.Data)
 	}
 }

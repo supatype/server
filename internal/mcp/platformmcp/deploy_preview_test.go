@@ -78,6 +78,21 @@ func TestThePreviewToolTellsTheAgentItsCostByTheHourAndWhereTheCopyStands(t *tes
 	}
 }
 
+func TestThePreviewToolNamesAllSixCopyStatesAndSaysTheThreeThatCopyNothingMeanUseThePreviewAsItIs(t *testing.T) {
+	r := newRig(t, 0)
+	desc := toolNamesOf(t, r.connect(t, mint(t, deployClaims())))[previewTool].Description
+	for _, state := range []string{"pending", "copied", "copy_failed", "not_requested", "production_has_no_schema", "preview_has_schema"} {
+		if !strings.Contains(desc, state) {
+			t.Errorf("description does not name the copy state %q: %s", state, desc)
+		}
+	}
+	for _, want := range []string{"six states", "nothing was copied and nothing will be", "use the preview as it is"} {
+		if !strings.Contains(desc, want) {
+			t.Errorf("description lacks %q: %s", want, desc)
+		}
+	}
+}
+
 func TestThePreviewToolCallsProductionsPreviewRouteWithTheCallersTokenAndAProof(t *testing.T) {
 	cases := []struct {
 		name string

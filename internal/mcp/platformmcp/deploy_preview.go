@@ -3,8 +3,9 @@ package platformmcp
 import "net/http"
 
 // previewCost is what create_preview_environment tells the agent about cost, as the control plane's answer
-// does every time.
-const previewCost = "A preview environment is a full stack at Free size and costs money while it exists, and it expires 7 days after it is created. "
+// does every time (PREVIEW_COST in the control plane's internal-mcp-deploy-preview.ts). Previews are billed by
+// the hour.
+const previewCost = "A preview environment is billed by the hour: $0.01344 an hour, plus disk and egress, and no fixed fee. It expires 7 days after it is created. "
 
 // createPreviewInput names the project whose preview environment to create. It names no environment: the
 // preview is the environment, and its schema is copied from production.
@@ -33,8 +34,9 @@ func previewTools() []deployTool {
 		newDeployTool("create_preview_environment", "Create the preview environment",
 			previewCost+"Create the project's preview environment, where a schema change, functions or a site can be tried before production, and answer it if it exists already: calling again creates nothing. "+
 				"Only an owner or admin of the project's organisation may; the project's plan must allow another environment. "+
-				"Tell the person it was created, what it costs (as stated above) and when it expires. The environment takes a few minutes to build: while its schema is waiting_for_environment, call this tool again until it answers copied, then use the environment preview in the other tools. "+
-				"With copy_schema (the default), production's schema and hook handlers are copied into it once it is ready; data is never copied, so a plan that passes on the preview can still fail on production's rows.",
+				"Tell the person it was created, what it costs (as stated above) and when it expires. The call answers at once, with the preview and the copy as {state: pending}. The environment takes a few minutes to build, and with copy_schema (the default) production's schema and hook handlers are copied into it after it is built, as the last step of setting it up: call this tool again to see where the copy stands. "+
+				"The copy answers pending, then copied (with the migration it reached) or copy_failed (with the reason, which is not a failure of the call: the preview exists, empty). Use the environment preview in the other tools once the copy is copied. "+
+				"Data is never copied, so a plan that passes on the preview can still fail on production's rows.",
 			deployHints(false, false), createPreviewRequest),
 	}
 }

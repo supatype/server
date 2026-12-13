@@ -68,10 +68,10 @@ func TestThePreviewToolIsAWriteThatIsNotDestructiveAndTakesNoEnvironment(t *test
 	}
 }
 
-func TestThePreviewToolTellsTheAgentItCostsMoneyAndExpires(t *testing.T) {
+func TestThePreviewToolTellsTheAgentItsCostByTheHourAndWhereTheCopyStands(t *testing.T) {
 	r := newRig(t, 0)
 	desc := toolNamesOf(t, r.connect(t, mint(t, deployClaims())))[previewTool].Description
-	for _, want := range []string{"costs money", "7 days", "owner or admin", "Free size", "never copied"} {
+	for _, want := range []string{"$0.01344 an hour, plus disk and egress, and no fixed fee", "7 days", "owner or admin", "{state: pending}", "after it is built", "copy_failed", "never copied"} {
 		if !strings.Contains(desc, want) {
 			t.Errorf("description lacks %q: %s", want, desc)
 		}

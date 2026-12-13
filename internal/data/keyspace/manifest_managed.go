@@ -4,7 +4,9 @@ import (
 	"context"
 	"maps"
 
+	"github.com/supatype/server/internal/integrations/spec"
 	"github.com/supatype/server/internal/proxy"
+	schedspec "github.com/supatype/server/internal/schedules/spec"
 )
 
 // LoadMergedManagedManifest builds the effective route manifest for a managed
@@ -35,6 +37,21 @@ func LoadMergedManagedManifest(ctx context.Context, c Client, ref string, fileMa
 	}
 
 	return out, nil
+}
+
+// mergeIntegrationsInto replaces the manifest's three integration maps wholesale, each on its own:
+// an integration, a synced model or an erasure entry removed from the project has to stop at once,
+// and a per-key merge would keep serving it.
+func (tc *TenantConfig) mergeIntegrationsInto(m *proxy.RouteManifest) {
+	if tc.Integrations != nil {
+		m.Integrations = spec.CloneIntegrations(tc.Integrations)
+	}
+	if tc.Sources != nil {
+		m.Sources = spec.CloneSources(tc.Sources)
+	}
+	if tc.Erasure != nil {
+		m.Erasure = spec.CloneErasures(tc.Erasure)
+	}
 }
 
 func (tc *TenantConfig) mergeRoutingInto(m *proxy.RouteManifest) {
@@ -93,6 +110,11 @@ func (tc *TenantConfig) mergeRoutingInto(m *proxy.RouteManifest) {
 	// Wholesale, as the file manifest's overlay does: an exposure the schema dropped must stop being served.
 	if tc.MCPApp != nil {
 		m.MCPApp = tc.MCPApp
+	}
+	tc.mergeIntegrationsInto(m)
+	// Wholesale, for the same reason: a timed job removed from the project has to stop.
+	if tc.Schedules != nil {
+		m.Schedules = schedspec.CloneSchedules(tc.Schedules)
 	}
 	// Wholesale, as the file manifest's overlay does: a validator removed from the schema has to
 	// stop running.

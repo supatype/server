@@ -221,7 +221,14 @@ func Routes() []Route {
 			Verb:    MountAll,
 			Build:   buildLegacyFunctionsAdmin,
 		},
+		schedulesAdminRoute(),
 		functionsInvocationRoute(),
+		// Integrations: signed inbound events, held connection keys and erasure. None is DataPlane: an
+		// outside service calls /events/v1 with no API key and proves itself by its signature, and the
+		// other two take the service role key. The prefix is kept (no Strip), the service routes on it.
+		integrationsRoute("/events/v1"),
+		integrationsRoute("/integrations/v1"),
+		integrationsRoute("/erasure/v1"),
 		{
 			Pattern: "/platform/v1",
 			Verb:    MountAll,
@@ -289,6 +296,18 @@ func Routes() []Route {
 			Verb:    MountAll,
 			Build:   buildApp,
 		},
+	}
+}
+
+// integrationsRoute is one prefix of the integrations service, mounted only where the bootstrap
+// built it.
+func integrationsRoute(prefix string) Route {
+	return Route{
+		Pattern: prefix,
+		Verb:    MountAll,
+		When:    func(d *Deps) bool { return d.Integrations != nil },
+		Build:   func(d *Deps) http.Handler { return d.Integrations.Handler() },
+		Log:     "mux: integrations mounted at " + prefix,
 	}
 }
 

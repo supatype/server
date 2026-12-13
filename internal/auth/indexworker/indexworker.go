@@ -12,6 +12,7 @@ import (
 	"github.com/sirupsen/logrus"
 	"github.com/supatype/server/internal/auth/storage"
 	"github.com/supatype/server/internal/conf"
+	"github.com/supatype/server/internal/serverdb"
 )
 
 // ErrAdvisoryLockAlreadyAcquired is returned when another process already holds the advisory lock
@@ -306,7 +307,7 @@ const indexWorkerLockName = "auth_index_worker"
 
 // acquireIndexWorkerLock takes the index worker's advisory lock on a connection of its own,
 // or returns ErrAdvisoryLockAlreadyAcquired when another process holds it.
-func acquireIndexWorkerLock(ctx context.Context, db *pop.Connection, le *logrus.Entry) (*advisoryLock, error) {
+func acquireIndexWorkerLock(ctx context.Context, db *pop.Connection, le *logrus.Entry) (*serverdb.AdvisoryLock, error) {
 	lock, acquired, err := tryIndexWorkerLock(ctx, db)
 	if err != nil {
 		le.WithFields(logrus.Fields{"outcome": OutcomeFailure, "code": "advisory_lock_acquisition_failed"}).
@@ -323,17 +324,17 @@ func acquireIndexWorkerLock(ctx context.Context, db *pop.Connection, le *logrus.
 }
 
 // tryIndexWorkerLock takes the lock on a connection of the pool under db.
-func tryIndexWorkerLock(ctx context.Context, db *pop.Connection) (*advisoryLock, bool, error) {
+func tryIndexWorkerLock(ctx context.Context, db *pop.Connection) (*serverdb.AdvisoryLock, bool, error) {
 	sqldb, ok := storage.StdDB(db)
 	if !ok {
 		return nil, false, errors.New("no database handle to take the advisory lock on")
 	}
-	return tryAdvisoryLock(ctx, sqldb, indexWorkerLockName)
+	return serverdb.TryAdvisoryLock(ctx, sqldb, indexWorkerLockName)
 }
 
 // releaseIndexWorkerLock unlocks on the connection that took the lock.
-func releaseIndexWorkerLock(ctx context.Context, lock *advisoryLock, le *logrus.Entry) {
-	unlocked, err := lock.release(ctx)
+func releaseIndexWorkerLock(ctx context.Context, lock *serverdb.AdvisoryLock, le *logrus.Entry) {
+	unlocked, err := lock.Release(ctx)
 	switch {
 	case err != nil && ctx.Err() != nil:
 		le.Debug("Context cancelled; the lock's connection was closed, which released it")

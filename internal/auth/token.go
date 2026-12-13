@@ -8,6 +8,7 @@ import (
 
 	"github.com/supatype/server/internal/auth/apierrors"
 	"github.com/supatype/server/internal/auth/crypto"
+	"github.com/supatype/server/internal/auth/grants"
 	"github.com/supatype/server/internal/auth/hooks/v0hooks"
 	"github.com/supatype/server/internal/auth/metering"
 	"github.com/supatype/server/internal/auth/models"
@@ -58,7 +59,7 @@ func (a *API) Token(w http.ResponseWriter, r *http.Request) error {
 		handler = a.Web3Grant
 		limiter = a.limiterOpts.Web3
 	default:
-		if !isTokenExchangeGrant(grantType) {
+		if !grants.IsTokenExchange(grantType) {
 			return apierrors.NewBadRequestError(apierrors.ErrorCodeInvalidCredentials, "unsupported_grant_type")
 		}
 		handler = a.TokenExchangeGrant

@@ -8,7 +8,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -218,7 +217,7 @@ func (a *appMCP) functionTarget(w http.ResponseWriter, r *http.Request, function
 		utilities.WriteJSON(w, http.StatusBadGateway, map[string]string{"error": "upstream_unavailable"})
 		return "", false
 	}
-	return strings.TrimRight(base.String(), "/") + "/functions/v1/" + url.PathEscape(function), true
+	return functionInvokeURL(base, function), true
 }
 
 // setFunctionHeaders is the whole header set a function sees. The caller's own request headers are not

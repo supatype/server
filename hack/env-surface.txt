@@ -17,7 +17,7 @@
 # in it. Renaming SUPATYPE_* to SUPATYPE_* should rewrite this file wholesale and
 # change nothing else about what the service reads.
 #
-# total: 631 names
+# total: 635 names
 
 DATABASE_URL
     struct internal/conf.GlobalConfiguration
@@ -668,6 +668,14 @@ SUPATYPE_INDEX_WORKER_ENSURE_USER_SEARCH_INDEXES_EXIST
     struct internal/conf.GlobalConfiguration
 SUPATYPE_INDEX_WORKER_MAX_USERS_THRESHOLD
     struct internal/conf.GlobalConfiguration
+SUPATYPE_INTEGRATIONS_ALLOW_PRIVATE_ADDRESSES
+    struct internal/config.Config
+SUPATYPE_INTEGRATIONS_EVENT_RETENTION
+    struct internal/config.Config
+SUPATYPE_INTEGRATIONS_FAILED_EVENT_RETENTION
+    struct internal/config.Config
+SUPATYPE_INTEGRATION_*
+    call internal/config/integration_secret.go:12
 SUPATYPE_INTERNAL_ADDR
     struct internal/config.Config
 SUPATYPE_INTERNAL_HMAC_SECRET

@@ -11,7 +11,9 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/supatype/server/internal/integrations/spec"
 	"github.com/supatype/server/internal/proxy"
+	schedspec "github.com/supatype/server/internal/schedules/spec"
 	vkgo "github.com/valkey-io/valkey-go"
 )
 
@@ -82,6 +84,18 @@ type TenantConfig struct {
 	// the manifest's `mcp_app`. Cloud has no manifest file, so without it the gateway never learns that the
 	// project turned the app MCP on and answers app_mcp_off.
 	MCPApp *proxy.AppMCP `json:"mcp_app,omitempty"`
+
+	// Integrations, Sources and Erasure are the three integration maps (see the manifest fields of the
+	// same names), as `supatype push` computes them. Same shapes and keys as the manifest's. Cloud has
+	// no manifest file, so without them a managed project's integrations are declared and never served.
+	// Secrets are named here as variable names only; a value never enters the tenant config.
+	Integrations map[string]spec.Integration `json:"integrations,omitempty"`
+	Sources      map[string]spec.Source      `json:"sources,omitempty"`
+	Erasure      map[string]spec.Erasure     `json:"erasure,omitempty"`
+
+	// Schedules are the timed jobs (see the manifest field of the same name), as `supatype push`
+	// computes them. Cloud has no manifest file, so without them a managed project's jobs never run.
+	Schedules map[string]schedspec.Schedule `json:"schedules,omitempty"`
 
 	// Limits are the plan limits (see proxy.RouteLimits), merged into the manifest. Keys written by
 	// the control plane: limits.functions_timeout_ms and limits.functions_first_byte_ms.

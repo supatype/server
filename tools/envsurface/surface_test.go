@@ -156,6 +156,46 @@ func read() {
 	}
 }
 
+func TestCallNames_resolvesAPrefixToItsFamily(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "family.go"), `package p
+
+import "os"
+
+const famPrefix = "FAMILY_ONE_"
+
+func read(name, other string) {
+	os.Getenv(famPrefix + name)
+	_, _ = os.LookupEnv("FAMILY_TWO_" + name)
+	os.Getenv("" + name)
+	os.Getenv(other + name)
+	os.Getenv(famPrefix - name)
+}
+`)
+	got, problems := CallNames(dir)
+	if len(problems) != 0 {
+		t.Fatalf("unexpected problems: %v", problems)
+	}
+	sources := make(map[string]Source)
+	for _, v := range got {
+		sources[v.Name] = v.Source
+	}
+	for _, want := range []string{"FAMILY_ONE_*", "FAMILY_TWO_*"} {
+		if sources[want] != FromCall {
+			t.Errorf("%s: want source %q, got %q", want, FromCall, sources[want])
+		}
+	}
+	unresolved := 0
+	for _, v := range got {
+		if v.Source == FromDynamic {
+			unresolved++
+		}
+	}
+	if unresolved != 3 {
+		t.Errorf("an empty prefix, an unknown prefix and a non-sum stay unresolved: got %d, want 3", unresolved)
+	}
+}
+
 func TestCallNames_recordsUnresolvedRead(t *testing.T) {
 	dir := t.TempDir()
 	writeFile(t, filepath.Join(dir, "dyn.go"), `package p

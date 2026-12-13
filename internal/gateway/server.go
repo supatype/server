@@ -34,6 +34,7 @@ import (
 	"github.com/supatype/server/internal/data"
 	"github.com/supatype/server/internal/data/keyspace"
 	"github.com/supatype/server/internal/deno"
+	"github.com/supatype/server/internal/integrations"
 	"github.com/supatype/server/internal/observability"
 	"github.com/supatype/server/internal/outerhealth"
 	"github.com/supatype/server/internal/platform"
@@ -141,10 +142,14 @@ func NewWithApp(ctx context.Context) (http.Handler, http.Handler, func(), error)
 	mrCache := templatemailer.NewCache()
 	limiterOpts := auth.NewLimiterOptions(authCfg)
 	trustedKeys := trustedtoken.NewKeyCache(nil, nil)
+	// The integrations service needs the live manifest, which is loaded later, so the sign-in hook is
+	// made now and bound to the service once it exists.
+	signInKeys := integrations.NewSignIn()
+	trustedSignIn := auth.TrustedSignIn{Keys: trustedKeys, Obtainer: signInKeys, Issuers: signInKeys}
 	initialAPI := auth.NewAPIWithVersion(
 		authCfg, db, utilities.Version,
 		limiterOpts,
-		auth.WithTrustedTokenKeys(trustedKeys),
+		auth.WithTrustedSignIn(trustedSignIn),
 		auth.WithMailer(templatemailer.FromConfig(authCfg, mrCache)),
 	)
 	logrus.WithField("version", initialAPI.Version()).Info("auth API initialised")
@@ -273,6 +278,29 @@ func NewWithApp(ctx context.Context) (http.Handler, http.Handler, func(), error)
 		}()
 	}
 
+	// Integrations: migrates its tables and then serves. A check that fails turns it off and answers
+	// 503 on its routes; only a database encryption setting it cannot use stops the server, as one the
+	// auth side cannot use does. Stops with ctx; drain waits for it.
+	integ, err := newIntegrationsService(srvCfg, authCfg.Security.DBEncryption, live.Served, dm != nil, perTenantManifest)
+	if err != nil {
+		return fail(fmt.Errorf("serve: %w", err))
+	}
+	signInKeys.Bind(integ)
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		integ.Run(ctx)
+	}()
+
+	// Timed jobs: the leader replica calls each due job's function. Where they cannot run the service
+	// says why and only waits. Stops with ctx; drain waits for it.
+	sched := newSchedulesService(srvCfg, live.Served, dm != nil, perTenantManifest)
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		sched.Run(ctx)
+	}()
+
 	healthProbes := func() outerhealth.ProbeConfig {
 		pc := outerhealth.ProbeConfigFrom(srvCfg, live.File(), denoBaseStr)
 		pc.SelfBaseURL = outerhealth.SelfBaseURLForRealtimeProbe(
@@ -299,7 +327,7 @@ func NewWithApp(ctx context.Context) (http.Handler, http.Handler, func(), error)
 	// same one.
 	corsPolicy := DefaultCORSPolicy(srvCfg, corsorigins.DBStore{DB: db}, authCfg.SiteURL)
 	outerMux := buildOuterMux(srvCfg, live.For, healthProbes, ah, dm, utilities.Version, resources, sendEmailHook,
-		WithCORSPolicy(corsPolicy), WithAfterHookListener(afterHooks), WithAPIExternalURL(authCfg.API.ExternalURL), WithSiteURL(authCfg.SiteURL),
+		WithCORSPolicy(corsPolicy), WithAfterHookListener(afterHooks), WithIntegrations(integ), WithSchedules(sched), WithAPIExternalURL(authCfg.API.ExternalURL), WithSiteURL(authCfg.SiteURL),
 		WithSessionCheck(sessioncheck.New(sessioncheck.DBStore{DB: db}, authCfg.Sessions, time.Now)),
 		WithAppMCP(DBMCPKeyStore{DB: db}, authCfg.JWT.Issuer), WithAppMCPHosts(authCfg.OAuthServer.AllowedResources),
 		WithConsentCaptcha(func() *conf.CaptchaConfiguration { return &authCfg.Security.Captcha }))
@@ -357,7 +385,7 @@ func NewWithApp(ctx context.Context) (http.Handler, http.Handler, func(), error)
 				db:        db,
 				templates: mrCache,
 				limiters:  limiterOpts,
-				keys:      trustedKeys,
+				signIn:    trustedSignIn,
 			}
 
 			rl := reloader.NewReloader(rc, WatchDir)

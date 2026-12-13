@@ -53,16 +53,19 @@ func (t refreshTiming) random() float64 {
 	return rand.Float64() // #nosec G404 -- retry jitter, not security-sensitive
 }
 
+// signal wakes the receiver of ch without ever blocking: a signal already waiting stands for this one.
+func signal(ch chan<- struct{}) {
+	select {
+	case ch <- struct{}{}:
+	default:
+	}
+}
+
 // refreshOnChange re-merges the routes from the keyspace until ctx is done.
 func (l *liveManifests) refreshOnChange(ctx context.Context, src routeChangeSource, channel string, t refreshTiming) {
 	// One slot: a burst of changes is one re-merge, and a trigger never blocks the keyspace's reader.
 	wake := make(chan struct{}, 1)
-	poke := func() {
-		select {
-		case wake <- struct{}{}:
-		default:
-		}
-	}
+	poke := func() { signal(wake) }
 	go subscribeUntilDone(ctx, src, channel, t, poke)
 
 	tick := time.NewTicker(t.Every)

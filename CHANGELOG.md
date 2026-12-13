@@ -1,5 +1,18 @@
 # Changelog
 
+## [2.19.0](https://github.com/supatype/server/compare/v2.18.0...v2.19.0) (2026-12-13)
+
+
+### Features
+
+* **auth:** sign in users with a token from a trusted outside issuer ([#196](https://github.com/supatype/server/issues/196)) ([2464ad3](https://github.com/supatype/server/commit/2464ad3ecce004c928a10f8c5f1e4176b47ffb87))
+* **integrations:** generic integrations, sync, erasure and timed jobs ([#201](https://github.com/supatype/server/issues/201)) ([b8a9b2e](https://github.com/supatype/server/commit/b8a9b2e9260bedfe6774c27e4042d79696d42ac8))
+
+
+### Bug Fixes
+
+* **auth:** read grant_type from the query string only ([#197](https://github.com/supatype/server/issues/197)) ([69799db](https://github.com/supatype/server/commit/69799dbc23f11e7470a60b9e52622cd0834e0b97))
+
 ## [2.18.0](https://github.com/supatype/server/compare/v2.17.0...v2.18.0) (2026-12-13)
 
 

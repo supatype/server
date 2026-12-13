@@ -261,3 +261,22 @@ func TestAConfirmedSubscriptionThatIsLostIsSubscribedAgain(t *testing.T) {
 		t.Fatalf("subscribed %d times and drew %d waits, want 2 and 1", src.calls, len(waits))
 	}
 }
+
+// A second signal while one is waiting returns at once and leaves the one value in the channel.
+func TestSignalNeverBlocksAndHoldsOneValue(t *testing.T) {
+	ch := make(chan struct{}, 1)
+	signal(ch)
+	done := make(chan struct{})
+	go func() {
+		signal(ch)
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the second signal blocked")
+	}
+	if len(ch) != 1 {
+		t.Errorf("channel holds %d values, want 1", len(ch))
+	}
+}

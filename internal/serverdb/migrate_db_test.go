@@ -3,10 +3,14 @@ package serverdb
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"strings"
 	"testing"
 	"testing/fstest"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 func oneFileSet(schema, body string) MigrationSet {
@@ -169,4 +173,55 @@ func (brokenFileFS) Open(name string) (fs.File, error) {
 		return fstest.MapFS{"0002_things.sql": {}}.Open(".")
 	}
 	return nil, errUnreadable
+}
+
+// A constraint that is checked at commit time lets every statement succeed and fails the commit, so
+// the whole run is rolled back and the error names the commit.
+func TestMigrateReportsAConstraintThatFailsAtCommit(t *testing.T) {
+	pool := scratchPool(t)
+	ctx := context.Background()
+	mustExec(t, pool, "create schema feature")
+	body := `create table feature.parent (id int primary key);
+create table feature.child (parent_id int references feature.parent (id) deferrable initially deferred);
+insert into feature.child values (1)`
+	err := Migrate(ctx, pool, oneFileSet("feature", body))
+	if err == nil || !strings.Contains(err.Error(), "commit feature") {
+		t.Fatalf("want a commit error naming the schema, got %v", err)
+	}
+	var exists bool
+	if err := pool.QueryRow(ctx, "select to_regclass('feature.child') is not null").Scan(&exists); err != nil {
+		t.Fatal(err)
+	}
+	if exists {
+		t.Error("a failed commit left the table behind")
+	}
+}
+
+// A role that may use the schema but not create in it cannot make the ledger.
+func TestMigrateReportsALedgerItCannotCreate(t *testing.T) {
+	pool := scratchPool(t)
+	ctx := context.Background()
+	role := fmt.Sprintf("st_serverdb_role_%d", time.Now().UnixNano())
+	const password = "scratch-role-password" // #nosec G101 -- test-only role
+	mustExec(t, pool, "create schema feature")
+	mustExec(t, pool, fmt.Sprintf("create role %s login password '%s'", role, password))
+	t.Cleanup(func() {
+		mustExec(t, pool, "drop owned by "+role)
+		mustExec(t, pool, "drop role "+role)
+	})
+	mustExec(t, pool, fmt.Sprintf("grant usage on schema feature to %s", role))
+
+	cfg := pool.Config().Copy()
+	cfg.ConnConfig.User = role
+	cfg.ConnConfig.Password = password
+	limited, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(limited.Close)
+
+	err = Migrate(ctx, limited, oneFileSet("feature", "select 1"))
+	if err == nil || !strings.Contains(err.Error(), "create ledger in feature") {
+		t.Errorf("want a create-ledger error naming the schema, got %v", err)
+	}
 }

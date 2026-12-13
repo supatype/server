@@ -101,10 +101,13 @@ func TestIntegrationsDepsCarryAHookRunnerOnTheHookWorker(t *testing.T) {
 		w.WriteHeader(http.StatusNoContent)
 	}))
 	defer worker.Close()
-	cfg := &config.Config{FunctionsWorkerURL: worker.URL, JWTSecret: "s"}
+	cfg := &config.Config{FunctionsWorkerURL: worker.URL, JWTSecret: "s", ServiceRoleKey: "service-role-key"}
 	deps, err := integrationsDeps(cfg, testEncryption(false), func() *proxy.RouteManifest { return &proxy.RouteManifest{} }, false, false)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if got := deps.ServiceRoleKey(); got != cfg.ServiceRoleKey {
+		t.Errorf("ServiceRoleKey() = %q, want %q", got, cfg.ServiceRoleKey)
 	}
 	if _, err := deps.Hooks.Call(context.Background(), "on-order", []byte(`{}`)); err != nil {
 		t.Fatalf("Call: %v", err)

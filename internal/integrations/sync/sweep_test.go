@@ -19,7 +19,24 @@ import (
 func sweepSource() spec.Source {
 	src := listSource()
 	src.Children = orderSource().Children
+	src.Refetch = &spec.Refetch{Request: spec.RequestSpec{Method: "GET", Path: "/orders/{id}"}, At: "data.order"}
 	return src
+}
+
+// sweepReply answers the listing from list and every refetch from refetch. A refetch is told apart
+// by the id it carries.
+func sweepReply(list, refetch func(callRecord) (*pacing.Response, error)) func(callRecord) (*pacing.Response, error) {
+	return func(c callRecord) (*pacing.Response, error) {
+		if c.vars[spec.VarID] != "" {
+			return refetch(c)
+		}
+		return list(c)
+	}
+}
+
+// orderRefetchBody is the answer to a refetch of an order that still exists.
+func orderRefetchBody(id string) string {
+	return fmt.Sprintf(`{"data":{"order":{"id":%q,"updated_at":"2026-12-01T00:00:00Z","total":7,"status":"open"}}}`, id)
 }
 
 func sweepRig(src spec.Source) (*phaseRig, *phaseRow) {
@@ -30,7 +47,7 @@ func sweepRig(src spec.Source) (*phaseRig, *phaseRow) {
 func TestASweepDeletesALocalRowTheServiceNoLongerHoldsChildrenFirst(t *testing.T) {
 	rg, row := sweepRig(sweepSource())
 	rg.db.query = localIDsFrom("a", "b", "c")
-	rg.reply(pagesReply(listBody(true, "c1", "a"), listBody(false, "", "b")))
+	rg.reply(sweepReply(pagesReply(listBody(true, "c1", "a"), listBody(false, "", "b")), status(http.StatusNotFound)))
 	rg.tick(t)
 	del := deletes(rg.db)
 	if len(del) != 2 {
@@ -111,6 +128,9 @@ func TestASweepOfAnEmptyListDeletesNothing(t *testing.T) {
 	if rg.db.begun != 0 || row.status != store.SyncDue || !row.due.Equal(t0.Add(7*24*time.Hour)) {
 		t.Errorf("begun = %d, row = %s due %v", rg.db.begun, row.status, row.due)
 	}
+	if len(rg.caller.calls) != 1 || len(deletes(rg.db)) != 0 {
+		t.Errorf("an empty listing must delete nothing and ask the service about nothing: calls %d, deletes %v", len(rg.caller.calls), deletes(rg.db))
+	}
 }
 
 func TestASweepWorksThroughALargeTableInBatches(t *testing.T) {
@@ -124,7 +144,7 @@ func TestASweepWorksThroughALargeTableInBatches(t *testing.T) {
 	}
 	rg, _ := sweepRig(sweepSource())
 	rg.db.query = localIDsFrom(local...)
-	rg.reply(pagesReply(listBody(false, "", seen...)))
+	rg.reply(sweepReply(pagesReply(listBody(false, "", seen...)), status(http.StatusNotFound)))
 	rg.tick(t)
 	var parents []string
 	for _, d := range deletes(rg.db) {
@@ -132,8 +152,9 @@ func TestASweepWorksThroughALargeTableInBatches(t *testing.T) {
 			parents = append(parents, d.args[1].(string))
 		}
 	}
-	if rg.db.begun != 3 || len(parents) != 2 || parents[0] != "id0777" || parents[1] != "id1400" {
-		t.Errorf("begun = %d, parents deleted = %v, want 3 batches and id0777, id1400", rg.db.begun, parents)
+	// Three batches are read, and the two that hold a gone row are written.
+	if rg.db.begun != 5 || len(parents) != 2 || parents[0] != "id0777" || parents[1] != "id1400" {
+		t.Errorf("begun = %d, parents deleted = %v, want 5 transactions and id0777, id1400", rg.db.begun, parents)
 	}
 	var lists []stmt
 	for _, s := range rg.db.writes() {
@@ -152,7 +173,7 @@ func TestASweepOfAModelWithoutATenantColumnListsAndDeletesByIdOnly(t *testing.T)
 	src.Columns.Tenant = ""
 	rg, _ := sweepRig(src)
 	rg.db.query = localIDsFrom("a", "z")
-	rg.reply(pagesReply(listBody(false, "", "a")))
+	rg.reply(sweepReply(pagesReply(listBody(false, "", "a")), status(http.StatusNotFound)))
 	rg.tick(t)
 	list := rg.db.writes()[0]
 	del := deletes(rg.db)
@@ -183,7 +204,7 @@ func TestASweepThatFailsInTheDatabaseIsRetriedOrFailedByItsCause(t *testing.T) {
 			rg, row := sweepRig(sweepSource())
 			rg.db.query = localIDsFrom("a", "c")
 			tc.setup(rg)
-			rg.reply(pagesReply(listBody(false, "", "a")))
+			rg.reply(sweepReply(pagesReply(listBody(false, "", "a")), status(http.StatusNotFound)))
 			rg.tick(t)
 			if row.status != tc.want || row.reason == "" {
 				t.Errorf("row = %s %q, want %s with a reason", row.status, row.reason, tc.want)

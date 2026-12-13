@@ -37,13 +37,19 @@ type refetched struct {
 // means the record is gone. A failure to reach the service, a missing key, a 429 or a 5xx is a
 // failure the worker retries; nothing is saved from the event body in its place.
 func (p *Processor) refetch(ctx context.Context, integration, tenant string, src spec.Source, id string) (refetched, error) {
+	return refetchRecord(ctx, p.cfg.Caller, integration, tenant, src, id)
+}
+
+// refetchRecord is refetch over any caller: the event processor uses it for an unsigned event and the
+// weekly sweep uses it to confirm a row the listing did not show before it deletes it.
+func refetchRecord(ctx context.Context, caller Caller, integration, tenant string, src spec.Source, id string) (refetched, error) {
 	if src.Refetch == nil {
 		return refetched{}, permanent(errNoRefetch)
 	}
-	if p.cfg.Caller == nil {
+	if caller == nil {
 		return refetched{}, errNoCaller
 	}
-	res, err := p.cfg.Caller.Do(ctx, integration, tenant, src.Refetch.Request, map[string]string{spec.VarID: id})
+	res, err := caller.Do(ctx, integration, tenant, src.Refetch.Request, map[string]string{spec.VarID: id})
 	if err != nil {
 		return refetched{}, fetchFailure(err)
 	}

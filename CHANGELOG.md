@@ -1,5 +1,22 @@
 # Changelog
 
+## [2.18.0](https://github.com/supatype/server/compare/v2.17.0...v2.18.0) (2026-12-13)
+
+
+### Features
+
+* **hooks:** keep after-hook deliveries that ran out of retries as dead letters ([#195](https://github.com/supatype/server/issues/195)) ([6decba9](https://github.com/supatype/server/commit/6decba987e255f22503adf605bd475e061e18151))
+* **mcp:** allow_destructive and rollback_schema ([#199](https://github.com/supatype/server/issues/199)) ([6502a6c](https://github.com/supatype/server/commit/6502a6c923863d0691bb8fdfb97e22a626764a9d))
+* **mcp:** rollback_functions and list_function_versions ([#198](https://github.com/supatype/server/issues/198)) ([83c7cdf](https://github.com/supatype/server/commit/83c7cdf33afe5e4554c2d5c2e4150eea14e3dd73))
+* **mcp:** stage_site_files, publish_site and rollback_site ([#200](https://github.com/supatype/server/issues/200)) ([56a0354](https://github.com/supatype/server/commit/56a0354d28b54769c57a4b38dd70ea7112cea8cd))
+* nested write route for a record and its child rows ([#194](https://github.com/supatype/server/issues/194)) ([ab30cc0](https://github.com/supatype/server/commit/ab30cc064608d11e3a00738eb60cb06f34d469ea))
+
+
+### Bug Fixes
+
+* **deno:** make Stop wait for the restart loop to return ([#193](https://github.com/supatype/server/issues/193)) ([34fc1f9](https://github.com/supatype/server/commit/34fc1f93bc8a4262bd97c078c4fb463776af4265))
+* **deps:** Go 1.26.12, x/net 0.64.0 and go-oidc 3.22.0 for reachable vulnerabilities ([#191](https://github.com/supatype/server/issues/191)) ([320ec8f](https://github.com/supatype/server/commit/320ec8ffaadea015a09b934cee2262788ecb2a7c))
+
 ## [2.17.0](https://github.com/supatype/server/compare/v2.16.0...v2.17.0) (2026-12-10)
 
 

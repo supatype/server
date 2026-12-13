@@ -9,6 +9,7 @@ import (
 
 	"github.com/supatype/server/internal/integrations/store"
 	"github.com/supatype/server/internal/modes"
+	"github.com/supatype/server/internal/utilities"
 )
 
 // maxReplayBytes bounds a replay request: a list of ids or one integration name and a state.
@@ -38,21 +39,21 @@ func ReplayHandler(r Replayer, serviceKey func() string) http.Handler {
 			key = serviceKey()
 		}
 		if !modes.ServiceRoleBearer(req, key) {
-			writeError(w, http.StatusUnauthorized, "service_role_required", "this route needs the service role key")
+			utilities.WriteCodeMessage(w, http.StatusUnauthorized, "service_role_required", "this route needs the service role key")
 			return
 		}
 		filter, msg := readReplay(w, req)
 		if msg != "" {
-			writeError(w, http.StatusBadRequest, "invalid_request", msg)
+			utilities.WriteCodeMessage(w, http.StatusBadRequest, "invalid_request", msg)
 			return
 		}
 		n, err := r.ReplayEvents(req.Context(), filter)
 		if err != nil {
 			logrus.WithField("component", "integrations.sync").Error("replay failed")
-			writeError(w, http.StatusInternalServerError, "replay_failed", "the events could not be replayed")
+			utilities.WriteCodeMessage(w, http.StatusInternalServerError, "replay_failed", "the events could not be replayed")
 			return
 		}
-		writeJSON(w, map[string]int64{"replayed": n})
+		utilities.WriteJSONNoStore(w, http.StatusOK, map[string]int64{"replayed": n})
 	})
 }
 
@@ -77,18 +78,4 @@ func readReplay(w http.ResponseWriter, req *http.Request) (store.ReplayFilter, s
 		return store.ReplayFilter{}, `state must be "dead" or "failed"`
 	}
 	return store.ReplayFilter{Integration: body.Integration, State: body.State}, ""
-}
-
-func writeJSON(w http.ResponseWriter, v any) {
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-store")
-	_ = json.NewEncoder(w).Encode(v)
-}
-
-// writeError replies in the error shape the rest of the integrations routes use.
-func writeError(w http.ResponseWriter, status int, code, message string) {
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-store")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(map[string]string{"code": code, "message": message})
 }

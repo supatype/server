@@ -54,6 +54,8 @@ type Manager struct {
 	now     func() time.Time
 	log     *logrus.Entry
 	backoff backoffTable
+	// connected, when set, is told after a connection was saved.
+	connected func(ctx context.Context, integration, tenant string)
 }
 
 // NewManager wires a manager. set is read on every call, never held, so a reloaded manifest is seen.
@@ -72,6 +74,14 @@ func NewManager(st Store, cipher *Cipher, set func() *spec.Set, secrets spec.Sec
 // that. Meant for tests and for a proxy-aware deployment.
 func (m *Manager) WithHTTPClient(c *http.Client) *Manager {
 	m.client = c
+	return m
+}
+
+// WithOnConnected sets a function called after a connection was saved (a key obtained at sign-in, or
+// stored by Save), so the first copy of the tenant's rows can be scheduled. It runs on the saving
+// goroutine, must not fail the save, and should be quick. Set it before the manager serves.
+func (m *Manager) WithOnConnected(fn func(ctx context.Context, integration, tenant string)) *Manager {
+	m.connected = fn
 	return m
 }
 
@@ -158,6 +168,14 @@ func (m *Manager) Has(ctx context.Context, integration, tenant string) (bool, er
 // Save seals and stores a key for an integration and tenant, replacing any earlier one. The key and
 // the optional renewal secret are sealed against the row's id, so each is bound to its row.
 func (m *Manager) Save(ctx context.Context, in SaveRequest) (*store.Connection, error) {
+	row, err := m.put(ctx, in)
+	if err == nil && m.connected != nil {
+		m.connected(ctx, in.Integration, in.Tenant)
+	}
+	return row, err
+}
+
+func (m *Manager) put(ctx context.Context, in SaveRequest) (*store.Connection, error) {
 	return m.store.PutConnection(ctx, store.PutConnection{
 		Integration:      in.Integration,
 		Tenant:           in.Tenant,

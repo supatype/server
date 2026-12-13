@@ -89,7 +89,12 @@ func fetchFailure(err error) error {
 // id path, the version path and the column map, because the outside service answers a refetch in a
 // different shape than it sends an event.
 func shapedSource(src spec.Source) spec.Source {
-	sh := src.Refetch.Shape
+	return shapedBy(src, src.Refetch.Shape)
+}
+
+// shapedBy is the source as a list or refetch answer reads it, under the shape that answer declares.
+// No shape leaves the source as it is.
+func shapedBy(src spec.Source, sh *spec.ShapeSpec) spec.Source {
 	if sh == nil {
 		return src
 	}

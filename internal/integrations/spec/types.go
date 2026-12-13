@@ -226,6 +226,18 @@ type Changes struct {
 	Shape         *ShapeSpec  `json:"shape,omitempty"`
 }
 
+// ChangesUpdatedSince is the changes style that lists the records updated since a point in time.
+const (
+	ChangesUpdatedSince = "updated-since"
+	// ChangesEventList is named in the types but not built: it validates and is skipped with a log line.
+	ChangesEventList = "event-list"
+)
+
+// Listing is the paged read of an "updated-since" changes block, read like a first copy.
+func (ch *Changes) Listing() *Listing {
+	return &Listing{Request: ch.Request, Items: ch.Items, Page: ch.Page, Shape: ch.Shape}
+}
+
 // Source is one model's link to an integration, keyed by table in the manifest.
 type Source struct {
 	Model       string            `json:"model"`

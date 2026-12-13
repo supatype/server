@@ -25,7 +25,33 @@ var (
 	obtainKinds  = []string{"token-exchange", "oauth-code", "static"}
 	budgetStyles = []string{"body", "headers", "back-off"}
 	verifyAlgs   = []string{"HS256", "RS256", "ES256"}
+	pageStyles   = []string{PageGraphQLCursor, PageIDCursor, PageLinkHeader}
 )
+
+// Page styles of a listing. Only the first is built; the others validate and are skipped with a log
+// line (contract section 0).
+const (
+	PageGraphQLCursor = "graphql-cursor"
+	PageIDCursor      = "id-cursor"
+	PageLinkHeader    = "link-header"
+)
+
+// validateListing checks the parts of a paged read the server relies on.
+func validateListing(name string, req RequestSpec, items string, page PageSpec) error {
+	if !slices.Contains(pageStyles, page.Style) {
+		return fmt.Errorf("%s.page: unknown style %q", name, page.Style)
+	}
+	if req.Path == "" && req.GraphQL == "" {
+		return fmt.Errorf("%s.request: needs a path or a graphql query", name)
+	}
+	if items == "" {
+		return fmt.Errorf("%s.items: needs the path of the list in the answer", name)
+	}
+	if page.Style == PageGraphQLCursor && (page.PageInfo == "" || page.Variable == "") {
+		return fmt.Errorf("%s.page: graphql-cursor needs pageInfo and variable", name)
+	}
+	return nil
+}
 
 // Validate reports every problem with one integration. name is the manifest key it sits under.
 func (it Integration) Validate(name string) error {
@@ -276,7 +302,33 @@ func (s Source) Validate(table string) error {
 	if v := s.Version; v != nil && countSet(v.Path, v.Envelope, v.Header) != 1 {
 		return errors.New("source.version sets exactly one of path, envelope, header")
 	}
-	return nil
+	if fc := s.FirstCopy; fc != nil {
+		if err := validateListing("firstCopy", fc.Request, fc.Items, fc.Page); err != nil {
+			return err
+		}
+	}
+	return s.Changes.validate()
+}
+
+// validate checks a changes block. A style the server does not build still validates when its
+// own fields are there, so the push can name it and the server can log that it is skipped.
+func (ch *Changes) validate() error {
+	if ch == nil {
+		return nil
+	}
+	switch ch.Style {
+	case ChangesUpdatedSince:
+		if ch.Cursor == "" {
+			return errors.New("changes.cursor: updated-since needs the path of each record's update time")
+		}
+	case ChangesEventList:
+		if ch.WindowSeconds <= 0 {
+			return errors.New("changes.windowSeconds: event-list needs a window")
+		}
+	default:
+		return fmt.Errorf("changes: unknown style %q", ch.Style)
+	}
+	return validateListing("changes", ch.Request, ch.Items, ch.Page)
 }
 
 func countSet(values ...string) int {

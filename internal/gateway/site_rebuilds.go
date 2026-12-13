@@ -68,6 +68,7 @@ func withRebuildFold(s *siterebuild.Service) func(*changelog.Config) {
 	return func(c *changelog.Config) {
 		c.Rebuild = s.Watching
 		c.Fold = s.Fold
+		c.RebuildReady = s.Ready
 	}
 }
 

@@ -75,6 +75,9 @@ type Config struct {
 	// Fold takes each batch's transactions on those tables before the slot moves past them. Nil means
 	// changes on them are not counted.
 	Fold FoldFunc
+	// RebuildReady says whether the content rebuild count can take a batch right now. Until it can,
+	// the tables in Rebuild do not make the listener want a slot. Nil means always.
+	RebuildReady func() bool
 	// CloseDeadLetters releases whatever DeadLetters holds, such as its connection pool. Optional.
 	CloseDeadLetters func()
 }
@@ -236,7 +239,7 @@ func (l *Listener) waitForWork(ctx context.Context, s slot) error {
 
 func (l *Listener) wanted() bool {
 	b := l.builder()
-	if len(l.rebuildMap()) > 0 && l.cfg.Fold != nil {
+	if len(l.rebuildMap()) > 0 && l.cfg.Fold != nil && (l.cfg.RebuildReady == nil || l.cfg.RebuildReady()) {
 		return true
 	}
 	for table := range b.hooks {
@@ -282,7 +285,7 @@ func (l *Listener) read(ctx context.Context, s slot) error {
 	}
 }
 
-// readBatch delivers one batch, folds it into the content rebuild count, and then moves the slot past
+// readBatch folds one batch into the content rebuild count, delivers it, and then moves the slot past
 // it, returning how many deliveries it made. The slot does not move if delivery or the fold was cut
 // short.
 func (l *Listener) readBatch(ctx context.Context, s slot) (int, error) {
@@ -305,6 +308,11 @@ func (l *Listener) readBatch(ctx context.Context, s slot) (int, error) {
 	if err != nil || last == "" {
 		return 0, err
 	}
+	// Counted before any hook goes out, so a fold that cannot take the batch holds the slot without
+	// re-sending hooks on every read. A batch read again is counted once, by its commit LSN.
+	if err := l.fold(ctx, txns, rebuild, b.schema); err != nil {
+		return 0, err
+	}
 	// Rendered after the read, since the session cannot run a query while the slot is streaming.
 	var owed []Delivery
 	for _, p := range plans {
@@ -312,9 +320,6 @@ func (l *Listener) readBatch(ctx context.Context, s slot) (int, error) {
 		owed = append(owed, p.deliveries()...)
 	}
 	if err := l.sender.sendAll(ctx, owed); err != nil {
-		return 0, err
-	}
-	if err := l.fold(ctx, txns, rebuild, b.schema); err != nil {
 		return 0, err
 	}
 	return len(owed) + 1, s.advance(ctx, last)

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -149,5 +150,48 @@ func TestLiveAFailedFoldReadsTheBatchAgainAndCountsItOnce(t *testing.T) {
 	}
 	if f.failed != 1 {
 		t.Errorf("the first fold should have failed once, failed = %d", f.failed)
+	}
+}
+
+// A fold that cannot take the batch holds the slot before any hook goes out, so a server whose rebuild
+// tables are missing cannot re-send the same after hooks on every poll while WAL piles up.
+func TestLiveAFoldThatKeepsFailingNeverResendsTheHooks(t *testing.T) {
+	w := newStubWorker(t)
+	cfg := liveSetup(t, w)
+	watched := map[string]proxy.TableSiteRebuild{"live_posts": {Model: "Post", Sites: proxy.AllSites()}}
+	cfg.Rebuild = func() map[string]proxy.TableSiteRebuild { return watched }
+	cfg.Fold = func(context.Context, []FoldTxn) error { return errors.New("the rebuild tables are not open yet") }
+	_, stop := start(t, cfg)
+	defer stop()
+
+	exec(t, cfg.DSN, `INSERT INTO public.live_posts VALUES (1, 'a', 'hidden')`)
+	if calls := w.waitFor(t, 1); len(calls) > 1 {
+		t.Fatalf("the hook was re-sent %d times while the fold kept failing", len(calls))
+	}
+}
+
+// Until the rebuild count is ready, its tables alone do not make the listener create a slot.
+func TestLiveTheRebuildTablesAloneDoNotWantASlotUntilTheCountIsReady(t *testing.T) {
+	f := &folded{}
+	cfg := rebuildSetup(t, f)
+	var ready atomic.Bool
+	cfg.RebuildReady = ready.Load
+	l := New(cfg)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { l.Run(ctx); close(done) }()
+	defer func() { cancel(); <-done }()
+
+	time.Sleep(1500 * time.Millisecond)
+	if role := l.Status().Role; role == "reader" || role == "standby" {
+		t.Fatalf("the listener took a slot (role %q) before the count was ready", role)
+	}
+	ready.Store(true)
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) && l.Status().Role != "reader" {
+		time.Sleep(50 * time.Millisecond)
+	}
+	if l.Status().Role != "reader" {
+		t.Fatalf("the listener never read once the count was ready: %+v", l.Status())
 	}
 }

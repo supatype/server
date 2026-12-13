@@ -161,19 +161,29 @@ func mergeSites(row *Row, add proxy.SiteSelector) proxy.SiteSelector {
 	return row.Sites.Union(add)
 }
 
+// afterPendingInsert runs between the insert and the re-check, so a test can move the pending row on
+// at the moment a real replica would.
+var afterPendingInsert func()
+
 // openPending makes sure one pending row exists and returns it locked. Folds, the scheduled moment
 // and a manual request on different replicas all land on the same row, because the partial unique
-// index allows only one.
+// index allows only one. The sender may move that row on to sending between the insert, which found
+// it and did nothing, and the lock; the insert is then tried once more and opens the next row.
 func openPending(ctx context.Context, tx pgx.Tx, reason string, now time.Time) (*Row, error) {
-	if _, err := tx.Exec(ctx, `insert into `+rebuilds+` (reason, first_change_at, last_change_at) values ($1, $2, $2)
+	for attempt := 0; attempt < 2; attempt++ {
+		if _, err := tx.Exec(ctx, `insert into `+rebuilds+` (reason, first_change_at, last_change_at) values ($1, $2, $2)
 		on conflict ((true)) where status = 'pending' do nothing`, reason, now); err != nil {
-		return nil, err
+			return nil, err
+		}
+		if afterPendingInsert != nil {
+			afterPendingInsert()
+		}
+		row, err := one(ctx, tx, `status = 'pending' for update`)
+		if err != nil || row != nil {
+			return row, err
+		}
 	}
-	row, err := one(ctx, tx, `status = 'pending' for update`)
-	if err == nil && row == nil {
-		err = ErrNotFound
-	}
-	return row, err
+	return nil, ErrNotFound
 }
 
 // FoldScheduled counts one visibleAt moment into the pending row, opening one if none exists. It goes

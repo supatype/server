@@ -29,6 +29,9 @@ const DefaultTick = time.Second
 // retryPrepareEvery is how long to wait before trying to open the tables again.
 const retryPrepareEvery = 10 * time.Second
 
+// startingReason is the reason a service gives before its first attempt to open the tables.
+const startingReason = "starting"
+
 // ErrNotReady is what a fold says while the tables are not open yet. The change-log slot holds
 // where it is and tries again.
 var ErrNotReady = errors.New("site rebuilds: the tables are not open yet")
@@ -84,7 +87,7 @@ func New(deps Deps) *Service {
 	if deps.Tick <= 0 {
 		deps.Tick = DefaultTick
 	}
-	return &Service{deps: deps, log: logrus.WithField("component", "site_rebuilds"), reason: "starting"}
+	return &Service{deps: deps, log: logrus.WithField("component", "site_rebuilds"), reason: startingReason}
 }
 
 func (s *Service) now() time.Time { return s.deps.Now() }
@@ -126,9 +129,9 @@ func (s *Service) schema() string {
 
 // Fold is the change-log listener's callback: it counts a batch into the pending row.
 func (s *Service) Fold(ctx context.Context, txns []changelog.FoldTxn) error {
-	st, _ := s.ready()
+	st, why := s.ready()
 	if st == nil {
-		return ErrNotReady
+		return s.foldWithoutStore(why)
 	}
 	watched := s.manifest().SiteRebuild
 	touched, err := st.Fold(ctx, txns, watched, s.now())
@@ -143,8 +146,29 @@ func (s *Service) Fold(ctx context.Context, txns []changelog.FoldTxn) error {
 	return nil
 }
 
-// Watching is the tables the manifest names, for the change-log listener.
+// foldWithoutStore answers a fold that arrives while the tables are not open. While the service is
+// still starting the slot holds where it is. When the feature is off for a lasting reason the batch
+// is let go: holding it would re-deliver the same hooks for ever and keep WAL until the disk fills.
+func (s *Service) foldWithoutStore(why string) error {
+	if why == startingReason {
+		return ErrNotReady
+	}
+	s.log.WithField("reason", why).Debug("content rebuilds are off; a batch of changes was not counted")
+	return nil
+}
+
+// Ready is whether the tables are open, so the change-log listener counts changes only when it can.
+func (s *Service) Ready() bool {
+	st, _ := s.ready()
+	return st != nil
+}
+
+// Watching is the tables the manifest names, for the change-log listener. It names none while the
+// feature is off for a lasting reason, so the listener neither reads for it nor folds for it.
 func (s *Service) Watching() map[string]proxy.TableSiteRebuild {
+	if st, why := s.ready(); st == nil && why != startingReason {
+		return nil
+	}
 	return s.manifest().SiteRebuild
 }
 
@@ -191,7 +215,7 @@ func (s *Service) open(ctx context.Context) bool {
 	if st, _ := s.ready(); st != nil {
 		return true
 	}
-	if _, why := s.ready(); why != "starting" {
+	if _, why := s.ready(); why != startingReason {
 		s.log.Info("content rebuilds are off: " + why)
 		<-ctx.Done()
 		return false

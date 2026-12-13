@@ -147,7 +147,7 @@ func (s *Store) RecordSent(ctx context.Context, id string, status int, now time.
 }
 
 // RecordFailed marks a row failed and counts it. It reports whether that paused the trigger.
-func (s *Store) RecordFailed(ctx context.Context, id string, status int, reason string, now time.Time) (bool, error) {
+func (s *Store) RecordFailed(ctx context.Context, id string, status int, reason, target string, now time.Time) (bool, error) {
 	var paused bool
 	err := s.inTx(ctx, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `update `+rebuilds+` set status = 'failed', target_status = nullif($2, 0), last_error = $3,
@@ -157,8 +157,9 @@ func (s *Store) RecordFailed(ctx context.Context, id string, status int, reason 
 		if err := ensureThen(ctx, tx, `consecutive_failures = consecutive_failures + 1`); err != nil {
 			return err
 		}
-		return tx.QueryRow(ctx, `update `+stateTbl+` set paused_at = coalesce(paused_at, case when consecutive_failures >= $1 then $2::timestamptz end)
-			where id returning paused_at is not null`, PauseAfter, now).Scan(&paused)
+		return tx.QueryRow(ctx, `update `+stateTbl+` set paused_at = coalesce(paused_at, case when consecutive_failures >= $1 then $2::timestamptz end),
+			paused_target = case when paused_at is null and consecutive_failures >= $1 then $3 else paused_target end
+			where id returning paused_at is not null`, PauseAfter, now, target).Scan(&paused)
 	})
 	return paused, err
 }
@@ -219,8 +220,8 @@ func (s *Store) LoadState(ctx context.Context) (State, error) {
 	}
 	var st State
 	var lsn *string
-	err := s.pool.QueryRow(ctx, `select folded_through_lsn::text, consecutive_failures, paused_at, next_visible_at from `+stateTbl+` where id`).
-		Scan(&lsn, &st.ConsecutiveFailures, &st.PausedAt, &st.NextVisibleAt)
+	err := s.pool.QueryRow(ctx, `select folded_through_lsn::text, consecutive_failures, paused_at, paused_target, next_visible_at from `+stateTbl+` where id`).
+		Scan(&lsn, &st.ConsecutiveFailures, &st.PausedAt, &st.PausedTarget, &st.NextVisibleAt)
 	if lsn != nil {
 		st.FoldedThroughLSN = *lsn
 	}
@@ -237,7 +238,7 @@ func (s *Store) LoadState(ctx context.Context) (State, error) {
 
 // ClearPaused resumes sending and forgets the failures that paused it.
 func (s *Store) ClearPaused(ctx context.Context) error {
-	return ensureThen(ctx, s.pool, `paused_at = null, consecutive_failures = 0`)
+	return ensureThen(ctx, s.pool, `paused_at = null, paused_target = null, consecutive_failures = 0`)
 }
 
 // SetNextVisible records the next future visibleAt, or none.

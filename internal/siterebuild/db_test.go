@@ -323,3 +323,51 @@ func TestOnlyTheNewestTwoHundredRowsAreKept(t *testing.T) {
 		t.Errorf("%d rows kept, want %d", n, KeepRows)
 	}
 }
+
+func (r *rig) pauseOnTarget() {
+	r.t.Helper()
+	for i := 0; i < PauseAfter; i++ {
+		r.sender.answer(outbound.Result{Outcome: outbound.Final, Status: 404, Reason: "gone"})
+		r.fold(posts(1))
+		r.advance(Quiet)
+		r.step()
+	}
+	state, _ := r.store.LoadState(context.Background())
+	if state.PausedAt == nil || state.PausedTarget == nil {
+		r.t.Fatalf("not paused against a target: %+v", state)
+	}
+}
+
+// A push that changes the target resumes the trigger, and the comparison is against what the database
+// says the trigger paused on, so it holds after a restart and on another replica.
+func TestAChangedTargetResumesAPausedTriggerAfterARestart(t *testing.T) {
+	r := newRig(t)
+	r.pauseOnTarget()
+	r.svc = r.newService() // a restart: nothing in memory
+	r.manifest.SiteRebuildTarget.Repo = "acme/other-site"
+	r.step()
+	state, _ := r.store.LoadState(context.Background())
+	if state.PausedAt != nil || state.PausedTarget != nil || state.ConsecutiveFailures != 0 {
+		t.Errorf("still paused after the target changed: %+v", state)
+	}
+}
+
+func TestAnUnchangedTargetStaysPausedAcrossARestart(t *testing.T) {
+	r := newRig(t)
+	r.pauseOnTarget()
+	r.svc = r.newService()
+	r.step()
+	if state, _ := r.store.LoadState(context.Background()); state.PausedAt == nil {
+		t.Error("resumed with the same target")
+	}
+}
+
+func TestChangingASecretNameCountsAsAChangedTarget(t *testing.T) {
+	r := newRig(t)
+	r.pauseOnTarget()
+	r.manifest.SiteRebuildTarget.Token.Env = "OTHER_TOKEN"
+	r.step()
+	if state, _ := r.store.LoadState(context.Background()); state.PausedAt != nil {
+		t.Error("a new secret name did not resume")
+	}
+}

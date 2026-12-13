@@ -2,6 +2,8 @@ package siterebuild
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"time"
 
@@ -28,12 +30,11 @@ func (s *Service) Step(ctx context.Context) {
 	s.maybeFire(ctx, st, now)
 }
 
-// followTarget resumes a paused trigger when a push changed the target.
+// followTarget resumes a paused trigger when a push changed the target since it paused. The hash the
+// trigger paused against is in the database, so this holds across restarts and replicas.
 func (s *Service) followTarget(ctx context.Context, st *Store) {
-	fp := fingerprint(s.manifest().SiteRebuildTarget)
-	was := s.fingerprint
-	s.fingerprint = fp
-	if was == "" || was == fp {
+	state, err := st.LoadState(ctx)
+	if err != nil || state.PausedAt == nil || state.PausedTarget == nil || *state.PausedTarget == s.targetHash() {
 		return
 	}
 	if err := st.ClearPaused(ctx); err != nil {
@@ -41,11 +42,25 @@ func (s *Service) followTarget(ctx context.Context, st *Store) {
 	}
 }
 
-func fingerprint(t *proxy.SiteRebuildTarget) string {
+// targetHash identifies the target being served: its kind, address and secret names, never a value.
+func (s *Service) targetHash() string {
+	t := s.manifest().SiteRebuildTarget
 	if t == nil {
-		return "none"
+		return hashOf("none")
 	}
-	return fmt.Sprintf("%s|%s|%s|%s|%v|%v", t.Kind, t.Repo, t.Event, t.URL, t.Token, t.Secret)
+	return hashOf(fmt.Sprintf("%s|%s|%s|%s|%s|%s", t.Kind, t.Repo, t.Event, t.URL, envName(t.Token), envName(t.Secret)))
+}
+
+func envName(ref *proxy.EnvRef) string {
+	if ref == nil {
+		return ""
+	}
+	return ref.Env
+}
+
+func hashOf(s string) string {
+	sum := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(sum[:])
 }
 
 // followVisible keeps next_visible_at current and folds a scheduled moment once it arrives (D8).
@@ -183,7 +198,7 @@ func (s *Service) record(ctx context.Context, st *Store, row *Row, res outbound.
 }
 
 func (s *Service) fail(ctx context.Context, st *Store, row *Row, res outbound.Result, now time.Time) error {
-	paused, err := st.RecordFailed(ctx, row.ID, res.Status, res.Reason, now)
+	paused, err := st.RecordFailed(ctx, row.ID, res.Status, res.Reason, s.targetHash(), now)
 	if err == nil && paused {
 		s.log.Warn("content rebuilds are paused after repeated failures; fix the target and press Rebuild now or resume")
 	}

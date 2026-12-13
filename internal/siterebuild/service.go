@@ -67,7 +67,6 @@ type Service struct {
 	lease       schedules.Lease
 	nextVisible *time.Time
 	lastVisible time.Time
-	fingerprint string
 
 	// visibleDirty asks the leader to read the next visibleAt again, after a fold touched a table
 	// that has one.

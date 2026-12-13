@@ -202,7 +202,7 @@ func (s *Store) RequestManual(ctx context.Context, who string, now time.Time) (*
 		if _, err = tx.Exec(ctx, `update `+rebuilds+` set manual = true, requested_by = $2 where id = $1::uuid`, id, who); err != nil {
 			return err
 		}
-		return ensureThen(ctx, tx, `paused_at = null, consecutive_failures = 0`)
+		return ensureThen(ctx, tx, `paused_at = null, paused_target = null, consecutive_failures = 0`)
 	})
 	if err != nil {
 		return nil, err

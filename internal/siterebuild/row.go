@@ -94,7 +94,9 @@ type State struct {
 	FoldedThroughLSN    string
 	ConsecutiveFailures int
 	PausedAt            *time.Time
-	NextVisibleAt       *time.Time
+	// PausedTarget is the hash of the target the trigger paused against, empty when unknown.
+	PausedTarget  *string
+	NextVisibleAt *time.Time
 }
 
 // PauseAfter is how many sends in a row may fail before the trigger pauses itself.

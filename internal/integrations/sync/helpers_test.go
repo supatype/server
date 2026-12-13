@@ -43,6 +43,10 @@ type fakeDB struct {
 	roleErr  error
 	// exec answers a statement with the rows it affected; nil answers 1.
 	exec func(s stmt) (int64, error)
+	// query answers a SELECT of one text column with its values; nil answers none.
+	query func(s stmt) ([]string, error)
+	// scanErr and rowsErr make the rows a query returns fail on Scan or at the end.
+	scanErr, rowsErr error
 }
 
 func (d *fakeDB) Begin(context.Context) (pgx.Tx, error) {

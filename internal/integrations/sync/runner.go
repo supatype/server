@@ -54,10 +54,15 @@ type RunnerConfig struct {
 	Caller Caller
 	// Schema is the schema the model tables live in. Empty means public.
 	Schema string
+	// Phases is the store of the nightly changes and the weekly sweep. Nil turns both off.
+	Phases PhaseStore
 	// Limit is how many tenants are copied at once; Lease is see DefaultCopyLease.
 	Limit int
 	Lease time.Duration
-	Now   func() time.Time
+	// ChangesEvery and SweepEvery are how long a tenant's model waits between runs of each.
+	ChangesEvery time.Duration
+	SweepEvery   time.Duration
+	Now          func() time.Time
 	// Sleep waits d or until ctx ends. Nil sleeps for real; tests replace it.
 	Sleep func(ctx context.Context, d time.Duration) error
 	Log   *logrus.Entry
@@ -68,6 +73,8 @@ type RunnerConfig struct {
 // page.
 type Runner struct {
 	cfg RunnerConfig
+	// warned holds the "not available" notes already logged, so each is logged once.
+	warned gosync.Map
 }
 
 // NewRunner fills the defaults of a RunnerConfig.
@@ -77,6 +84,12 @@ func NewRunner(cfg RunnerConfig) *Runner {
 	}
 	if cfg.Lease <= 0 {
 		cfg.Lease = DefaultCopyLease
+	}
+	if cfg.ChangesEvery <= 0 {
+		cfg.ChangesEvery = DefaultChangesEvery
+	}
+	if cfg.SweepEvery <= 0 {
+		cfg.SweepEvery = DefaultSweepEvery
 	}
 	if cfg.Now == nil {
 		cfg.Now = time.Now
@@ -133,16 +146,35 @@ func (r *Runner) copyTables(integration string) []string {
 	return tables
 }
 
-// Tick runs the due copies when this replica holds the leader lock, and reports whether it did. Each
-// round takes one copy per tenant and runs those side by side; rounds go on until nothing is due, so
-// a tenant with several models is copied one model after another and never two at once.
+// Tick runs the due copies, nightly changes and weekly sweeps when this replica holds the leader lock,
+// and reports whether it did. Each round takes one sync per tenant and runs those side by side; rounds
+// go on until nothing is due, so a tenant with several models is synced one model after another and
+// never two at once.
 func (r *Runner) Tick(ctx context.Context) (bool, error) {
-	return r.cfg.Store.WithLeader(ctx, r.drain)
+	return r.cfg.Store.WithLeader(ctx, func(ctx context.Context) error {
+		r.schedule(ctx)
+		return r.drain(ctx)
+	})
+}
+
+// claim takes the due first copies, and with the room left the due periodic runs.
+func (r *Runner) claim(ctx context.Context) ([]store.SyncRow, error) {
+	rows, err := r.cfg.Store.ClaimSync(ctx, r.cfg.Limit, r.cfg.Lease)
+	if err != nil || r.cfg.Phases == nil || len(rows) >= r.cfg.Limit {
+		return rows, err
+	}
+	more, err := r.cfg.Phases.ClaimPhases(ctx, store.PeriodicPhases, r.cfg.Limit-len(rows), r.cfg.Lease)
+	if err != nil && len(rows) > 0 {
+		// The copies already claimed still run; the periodic claim is tried again on the next pass.
+		r.cfg.Log.WithError(err).Error("the nightly and weekly syncs could not be claimed")
+		return rows, nil
+	}
+	return append(rows, more...), err
 }
 
 func (r *Runner) drain(ctx context.Context) error {
 	for ctx.Err() == nil {
-		rows, err := r.cfg.Store.ClaimSync(ctx, r.cfg.Limit, r.cfg.Lease)
+		rows, err := r.claim(ctx)
 		if err != nil || len(rows) == 0 {
 			return err
 		}
@@ -162,16 +194,44 @@ func (r *Runner) drain(ctx context.Context) error {
 // run copies one claimed row and records how it ended. A copy cut short by the server shutting down
 // is not recorded: the row stays running, and its lease runs out.
 func (r *Runner) run(ctx context.Context, row store.SyncRow) {
-	pages, err := r.copyRow(ctx, row)
+	res, err := r.work(ctx, row)
 	if ctx.Err() != nil {
 		return
 	}
-	r.settle(ctx, row, pages, err)
+	r.settle(ctx, row, res, err)
 }
 
-func (r *Runner) rowLog(row store.SyncRow, pages int, status string) *logrus.Entry {
+// passResult is what a pass did: how many pages it read, how many rows it saved or deleted, and the
+// high-water mark a changes pass reached.
+type passResult struct {
+	pages int
+	rows  int
+	mark  string
+}
+
+// work runs the pass the row's phase names. A row with no phase is a first copy.
+func (r *Runner) work(ctx context.Context, row store.SyncRow) (passResult, error) {
+	switch row.Phase {
+	case store.PhaseChanges:
+		return r.changesRow(ctx, row)
+	case store.PhaseSweep:
+		return r.sweepRow(ctx, row)
+	}
+	pages, err := r.copyRow(ctx, row)
+	return passResult{pages: pages}, err
+}
+
+// resumable says whether a pass of the phase picks up at the page it stopped at. Only the first copy
+// does: a changes pass saves its mark at the end and a sweep starts over, so for those a page read
+// before a failure is not progress.
+func resumable(phase string) bool {
+	return phase != store.PhaseChanges && phase != store.PhaseSweep
+}
+
+func (r *Runner) rowLog(row store.SyncRow, res passResult, status string) *logrus.Entry {
 	return r.cfg.Log.WithFields(logrus.Fields{
-		"integration": row.Integration, "tenant": row.Tenant, "model": row.Table, "pages": pages, "status": status,
+		"integration": row.Integration, "tenant": row.Tenant, "model": row.Table,
+		"phase": row.Phase, "pages": res.pages, "rows": res.rows, "status": status,
 	})
 }
 
@@ -179,25 +239,37 @@ func (r *Runner) rowLog(row store.SyncRow, pages int, status string) *logrus.Ent
 // after the next sign-in. A failure that cannot clear, or one that kept coming back, marks the row
 // failed with the reason; a failure that may clear is retried after a backoff. A page saved since the
 // last failure restarts the count.
-func (r *Runner) settle(ctx context.Context, row store.SyncRow, pages int, err error) {
+func (r *Runner) settle(ctx context.Context, row store.SyncRow, res passResult, err error) {
 	attempts := row.Attempts
-	if pages > 0 {
+	if res.pages > 0 && resumable(row.Phase) {
 		attempts = 0
 	}
-	status, serr := r.outcome(ctx, row, attempts, err)
+	status, serr := r.outcome(ctx, row, res, attempts, err)
 	if serr != nil {
-		r.rowLog(row, pages, "unrecorded").Error("the first copy's outcome could not be stored")
+		r.rowLog(row, res, "unrecorded").Error("the sync's outcome could not be stored")
 		return
 	}
-	r.rowLog(row, pages, status).Info("first copy pass ended")
+	r.rowLog(row, res, status).Info("sync pass ended")
+}
+
+// finishPass records a pass that read everything it was meant to. A first copy is done for good; a
+// changes or sweep pass waits for its next turn, a changes pass keeping the mark it reached.
+func (r *Runner) finishPass(ctx context.Context, row store.SyncRow, res passResult) error {
+	switch row.Phase {
+	case store.PhaseChanges:
+		return r.cfg.Phases.CompletePhase(ctx, row.SyncKey, r.cfg.Now().Add(r.cfg.ChangesEvery), res.mark)
+	case store.PhaseSweep:
+		return r.cfg.Phases.CompletePhase(ctx, row.SyncKey, r.cfg.Now().Add(r.cfg.SweepEvery), "")
+	}
+	return r.cfg.Store.FinishSync(ctx, row.SyncKey)
 }
 
 // outcome writes what a pass led to and names it for the log.
-func (r *Runner) outcome(ctx context.Context, row store.SyncRow, attempts int, err error) (string, error) {
+func (r *Runner) outcome(ctx context.Context, row store.SyncRow, res passResult, attempts int, err error) (string, error) {
 	var we *waitError
 	switch {
 	case err == nil:
-		return "done", r.cfg.Store.FinishSync(ctx, row.SyncKey)
+		return "done", r.finishPass(ctx, row, res)
 	case errors.Is(err, errStopped):
 		return "stopped", r.deferTo(ctx, row, r.cfg.Now().Add(reauthDelay), attempts, err)
 	case isPermanent(err):
@@ -222,13 +294,32 @@ func (r *Runner) copyRow(ctx context.Context, row store.SyncRow) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	cursor, pages := row.Cursor, 0
+	return r.walk(ctx, row, lst, row.Cursor, pageSink{
+		take: func(ctx context.Context, page graphPage) error { return r.savePage(ctx, row, src, page.items) },
+		advance: func(ctx context.Context, cursor string) error {
+			return r.cfg.Store.SaveSyncProgress(ctx, row.SyncKey, cursor)
+		},
+	})
+}
+
+// pageSink is what a pass does with the pages it reads: take handles one page, and advance runs after
+// a page that another follows, with the cursor of that next page.
+type pageSink struct {
+	take    func(ctx context.Context, page graphPage) error
+	advance func(ctx context.Context, cursor string) error
+}
+
+// walk reads pages from cursor to the last, handing each to the sink. It returns how many pages it
+// read and took. Every pass that lists the outside service reads through here, so the pacing, the
+// 429 waits and the sorting of failures are the same for all of them.
+func (r *Runner) walk(ctx context.Context, row store.SyncRow, lst *spec.Listing, cursor string, sink pageSink) (int, error) {
+	pages := 0
 	for {
 		page, err := r.fetch(ctx, row, lst, cursor)
 		if err != nil {
 			return pages, err
 		}
-		if err := r.savePage(ctx, row, src, page.items); err != nil {
+		if err := sink.take(ctx, page); err != nil {
 			return pages, err
 		}
 		pages++
@@ -239,22 +330,25 @@ func (r *Runner) copyRow(ctx context.Context, row store.SyncRow) (int, error) {
 			return pages, permanent(errCursorStuck)
 		}
 		cursor = page.end
-		if err := r.cfg.Store.SaveSyncProgress(ctx, row.SyncKey, cursor); err != nil {
+		if err := sink.advance(ctx, cursor); err != nil {
 			return pages, err
 		}
 	}
 }
 
-// listing finds the model's first copy in the manifest being served and returns the source as the
-// list reads it. A model that lost its first copy, or one whose page style is not built, or one whose
-// version cannot be read from a list record (so an older record could replace a newer row), is a
-// failure no retry cures.
+// listing finds the model's list for the row's phase in the manifest being served and returns the
+// source as the list reads it. A model that lost its list, or one whose page style is not built, or
+// one whose version cannot be read from a list record (so an older record could replace a newer
+// row), is a failure no retry cures.
 func (r *Runner) listing(row store.SyncRow) (spec.Source, *spec.Listing, error) {
 	src, ok := r.cfg.Set().SourcesFor(row.Integration)[row.Table]
-	if !ok || src.FirstCopy == nil {
+	if !ok {
 		return spec.Source{}, nil, permanent(errNoFirstCopy)
 	}
-	lst := src.FirstCopy
+	lst, err := phaseListing(row.Phase, src)
+	if err != nil {
+		return spec.Source{}, nil, permanent(err)
+	}
 	if lst.Page.Style != spec.PageGraphQLCursor {
 		return spec.Source{}, nil, permanent(errPageStyle)
 	}
@@ -263,6 +357,24 @@ func (r *Runner) listing(row store.SyncRow) (spec.Source, *spec.Listing, error) 
 		return spec.Source{}, nil, permanent(errNoListVersion)
 	}
 	return shaped, lst, nil
+}
+
+// phaseListing is the list a phase reads. A sweep reads the first copy's list, for its ids only; the
+// changes pass reads the changes block, when its style is built.
+func phaseListing(phase string, src spec.Source) (*spec.Listing, error) {
+	if phase == store.PhaseChanges {
+		if src.Changes == nil {
+			return nil, errNoChanges
+		}
+		if src.Changes.Style != spec.ChangesUpdatedSince {
+			return nil, errChangesStyle
+		}
+		return src.Changes.Listing(), nil
+	}
+	if src.FirstCopy == nil {
+		return nil, errNoFirstCopy
+	}
+	return src.FirstCopy, nil
 }
 
 // fetch reads one page. A 429 is waited out when the wait is short, up to a few times; a longer one

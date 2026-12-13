@@ -21,6 +21,8 @@ var (
 	errStopped       = errors.New("the connection cannot be used until the owner signs in again")
 	errNoFirstCopy   = errors.New("the model no longer declares a first copy")
 	errPageStyle     = errors.New("the model's page style is not available in this server")
+	errNoChanges     = errors.New("the model no longer declares changes")
+	errChangesStyle  = errors.New("the model's changes style is not available in this server")
 	errNoListVersion = errors.New("the model has a version column but its first copy names no version path")
 )
 

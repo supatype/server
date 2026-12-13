@@ -22,6 +22,7 @@ type syncWorker interface {
 func (s *Service) buildSyncer(st *store.Store, pacer *pacing.Client) *eventsync.Runner {
 	return eventsync.NewRunner(eventsync.RunnerConfig{
 		Store:  st,
+		Phases: st,
 		DB:     st.Pool(),
 		Set:    s.Set,
 		Caller: pacer,

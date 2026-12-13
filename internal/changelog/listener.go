@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sirupsen/logrus"
 	"github.com/supatype/server/internal/modelhooks"
+	"github.com/supatype/server/internal/proxy"
 )
 
 // Path is where after hooks get their rows.
@@ -68,6 +69,12 @@ type Config struct {
 	FiredOnRequest func(token string) (string, bool)
 	// DeadLetters keeps deliveries whose retries ran out. Nil means they are only logged.
 	DeadLetters DeadLetterStore
+	// Rebuild returns the tables whose committed changes feed a content rebuild, keyed by table. Nil
+	// or empty means none.
+	Rebuild func() map[string]proxy.TableSiteRebuild
+	// Fold takes each batch's transactions on those tables before the slot moves past them. Nil means
+	// changes on them are not counted.
+	Fold FoldFunc
 	// CloseDeadLetters releases whatever DeadLetters holds, such as its connection pool. Optional.
 	CloseDeadLetters func()
 }
@@ -229,6 +236,9 @@ func (l *Listener) waitForWork(ctx context.Context, s slot) error {
 
 func (l *Listener) wanted() bool {
 	b := l.builder()
+	if len(l.rebuildMap()) > 0 && l.cfg.Fold != nil {
+		return true
+	}
 	for table := range b.hooks {
 		if b.handles(b.schema, table) {
 			return true
@@ -272,16 +282,23 @@ func (l *Listener) read(ctx context.Context, s slot) error {
 	}
 }
 
-// readBatch delivers one batch and then moves the slot past it, returning how many deliveries it
-// made. The slot does not move if delivery was cut short.
+// readBatch delivers one batch, folds it into the content rebuild count, and then moves the slot past
+// it, returning how many deliveries it made. The slot does not move if delivery or the fold was cut
+// short.
 func (l *Listener) readBatch(ctx context.Context, s slot) (int, error) {
 	b := l.builder()
-	asm := newAssembler(b.handles)
+	rebuild := l.rebuildMap()
+	wants := func(schema, table string) bool {
+		return b.handles(schema, table) || watchedRebuild(rebuild, schema, b.schema, table)
+	}
+	asm := newAssembler(wants)
 	var plans []plan
+	var txns []*Txn
 	last, err := s.peek(ctx, func(data []byte) error {
 		txn, err := asm.feed(data)
 		if txn != nil {
 			plans = append(plans, b.plan(txn))
+			txns = append(txns, txn)
 		}
 		return err
 	})
@@ -297,7 +314,22 @@ func (l *Listener) readBatch(ctx context.Context, s slot) (int, error) {
 	if err := l.sender.sendAll(ctx, owed); err != nil {
 		return 0, err
 	}
+	if err := l.fold(ctx, txns, rebuild, b.schema); err != nil {
+		return 0, err
+	}
 	return len(owed) + 1, s.advance(ctx, last)
+}
+
+// fold hands the batch's watched transactions to the content rebuild count.
+func (l *Listener) fold(ctx context.Context, txns []*Txn, rebuild map[string]proxy.TableSiteRebuild, schema string) error {
+	if l.cfg.Fold == nil || len(rebuild) == 0 {
+		return nil
+	}
+	batch := folds(txns, rebuild, schema)
+	if len(batch) == 0 {
+		return nil
+	}
+	return l.cfg.Fold(ctx, batch)
 }
 
 // builder snapshots the hook map and shapes for one batch, so a manifest reload mid-batch cannot
@@ -325,4 +357,23 @@ func renderFailed(table string, err error) {
 
 func newRequestID() string {
 	return uuid.Must(uuid.NewV4()).String()
+}
+
+// rebuildMap is the tables that feed a content rebuild, as the manifest holds them now.
+func (l *Listener) rebuildMap() map[string]proxy.TableSiteRebuild {
+	if l.cfg.Rebuild == nil {
+		return nil
+	}
+	return l.cfg.Rebuild()
+}
+
+// folds reduces a batch to the transactions a content rebuild counts, against one snapshot of the map.
+func folds(txns []*Txn, rebuild map[string]proxy.TableSiteRebuild, schema string) []FoldTxn {
+	var out []FoldTxn
+	for _, txn := range txns {
+		if f, ok := foldTxn(txn, rebuild, schema); ok {
+			out = append(out, f)
+		}
+	}
+	return out
 }

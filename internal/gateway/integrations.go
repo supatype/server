@@ -7,6 +7,8 @@ import (
 	"github.com/supatype/server/internal/config"
 	"github.com/supatype/server/internal/integrations"
 	"github.com/supatype/server/internal/integrations/connections"
+	eventsync "github.com/supatype/server/internal/integrations/sync"
+	"github.com/supatype/server/internal/modelhooks"
 	"github.com/supatype/server/internal/proxy"
 )
 
@@ -24,13 +26,15 @@ var newIntegrationsCipher = connections.NewCipherFromConfig
 // integrationsDeps gathers what the integrations service is built from. enc is the database
 // encryption setting the auth part of the server was loaded with (Security.DBEncryption), so both
 // halves seal and open with the same keys and the environment is read once.
-func integrationsDeps(cfg *config.Config, enc conf.DatabaseEncryptionConfiguration, manifest func() *proxy.RouteManifest, perTenant bool) (integrations.Deps, error) {
+func integrationsDeps(cfg *config.Config, enc conf.DatabaseEncryptionConfiguration, manifest func() *proxy.RouteManifest, inProcessDeno, perTenant bool) (integrations.Deps, error) {
 	cipher, err := newIntegrationsCipher(enc)
 	if err != nil {
 		return integrations.Deps{}, fmt.Errorf("integrations: database encryption settings: %w", err)
 	}
+	held := orEmptyManifest(manifest)
 	return integrations.Deps{
-		Manifest:             orEmptyManifest(manifest),
+		Manifest:             held,
+		Hooks:                integrationHooks(cfg, held, inProcessDeno),
 		DSN:                  cfg.SQLDSN(),
 		ServiceRoleKey:       func() string { return cfg.ServiceRoleKey },
 		Schema:               cfg.SQLSchema,
@@ -41,12 +45,21 @@ func integrationsDeps(cfg *config.Config, enc conf.DatabaseEncryptionConfigurati
 	}, nil
 }
 
+// integrationHooks runs the hook functions an integration's transform and handlers name, on the same
+// dispatcher and worker address the after hooks use.
+func integrationHooks(cfg *config.Config, manifest func() *proxy.RouteManifest, inProcessDeno bool) eventsync.HookCaller {
+	return eventsync.DispatcherCaller{
+		Dispatcher: modelhooks.NewDispatcher(nil, cfg.JWTSecret),
+		Resolve:    hookResolver(cfg, manifest, inProcessDeno),
+	}
+}
+
 // newIntegrationsService builds the integrations service for this process. It always exists, so its
 // routes answer 503 with a reason rather than falling through to the application catch-all: in
 // per-tenant manifest mode, or with no database DSN, it is simply never ready. A database encryption
 // setting it cannot use stops the server from starting.
-func newIntegrationsService(cfg *config.Config, enc conf.DatabaseEncryptionConfiguration, manifest func() *proxy.RouteManifest, perTenant bool) (*integrations.Service, error) {
-	deps, err := integrationsDeps(cfg, enc, manifest, perTenant)
+func newIntegrationsService(cfg *config.Config, enc conf.DatabaseEncryptionConfiguration, manifest func() *proxy.RouteManifest, inProcessDeno, perTenant bool) (*integrations.Service, error) {
+	deps, err := integrationsDeps(cfg, enc, manifest, inProcessDeno, perTenant)
 	if err != nil {
 		return nil, err
 	}

@@ -1,14 +1,19 @@
 package gateway
 
 import (
+	"context"
 	"encoding/base64"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"github.com/supatype/server/internal/conf"
 	"github.com/supatype/server/internal/config"
 	"github.com/supatype/server/internal/integrations/connections"
+	"github.com/supatype/server/internal/modelhooks"
+	"github.com/supatype/server/internal/proxy"
 )
 
 // testEncryption is a database encryption setting with a usable key, built at run time.
@@ -34,7 +39,7 @@ func TestIntegrationsDepsCarryTheDatabaseEncryption(t *testing.T) {
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			deps, err := integrationsDeps(&config.Config{}, testEncryption(tc.encrypt), nil, false)
+			deps, err := integrationsDeps(&config.Config{}, testEncryption(tc.encrypt), nil, false, false)
 			if err != nil {
 				t.Fatalf("integrationsDeps: %v", err)
 			}
@@ -51,14 +56,14 @@ func TestIntegrationsDepsCarryTheDatabaseEncryption(t *testing.T) {
 
 // With encryption on a key is sealed, with it off nothing is stored plain.
 func TestIntegrationsCipherSealsOnlyWhenEncryptionIsOn(t *testing.T) {
-	on, err := integrationsDeps(&config.Config{}, testEncryption(true), nil, false)
+	on, err := integrationsDeps(&config.Config{}, testEncryption(true), nil, false, false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := on.Cipher.Seal("row", "purpose", []byte("secret-value")); err != nil {
 		t.Fatalf("Seal with encryption on: %v", err)
 	}
-	off, err := integrationsDeps(&config.Config{}, testEncryption(false), nil, false)
+	off, err := integrationsDeps(&config.Config{}, testEncryption(false), nil, false, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -71,7 +76,7 @@ func TestIntegrationsCipherSealsOnlyWhenEncryptionIsOn(t *testing.T) {
 func TestNewIntegrationsServiceRefusesAnUnusableEncryption(t *testing.T) {
 	enc := testEncryption(true)
 	enc.EncryptionKeyID = ""
-	svc, err := newIntegrationsService(&config.Config{}, enc, nil, false)
+	svc, err := newIntegrationsService(&config.Config{}, enc, nil, false, false)
 	if err == nil || svc != nil {
 		t.Fatalf("got %v, %v; want an error and no service", svc, err)
 	}
@@ -81,8 +86,30 @@ func TestNewIntegrationsServiceRefusesAnUnusableEncryption(t *testing.T) {
 }
 
 func TestNewIntegrationsServiceBuildsTheService(t *testing.T) {
-	svc, err := newIntegrationsService(&config.Config{}, testEncryption(true), nil, false)
+	svc, err := newIntegrationsService(&config.Config{}, testEncryption(true), nil, false, false)
 	if err != nil || svc == nil {
 		t.Fatalf("got %v, %v; want a service", svc, err)
+	}
+}
+
+// A transform or handlers hook of an integration is called on the worker the after hooks use, under
+// the hooks route, through the manifest held at the time of the call.
+func TestIntegrationsDepsCarryAHookRunnerOnTheHookWorker(t *testing.T) {
+	var path string
+	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path = r.URL.Path
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer worker.Close()
+	cfg := &config.Config{FunctionsWorkerURL: worker.URL, JWTSecret: "s"}
+	deps, err := integrationsDeps(cfg, testEncryption(false), func() *proxy.RouteManifest { return &proxy.RouteManifest{} }, false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := deps.Hooks.Call(context.Background(), "on-order", []byte(`{}`)); err != nil {
+		t.Fatalf("Call: %v", err)
+	}
+	if path != "/"+modelhooks.HooksRoutePrefix+"on-order" {
+		t.Errorf("hook path = %q", path)
 	}
 }

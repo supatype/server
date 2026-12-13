@@ -23,6 +23,7 @@ import (
 	"github.com/supatype/server/internal/integrations/pacing"
 	"github.com/supatype/server/internal/integrations/spec"
 	"github.com/supatype/server/internal/integrations/store"
+	eventsync "github.com/supatype/server/internal/integrations/sync"
 	"github.com/supatype/server/internal/modes"
 	"github.com/supatype/server/internal/proxy"
 	"github.com/supatype/server/internal/serverdb"
@@ -59,11 +60,31 @@ type Deps struct {
 	Now func() time.Time
 	// RenewEvery is how often stored keys are checked for renewal. Zero means DefaultRenewEvery.
 	RenewEvery time.Duration
+	// Hooks runs the hook functions an integration's transform and handlers name. Nil means none can
+	// run: an event that needs one fails and is retried until one is wired in.
+	Hooks eventsync.HookCaller
+	// EventEvery is how often the event worker looks for due events. Zero means DefaultEventEvery.
+	EventEvery time.Duration
+	// PurgeEvery is how often the leader deletes events past their retention. Zero means
+	// DefaultPurgeEvery.
+	PurgeEvery time.Duration
 }
 
 // DefaultRenewEvery is how often the renewal pass runs. A key is renewed ten minutes or more before
 // it expires, so a minute is fine grained enough and light: one indexed query per integration.
 const DefaultRenewEvery = time.Minute
+
+// DefaultEventEvery is how often the event worker claims a batch: the contract's one second ticker.
+const DefaultEventEvery = time.Second
+
+// DefaultPurgeEvery is how often the leader looks for events past their retention.
+const DefaultPurgeEvery = 10 * time.Minute
+
+// eventWorker is what the event ticker calls. eventsync.Processor is the real one.
+type eventWorker interface {
+	RunOnce(ctx context.Context) (int, error)
+	Purge(ctx context.Context, done, dead time.Duration) (int64, bool, error)
+}
 
 // Availability says whether the routes can answer. Only Ready lets a request through to a handler.
 type Availability int32
@@ -88,6 +109,7 @@ type Service struct {
 	loggedHash string
 	store      *store.Store
 	manager    *connections.Manager
+	worker     eventWorker
 	pacer      *pacing.Client
 
 	// The Set built from the manifest builtFor, see Set. Guarded by setMu, which is taken before mu.
@@ -113,6 +135,8 @@ func New(deps Deps) *Service {
 		deps.Secrets = spec.EnvSecrets()
 	}
 	deps.RenewEvery = orDefault(deps.RenewEvery, DefaultRenewEvery)
+	deps.EventEvery = orDefault(deps.EventEvery, DefaultEventEvery)
+	deps.PurgeEvery = orDefault(deps.PurgeEvery, DefaultPurgeEvery)
 	deps.EventRetention = orDefault(deps.EventRetention, config.DefaultIntegrationsEventRetention)
 	deps.FailedEventRetention = orDefault(deps.FailedEventRetention, config.DefaultIntegrationsFailedEventRetention)
 	if deps.Now == nil {
@@ -166,7 +190,14 @@ func (s *Service) Run(ctx context.Context) {
 	if s.attempt(ctx) {
 		s.Set()
 	}
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		s.eventLoop(ctx)
+	}()
 	s.renewLoop(ctx)
+	wg.Wait()
 	s.mu.Lock()
 	st := s.store
 	s.mu.Unlock()
@@ -198,6 +229,7 @@ func (s *Service) prepare(ctx context.Context) bool {
 	s.store = st
 	s.manager = manager
 	s.pacer = pacing.NewClient(manager, s.Set, nil)
+	s.worker = s.buildWorker(st, s.pacer)
 	s.mu.Unlock()
 	s.setState(Ready, "")
 	s.log.Info("integrations ready")
@@ -325,28 +357,13 @@ func (s *Service) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /events/v1/{integration}", s.eventsRoute())
 	mux.HandleFunc("POST /integrations/v1/connections/{integration}/key", s.handout)
-	mux.HandleFunc("POST /integrations/v1/events/replay", s.stub("S7", true))
+	mux.HandleFunc("POST /integrations/v1/events/replay", s.replay)
 	mux.HandleFunc("POST /erasure/v1/subject", s.erasureRoute)
 	mux.HandleFunc("POST /erasure/v1/tenant", s.erasureRoute)
 	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
 		utilities.WriteCodeMessage(w, http.StatusNotFound, "not_found", "no such integrations route")
 	})
 	return mux
-}
-
-// stub is the handler of a route whose item is not built: 503 when the feature is off, 401 when the
-// route needs the service role and the caller lacks it, and 501 otherwise.
-func (s *Service) stub(item string, serviceRole bool) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		if !s.admit(w) {
-			return
-		}
-		if serviceRole && !modes.ServiceRoleBearer(r, s.serviceKey()) {
-			utilities.WriteCodeMessage(w, http.StatusUnauthorized, "service_role_required", "this route needs the service role key")
-			return
-		}
-		utilities.WriteCodeMessage(w, http.StatusNotImplemented, "not_implemented", "this route is not built yet (work item "+item+")")
-	}
 }
 
 // handout serves the key hand-out route once the feature is ready. The pacing client's budget is

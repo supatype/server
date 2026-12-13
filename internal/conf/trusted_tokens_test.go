@@ -23,7 +23,7 @@ func validEntry() TrustedTokenIssuer {
 		Tenant:   "dest.host",
 		// TenantPattern is a host name under example.com.
 		TenantPattern: `[a-z0-9-]+\.example\.com`,
-		Claims:        map[string]string{"app_metadata.shop": "dest.host"},
+		Claims:        map[string]string{"app_metadata.account": "dest.host"},
 	}
 }
 
@@ -148,7 +148,7 @@ func TestTrustedTokenIssuerMatchesIssuer(t *testing.T) {
 		want    bool
 	}{
 		{"one label", "https://*.example.com/admin", "https://acme.example.com/admin", true},
-		{"hyphen and digits", "https://*.example.com/admin", "https://shop-42.example.com/admin", true},
+		{"hyphen and digits", "https://*.example.com/admin", "https://acct-42.example.com/admin", true},
 		{"wildcard does not cross a dot", "https://*.example.com/admin", "https://a.b.example.com/admin", false},
 		{"wildcard does not cross a slash", "https://*.example.com/admin", "https://evil.test/x.example.com/admin", false},
 		{"wildcard is not empty", "https://*.example.com/admin", "https://.example.com/admin", false},

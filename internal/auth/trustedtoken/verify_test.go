@@ -25,7 +25,7 @@ func TestVerifyAcceptsAGoodToken(t *testing.T) {
 	require.Equal(t, "acme", res.Integration)
 	require.Equal(t, "acme.example.com|user-1", res.Subject)
 	require.Equal(t, "acme.example.com", res.Tenant)
-	require.Equal(t, map[string]any{"tenant": "acme.example.com", "shop": "acme.example.com"}, res.AppMetadata)
+	require.Equal(t, map[string]any{"tenant": "acme.example.com", "account": "acme.example.com"}, res.AppMetadata)
 	require.Equal(t, map[string]any{"nick": "ann"}, res.UserMetadata)
 }
 

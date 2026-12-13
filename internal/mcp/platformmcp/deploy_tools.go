@@ -74,7 +74,7 @@ func deploySchema[In any]() *jsonschema.Schema {
 	return s
 }
 
-// deployTools are the nine tools, in the order they are listed.
+// deployTools are the ten tools, in the order they are listed.
 func deployTools() []deployTool {
 	return []deployTool{
 		newDeployTool("get_schema_source", "Get schema source",
@@ -84,11 +84,14 @@ func deployTools() []deployTool {
 			"List an environment's migration history: each migration's name, when it was applied, how (CLI or MCP), by which client and who pushed it.",
 			deployHints(true, false), migrationsRequest),
 		newDeployTool("plan_schema_change", "Plan a schema change",
-			"Plan a schema change to one environment. Send the changed schema files (or the whole tree with base null) and the source of any hook handler that is new or changed. It compiles them, diffs against the environment and stores a plan for 30 minutes: operations with a risk each, the SQL, hook changes and warnings. It applies nothing. A change that drops or rewrites anything is refused."+deployRules,
+			"Plan a schema change to one environment. Send the changed schema files (or the whole tree with base null) and the source of any hook handler that is new or changed. It compiles them, diffs against the environment and stores a plan for 30 minutes: operations with a risk each, the SQL, hook changes and warnings. It applies nothing. A change that drops or rewrites data is refused unless allow_destructive is true, which you set only when the person asked for it: the plan then marks those operations destructive, and a person sees them on their own before approving production."+deployRules,
 			deployHints(false, false), planRequest),
 		newDeployTool("apply_schema_plan", "Apply a schema plan",
-			"Apply a stored schema plan by id: the schema change, then its hook handlers. Preview and staging apply at once; production answers approval_required until a person approves the plan in Studio. It refuses when the environment has moved since the plan was made, or the plan has expired (plan again)."+deployRules,
+			"Apply a stored schema plan by id: the schema change, then its hook handlers. Preview and staging apply at once, a plan that drops or rewrites data only if it was made with allow_destructive; production answers approval_required until a person approves the plan in Studio. It refuses when the environment has moved since the plan was made, or the plan has expired (plan again)."+deployRules,
 			deployHints(false, true), applyRequest),
+		newDeployTool("rollback_schema", "Roll back the latest migration",
+			"Roll back an environment's latest applied migration with the engine's own rollback, which drops what that migration created, with its rows. Call it with allow_destructive true only when the person asked for it. Preview and staging roll back at once; production answers approval_required with a plan until a person approves it in Studio, then call again with plan. It refuses when a newer migration was applied after the plan was made."+deployRules,
+			deployHints(false, true), rollbackSchemaRequest),
 		newDeployTool("get_function_source", "Get function source",
 			"Get a deployed function's files: the live version, previous (the kept version just below it), or any kept version by number (the last 10 are kept; list_function_versions lists them).",
 			deployHints(true, false), functionSourceRequest),

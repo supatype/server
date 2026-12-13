@@ -27,6 +27,9 @@ type deployTool struct {
 	hints                    *sdk.ToolAnnotations
 	input                    *jsonschema.Schema
 	request                  func(raw json.RawMessage) (deployRequest, error)
+	// reappliesByArguments is true for a tool that applies an approved plan by being called again with the same
+	// arguments, because it finds the plan from them; the others are called again with the plan id.
+	reappliesByArguments bool
 }
 
 // deployHints are the hints of a tool: reads are read only, a plan is a write that touches no project,
@@ -74,8 +77,13 @@ func deploySchema[In any]() *jsonschema.Schema {
 	return s
 }
 
-// deployTools are the ten tools, in the order they are listed.
+// deployTools are the tools, in the order they are listed: the schema and function tools, then the site tools.
 func deployTools() []deployTool {
+	return append(schemaAndFunctionTools(), siteTools()...)
+}
+
+// schemaAndFunctionTools are the schema and function tools.
+func schemaAndFunctionTools() []deployTool {
 	return []deployTool{
 		newDeployTool("get_schema_source", "Get schema source",
 			"Get the schema source of the last push to an environment: its files, the entry file, the base migration name to plan from and the hook handlers deployed there. Call this before plan_schema_change, and again if it answers base_moved.",
@@ -105,7 +113,7 @@ func deployTools() []deployTool {
 			"Put a kept version of one function back in one environment: name the function and the version list_function_versions returned, or a plan id to apply once a person approved it. This replaces the code that is live with that version's files, as a new version. Preview and staging roll back at once; production answers approval_required until a person approves it in Studio. It refuses when the function was deployed since the plan was made."+deployRules,
 			deployHints(false, true), rollbackFunctionsRequest),
 		newDeployTool("get_deploy_plan", "Get a deploy plan",
-			"Get a stored plan by id, schema or functions: its status (pending, approved, applied, expired or failed), operations, SQL and source diffs. Use it to check whether a person has approved a production plan.",
+			"Get a stored plan by id, schema, functions or site: its status (pending, approved, applied, expired or failed), operations, SQL and source diffs. Use it to check whether a person has approved a production plan.",
 			deployHints(true, false), getPlanRequest),
 	}
 }

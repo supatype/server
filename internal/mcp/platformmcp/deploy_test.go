@@ -20,6 +20,7 @@ func deployClaims() jwt.MapClaims {
 var deployToolNames = []string{
 	"get_schema_source", "list_migrations", "plan_schema_change", "apply_schema_plan",
 	"get_function_source", "list_function_versions", "deploy_functions", "rollback_functions", "get_deploy_plan", "rollback_schema",
+	"stage_site_files", "publish_site", "rollback_site",
 }
 
 func toolNamesOf(t *testing.T, cs *sdk.ClientSession) map[string]*sdk.Tool {
@@ -79,7 +80,7 @@ func TestEveryDeployToolHasATitleAndTheRightHints(t *testing.T) {
 	r := newRig(t, 0)
 	listed := toolNamesOf(t, r.connect(t, mint(t, deployClaims())))
 	reads := map[string]bool{"get_schema_source": true, "list_migrations": true, "get_function_source": true, "list_function_versions": true, "get_deploy_plan": true}
-	destructive := map[string]bool{"apply_schema_plan": true, "deploy_functions": true, "rollback_functions": true, "rollback_schema": true}
+	destructive := map[string]bool{"apply_schema_plan": true, "deploy_functions": true, "rollback_functions": true, "rollback_schema": true, "publish_site": true, "rollback_site": true}
 	for _, name := range deployToolNames {
 		tool := listed[name]
 		if tool == nil || tool.Title == "" || tool.Annotations == nil || tool.Annotations.Title != tool.Title {
@@ -165,6 +166,12 @@ var routeCases = []routeCase{
 		`{"base":"20261201_init","files":[{"path":"schema/a.ts","content":"export {}"}],"allow_destructive":true}`},
 	{"rollback_schema", map[string]any{"allow_destructive": true}, "POST", stagingDeploy + "/schema/rollback", `{"allow_destructive":true}`},
 	{"rollback_schema", map[string]any{"plan": "p-1"}, "POST", stagingDeploy + "/schema/rollback", `{"plan":"p-1"}`},
+	{"stage_site_files", map[string]any{"base": "empty", "spa": true, "files": []map[string]any{{"path": "index.html", "content": "<p>hi</p>"}, {"path": "logo.png", "content": "iVBORw0=", "encoding": "base64"}}, "remove": []string{"old.html"}},
+		"POST", stagingDeploy + "/site/stage",
+		`{"base":"empty","files":[{"path":"index.html","content":"<p>hi</p>"},{"path":"logo.png","content":"iVBORw0=","encoding":"base64"}],"remove":["old.html"],"spa":true}`},
+	{"publish_site", map[string]any{"draft": "d-1"}, "POST", stagingDeploy + "/site/publish", `{"draft":"d-1"}`},
+	{"rollback_site", map[string]any{"to": "dep-1"}, "POST", stagingDeploy + "/site/rollback", `{"to":"dep-1"}`},
+	{"rollback_site", map[string]any{}, "POST", stagingDeploy + "/site/rollback", `{}`},
 }
 
 func (c routeCase) input() map[string]any {
@@ -589,5 +596,49 @@ func TestADestructiveToolSaysWhatItDestroysAndTheOthersDoNotPromiseSafety(t *tes
 	raw, _ := json.Marshal(listed["rollback_schema"].InputSchema)
 	if !strings.Contains(string(raw), "allow_destructive") || !strings.Contains(string(raw), `"plan"`) {
 		t.Errorf("rollback_schema input schema: %s", raw)
+	}
+}
+
+// base_moved and not_found come from the schema, function and site routes alike, so their advice must
+// name the path of the tool that was called, not only the schema's.
+func TestSharedRefusalAdviceNamesNoOneToolsNextStep(t *testing.T) {
+	cases := []struct{ tool, code, want string }{
+		{"publish_site", "base_moved", "stage_site_files"},
+		{"deploy_functions", "base_moved", "get_function_source"},
+		{"apply_schema_plan", "not_found", "plan"},
+	}
+	for _, c := range cases {
+		t.Run(c.tool+"/"+c.code, func(t *testing.T) {
+			r := newRig(t, 0)
+			r.cp.reply(409, `{"error":"`+c.code+`"}`)
+			in := map[string]any{"project": "shop", "environment": "staging", "plan": "p-1"}
+			if c.tool == "publish_site" {
+				in = map[string]any{"project": "shop", "environment": "staging", "draft": "d-1"}
+			}
+			text := textOf(callTool(t, r.connect(t, mint(t, deployClaims())), c.tool, in))
+			if !strings.Contains(text, c.want) {
+				t.Errorf("%s advice for %s does not say %q: %q", c.code, c.tool, c.want, text)
+			}
+		})
+	}
+}
+
+// A refusal code the deploy contract does not list, such as one the schema engine raised, reaches the
+// agent as itself, never as the account service's guess from the status alone.
+func TestAnUnlistedDeployRefusalReachesTheAgentAsItself(t *testing.T) {
+	r := newRig(t, 0)
+	r.cp.reply(409, `{"error":"some_engine_refusal","message":"the engine says no"}`)
+	text := textOf(callTool(t, r.connect(t, mint(t, deployClaims())), "rollback_schema", map[string]any{"project": "shop", "environment": "staging", "allow_destructive": true}))
+	if !strings.Contains(text, "some_engine_refusal:") || !strings.Contains(text, "the engine says no") || strings.Contains(text, "slug") {
+		t.Errorf("text %q", text)
+	}
+}
+
+func TestARollbackThatWouldLoseDataSaysToFixForward(t *testing.T) {
+	r := newRig(t, 0)
+	r.cp.reply(409, `{"error":"data_not_restorable","message":"This migration dropped posts.body"}`)
+	text := textOf(callTool(t, r.connect(t, mint(t, deployClaims())), "rollback_schema", map[string]any{"project": "shop", "environment": "staging", "allow_destructive": true}))
+	if !strings.Contains(text, "data_not_restorable:") || !strings.Contains(text, "fix it forward") {
+		t.Errorf("text %q", text)
 	}
 }

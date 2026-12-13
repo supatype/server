@@ -52,6 +52,7 @@ test: build ## Run tests, then enforce the coverage ratchet.
 	$(MAKE) coverage
 
 coverage: ## Enforce hack/coverage-floors.json against an existing coverage.out.
+	@awk 'NR>1{c[$$1]+=$$3} END{for(k in c) if(c[k]==0 && k ~ /internal\/(gateway|serverdb)\//) print "UNCOVERED", k}' coverage.out | sort
 	go run ./tools/coveragegate -profile coverage.out -floors hack/coverage-floors.json
 
 coverage-reseed: ## Rewrite the floors from the current coverage.out. Commit the diff deliberately.

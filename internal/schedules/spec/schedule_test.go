@@ -108,7 +108,8 @@ func TestTheFingerprintChangesWithAnythingThatMovesARun(t *testing.T) {
 		}
 		seen[fp] = true
 	}
-	if job(base) != job(base) {
+	first, second := job(base), job(base)
+	if first != second {
 		t.Error("the same schedule has two fingerprints")
 	}
 }

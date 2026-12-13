@@ -283,6 +283,17 @@ func (a *appMCP) proofValid(r *http.Request) bool {
 	return mcpproof.VerifyRequest(a.replay, a.proofKey, r, r.Header.Get(modes.TenantHeader), bearerToken(r), a.now())
 }
 
+// refuseProof answers a call to a proof-only route whose proof did not verify, telling the caller which
+// tenant key version this gateway holds when the call carried a proof.
+func (a *appMCP) refuseProof(w http.ResponseWriter, r *http.Request) {
+	version := 1
+	if a.cfg != nil {
+		version = a.cfg.KeyVersion()
+	}
+	refusedProof(w, r, version)
+	writeAppRefusal(w, unauthorized("The app MCP's proof is required"))
+}
+
 func writeAppOff(w http.ResponseWriter) {
 	utilities.WriteJSON(w, http.StatusNotFound, map[string]string{"error": "app_mcp_off"})
 }

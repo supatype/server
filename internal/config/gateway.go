@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/supatype/server/internal/envparse"
+	"github.com/supatype/server/internal/mcpproof"
 	"github.com/supatype/server/internal/utilities"
 )
 
@@ -316,6 +317,12 @@ type Config struct {
 	// refused everywhere.
 	MCPGatewayKey Secret `envconfig:"SUPATYPE_MCP_GATEWAY_KEY"`
 
+	// TenantKeyVersion is the version of this project's per-tenant keys (Supatype Cloud writes it into the
+	// tenant Secret). Unset means 1. A gateway that refuses a call because its MCP proof does not verify
+	// says this number in X-Supatype-Key-Version, so the shared MCP can derive the key for it. Read it with
+	// KeyVersion; Load refuses a value that is not a whole number of at least 1.
+	TenantKeyVersion string `envconfig:"SUPATYPE_TENANT_KEY_VERSION"`
+
 	// ServiceRoleKey is the project's service role key. Callers present it to
 	// reach service-role-only routes, and the gateway uses it itself only where a
 	// request is explicitly elevated (Studio admins, the model-hook previous()
@@ -487,6 +494,9 @@ func Load() (*Config, error) {
 		return nil, err
 	}
 	if err := cfg.validateStudioRole(); err != nil {
+		return nil, err
+	}
+	if err := cfg.validateKeyVersion(); err != nil {
 		return nil, err
 	}
 	if cfg.DataPoolMaxConns < 1 {
@@ -713,6 +723,24 @@ func (c *Config) validateStudioRole() error {
 	u, err := url.Parse(rawURL)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		return fmt.Errorf("SUPATYPE_STUDIO_ROLE_URL must be an absolute http or https URL")
+	}
+	return nil
+}
+
+// KeyVersion is the tenant key version this gateway holds: 1 when unset.
+func (c *Config) KeyVersion() int {
+	if n, ok := mcpproof.ParseKeyVersion(strings.TrimSpace(c.TenantKeyVersion)); ok {
+		return n
+	}
+	return 1
+}
+
+// validateKeyVersion refuses a SUPATYPE_TENANT_KEY_VERSION that is set and is not a whole number of at
+// least 1. Guessing at a bad value would put the gateway on a key nobody derived.
+func (c *Config) validateKeyVersion() error {
+	raw := strings.TrimSpace(c.TenantKeyVersion)
+	if _, ok := mcpproof.ParseKeyVersion(raw); raw != "" && !ok {
+		return fmt.Errorf("SUPATYPE_TENANT_KEY_VERSION must be a whole number of at least 1")
 	}
 	return nil
 }

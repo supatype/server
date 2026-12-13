@@ -93,7 +93,7 @@ type keyRequest struct {
 // further than this function: it is hashed here and only the hash is looked up.
 func (a *appMCP) exchangeKey(w http.ResponseWriter, r *http.Request) {
 	if !a.proofValid(r) {
-		writeAppRefusal(w, unauthorized("The app MCP's proof is required"))
+		a.refuseProof(w, r)
 		return
 	}
 	if !a.keyLimit.allow(keyClient(r), a.now()) {
@@ -233,7 +233,7 @@ func buildAppMCPOrigins(d *Deps) http.Handler { return http.HandlerFunc(d.appMCP
 // /app-mcp/models with.
 func (a *appMCP) listOrigins(w http.ResponseWriter, r *http.Request) {
 	if !a.proofValid(r) {
-		writeAppRefusal(w, unauthorized("The app MCP's proof is required"))
+		a.refuseProof(w, r)
 		return
 	}
 	answer := map[string]any{"origins": a.appOrigins}

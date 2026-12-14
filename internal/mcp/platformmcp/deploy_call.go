@@ -56,10 +56,13 @@ func (e tools) sendDeploy(ctx context.Context, id identity, req deployRequest, b
 	}
 	a, err := e.cp.do(ctx, outbound{
 		method: req.method, target: targetFor(req.path, req.query), token: id.Token,
-		body: body, header: header, maxBytes: maxDeployAnswer,
+		body: body, header: header, maxBytes: maxDeployAnswer, long: req.long,
 	})
 	if errors.Is(err, mcpserver.ErrResponseTooLarge) {
 		return answer{}, refusal{message: "The answer is larger than 8 MiB, which this tool cannot return. Ask for less, such as one function at a time."}
+	}
+	if req.long && errors.Is(err, context.DeadlineExceeded) {
+		return answer{}, refusal{message: msgPlanTimedOut}
 	}
 	if err != nil {
 		return answer{}, refusal{message: msgUnreachable}

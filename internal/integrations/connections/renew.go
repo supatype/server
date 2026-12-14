@@ -287,6 +287,13 @@ func (m *Manager) renewOne(ctx context.Context, it spec.Integration, tenant stri
 	if err := checkTenant(it, tenant); err != nil {
 		return m.retryLater(it.Name, tenant, 0, "renewal skipped: tenant does not match the tenantPattern")
 	}
+	return m.renewLocked(ctx, lock, it, tenant)
+}
+
+// renewLocked sends the renewal for a due connection whose lock is held, and stores the key it returns.
+func (m *Manager) renewLocked(ctx context.Context, lock store.ConnectionLock, it spec.Integration, tenant string) renewOutcome {
+	conn := *it.Connection
+	row := lock.Row()
 	renewal, err := m.renewalSecret(row)
 	if errors.Is(err, errNoRenewalSecret) {
 		return m.noRenewalSecret(ctx, lock, it.Name, tenant)
@@ -312,7 +319,7 @@ func (m *Manager) renewOne(ctx context.Context, it spec.Integration, tenant stri
 	if err := m.storeIssued(ctx, lock, got, nil); err != nil {
 		return m.retryLater(it.Name, tenant, status, "renewed key could not be stored")
 	}
-	m.backoff.clear(id)
+	m.backoff.clear(connKey(it.Name, tenant))
 	return outcomeRenewed
 }
 

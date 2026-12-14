@@ -31,12 +31,21 @@ type apiReloader struct {
 	// signIn is what a token exchange sign-in takes from outside the auth package, carried over to
 	// every rebuilt API as one value so no part of it can be dropped.
 	signIn auth.TrustedSignIn
+	// encryption takes the database encryption settings of each new configuration to the parts of
+	// the server outside the auth API that seal with them. Nil means none.
+	encryption func(conf.DatabaseEncryptionConfiguration) error
 }
 
 // Apply rebuilds the auth service over a new configuration and swaps it in.
 func (r *apiReloader) Apply(latest *conf.GlobalConfiguration) {
-	logrus.WithField("component", "reloader").Info("reloading api with new configuration")
+	log := logrus.WithField("component", "reloader")
+	log.Info("reloading api with new configuration")
 
+	if r.encryption != nil {
+		if err := r.encryption(latest.Security.DBEncryption); err != nil {
+			log.WithError(err).Error("the new database encryption settings cannot be used, so connection keys keep the previous ones")
+		}
+	}
 	r.worker.ReloadConfig(latest)
 	r.handler.Store(auth.NewAPIWithVersion(
 		latest, r.db, utilities.Version,

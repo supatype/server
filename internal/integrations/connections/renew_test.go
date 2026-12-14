@@ -388,7 +388,11 @@ func TestEncryptionOffRetriesAndKeepsTheOldKey(t *testing.T) {
 	cipher := h.m.cipher
 	// Opening must still work for the renewal key, so only sealing is off: swap the cipher after the
 	// renewal key is read by making the new one refuse writes but share the key list.
-	h.m.cipher = &Cipher{decrypt: cipher.decrypt}
+	readOnly, err := NewCipher("", "", cipher.keys.Load().decrypt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.m.cipher = readOnly
 	if rep := renewNow(t, h); rep.Retrying != 1 {
 		t.Fatalf("report = %+v", rep)
 	}

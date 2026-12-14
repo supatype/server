@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/supatype/server/internal/config"
@@ -105,5 +106,19 @@ func TestKeyVersionIsToldOnARelayedProofRefusal(t *testing.T) {
 	})
 	if none.Code != http.StatusUnauthorized || keyVersionOf(none.Header()) != "" {
 		t.Errorf("no proof: status %d header %q, want 401 and none", none.Code, keyVersionOf(none.Header()))
+	}
+}
+
+// A gateway that somehow holds no valid version never advertises one below 1: the shared MCP derives
+// the key from the number, and 0 or a negative one names no key.
+func TestRefusedProofNeverAdvertisesBelowOne(t *testing.T) {
+	for _, held := range []int{0, -4} {
+		req := httptest.NewRequest(http.MethodGet, "/x", nil)
+		req.Header.Set(mcpproof.Header, "a-proof")
+		rec := httptest.NewRecorder()
+		refusedProof(rec, req, held)
+		if got := keyVersionOf(rec.Header()); got != "1" {
+			t.Errorf("held %d: advertised %q, want 1", held, got)
+		}
 	}
 }

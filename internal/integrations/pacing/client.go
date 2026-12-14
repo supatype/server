@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -136,7 +137,7 @@ func buildRequest(ctx context.Context, conn spec.Connection, key connections.Key
 	if err != nil {
 		return nil, err
 	}
-	body, err := requestBody(req)
+	body, err := requestBody(req, all)
 	if err != nil {
 		return nil, err
 	}
@@ -160,21 +161,76 @@ func buildRequest(ctx context.Context, conn spec.Connection, key connections.Key
 	return hr, nil
 }
 
-func requestBody(req spec.RequestSpec) (io.Reader, error) {
+func requestBody(req spec.RequestSpec, vars map[string]string) (io.Reader, error) {
 	if req.GraphQL == "" {
 		if len(req.Body) == 0 {
 			return nil, nil
 		}
 		return bytes.NewReader(req.Body), nil
 	}
+	variables, err := fillVariables(req.Variables, vars)
+	if err != nil {
+		return nil, err
+	}
 	raw, err := json.Marshal(struct {
 		Query     string                     `json:"query"`
 		Variables map[string]json.RawMessage `json:"variables,omitempty"`
-	}{req.GraphQL, req.Variables})
+	}{req.GraphQL, variables})
 	if err != nil {
 		return nil, errors.New("request variables are not valid JSON")
 	}
 	return bytes.NewReader(raw), nil
+}
+
+// variablePlaceholder is one {name} inside a GraphQL variable's string value.
+var variablePlaceholder = regexp.MustCompile(`\{([A-Za-z_][A-Za-z0-9_]*)\}`)
+
+// fillVariables puts the call's values into the placeholders of the GraphQL variables, as the path
+// already has them: a refetch declares `id: "gid://.../{id}"`, and without this the outside service
+// was sent the placeholder itself. Only a name the call has a value for is replaced, so a string the
+// outside service reads braces in is left alone. Each value is decoded and encoded again, so a
+// filled value is always valid JSON, quotes and all.
+func fillVariables(in map[string]json.RawMessage, vars map[string]string) (map[string]json.RawMessage, error) {
+	if len(in) == 0 {
+		return in, nil
+	}
+	out := make(map[string]json.RawMessage, len(in))
+	for name, raw := range in {
+		var v any
+		dec := json.NewDecoder(bytes.NewReader(raw))
+		dec.UseNumber()
+		if err := dec.Decode(&v); err != nil {
+			return nil, errors.New("request variables are not valid JSON")
+		}
+		filled, err := json.Marshal(fillStrings(v, vars))
+		if err != nil {
+			return nil, errors.New("request variables are not valid JSON")
+		}
+		out[name] = filled
+	}
+	return out, nil
+}
+
+// fillStrings fills the placeholders of every string inside a decoded JSON value.
+func fillStrings(v any, vars map[string]string) any {
+	switch t := v.(type) {
+	case string:
+		return variablePlaceholder.ReplaceAllStringFunc(t, func(m string) string {
+			if val, ok := vars[m[1:len(m)-1]]; ok {
+				return val
+			}
+			return m
+		})
+	case []any:
+		for i := range t {
+			t[i] = fillStrings(t[i], vars)
+		}
+	case map[string]any:
+		for k, x := range t {
+			t[k] = fillStrings(x, vars)
+		}
+	}
+	return v
 }
 
 func applyKey(hr *http.Request, ap spec.Apply, key string) error {

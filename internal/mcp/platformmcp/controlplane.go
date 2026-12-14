@@ -29,11 +29,19 @@ const maxAnswerBytes = 1 << 20
 // defaultTimeout is how long a control plane call may take.
 const defaultTimeout = 15 * time.Second
 
+// planTimeout is how long a call that builds a plan may take: it compiles the source, which took 7 to 15
+// seconds on staging and has a deadline of 60 seconds in the control plane.
+const planTimeout = 55 * time.Second
+
+// callLimits are the timeouts of a control plane call. A zero field is its default.
+type callLimits struct{ short, long time.Duration }
+
 // idleConnsPerHost is how many idle connections to the control plane are kept. Every call goes to one
 // host, so the default of 2 would reconnect under any concurrency.
 const idleConnsPerHost = 32
 
-// defaultClient is the client for control plane calls: a timeout, no redirects, and a pool sized for
+// defaultClient is the client for control plane calls: the longest timeout a call has (each call is
+// held to its own by do), no redirects, and a pool sized for
 // one busy host.
 func defaultClient() *http.Client {
 	tr := http.DefaultTransport.(*http.Transport).Clone()
@@ -41,9 +49,17 @@ func defaultClient() *http.Client {
 	tr.MaxIdleConns = idleConnsPerHost
 	return &http.Client{
 		Transport:     tr,
-		Timeout:       defaultTimeout,
+		Timeout:       planTimeout,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
+}
+
+// of is the timeout of a call: the long one for a call that builds a plan.
+func (l callLimits) of(long bool) time.Duration {
+	if long {
+		return cmp.Or(l.long, planTimeout)
+	}
+	return cmp.Or(l.short, defaultTimeout)
 }
 
 // ErrTokenRefused is a control plane answer of 401: the token is bad, or its session is dead. The
@@ -58,6 +74,7 @@ type controlPlane struct {
 	clock func() time.Time
 	// confirmed remembers the tokens this control plane accepted. Nil remembers nothing.
 	confirmed *confirmedTokens
+	limits    callLimits
 }
 
 // TenantHeader carries the verified tenant on a data answer: the project the call was for, which the
@@ -80,6 +97,8 @@ type outbound struct {
 	body                  []byte
 	header                http.Header
 	maxBytes              int64
+	// long gives the call the plan timeout instead of the default.
+	long bool
 }
 
 // get calls the route with the caller's token as the bearer and a proof bound to it.
@@ -91,6 +110,8 @@ func (c controlPlane) get(ctx context.Context, token, target string) (answer, er
 // the token and the body, as every control plane call is made. Cookies are never sent: the request is built
 // here and carries only the headers given.
 func (c controlPlane) do(ctx context.Context, o outbound) (answer, error) {
+	ctx, cancel := context.WithTimeout(ctx, c.limits.of(o.long))
+	defer cancel()
 	var body io.Reader
 	if len(o.body) > 0 {
 		body = bytes.NewReader(o.body)
@@ -172,8 +193,11 @@ func refusalFor(a answer) error {
 // The user-facing messages the account and deploy tools share.
 const (
 	msgUnreachable = "The account service could not be reached. Try again shortly."
-	msgUnreadable  = "The account service gave an answer this server could not read. Try again shortly."
-	msgUnconfirmed = "The account service did not confirm who you are as the signed-in user. Ask the user to reconnect."
+	// msgPlanTimedOut is what a call that builds a plan is told when it ran out of time: the control plane
+	// is not known to have failed, and may have stored the plan.
+	msgPlanTimedOut = "Building the plan took longer than this call waits, so there is no answer yet, but the plan may still be being built and stored. Do not assume it failed and do not tell the user the service is down. Wait a minute, then call list_deploy_plans to find the plan, and get_deploy_plan with its id to read it. If the list shows none, ask the user to open the project's deploy plans in Studio. Plan again only if no plan appears."
+	msgUnreadable   = "The account service gave an answer this server could not read. Try again shortly."
+	msgUnconfirmed  = "The account service did not confirm who you are as the signed-in user. Ask the user to reconnect."
 )
 
 // confirmSubject is nil when the control plane named the signed-in user as the caller, and the refusal

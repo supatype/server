@@ -130,6 +130,27 @@ func siteTools() []deployTool {
 	}
 }
 
+// siteAdvice is what the agent is told to do next for each refusal code only the site tools meet: a draft, its files and the deployments it goes between.
+var siteAdvice = map[string]string{
+	"draft_expired":         "This draft has expired. Stage the files again to open a new draft.",
+	"draft_changed":         "The draft changed after the plan was made. Call publish_site again to make a new plan, and ask for approval again if it is production.",
+	"not_a_draft":           "That id is not an open draft. It may be published already: stage the files again for a new draft.",
+	"not_publishable":       "That deployment cannot be used as it is now. Stage the files again and publish the new draft.",
+	"blobs_missing":         "Some stored files are gone. Stage the draft's files again.",
+	"precompressed_refused": "A file ending .br or .gz cannot be sent here: it would be served in place of the file without that ending. Send the plain file; the site is compressed for the visitor.",
+	"precompressed_sibling": "A file you changed has a .br or .gz file beside it that visitors would be sent instead. Call stage_site_files with the draft id and remove listing those files, then call publish_site again.",
+	"invalid_path":          "A file path was refused: use relative paths under the site root, with no .. segments and no .env files.",
+	"site_file_too_large":   "A file is over 3 MiB. Ask the user to deploy this site from the CLI.",
+	"site_too_large":        "The site is over 20 MiB or the tier's limit. Ask the user to deploy it from the CLI.",
+	"site_too_many_files":   "The site has more than 2,000 files or the tier's limit. Ask the user to deploy it from the CLI.",
+	"already_live":          "That deployment is already the live site.",
+	"not_finalized":         "That deployment never went live, so it cannot be rolled back to.",
+	"no_previous":           "There is no earlier site of this environment to go back to.",
+	"pointer_not_pushed":    "The new site is recorded but is not serving yet. Call again with the same arguments to retry.",
+	"retry":                 "A stored file was cleaned up while the call ran. Send the same call again.",
+	"too_many_drafts":       "This environment already has 3 open drafts. Publish one of them, or call stage_site_files with a draft id to add to one; an unpublished draft expires an hour after its last call.",
+}
+
 // reappliedByArguments marks a tool that applies an approved plan when it is called again with the same
 // arguments, which is how the agent is told to call it again.
 func reappliedByArguments(t deployTool) deployTool {

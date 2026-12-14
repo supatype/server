@@ -337,6 +337,9 @@ func (s Source) Validate(table string) error {
 	if err := s.validateSessionColumns(); err != nil {
 		return err
 	}
+	if err := s.validateShapes(); err != nil {
+		return err
+	}
 	return s.Changes.validate()
 }
 

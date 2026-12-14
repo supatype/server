@@ -114,6 +114,7 @@ func shapedBy(src spec.Source, sh *spec.ShapeSpec) spec.Source {
 	if sh.Version != "" {
 		out.Version = &spec.Version{Path: sh.Version}
 	}
+	out.Children = shapedChildren(src.Children, sh.Children)
 	return out
 }
 
@@ -134,3 +135,26 @@ type waitError struct {
 
 func (e *waitError) Error() string { return e.err.Error() }
 func (e *waitError) Unwrap() error { return e.err }
+
+// shapedChildren is the source's children as a list or refetch answer reads them. A child the shape
+// lists takes the shape's path, and its id and map when the shape gives them; every other child, and
+// the list itself, is left as it is.
+func shapedChildren(children []spec.Child, shaped map[string]spec.ShapeChild) []spec.Child {
+	if len(shaped) == 0 {
+		return children
+	}
+	out := make([]spec.Child, len(children))
+	for i, child := range children {
+		if sc, ok := shaped[child.Table]; ok {
+			child.Path = sc.Path
+			if sc.ID != "" {
+				child.ID = sc.ID
+			}
+			if len(sc.Map) > 0 {
+				child.Map = sc.Map
+			}
+		}
+		out[i] = child
+	}
+	return out
+}

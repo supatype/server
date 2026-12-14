@@ -51,7 +51,7 @@ func TestGraphQLVariablesGetTheCallsValues(t *testing.T) {
 // Nested values are filled too, a name the call has no value for is left as written, and a value
 // that needs escaping stays valid JSON.
 func TestGraphQLVariablesFillNestedAndLeaveUnknownNames(t *testing.T) {
-	vars := map[string]string{"id": `a"b`, "tenant": "shop.example.com"}
+	vars := map[string]string{"id": `a"b`, "tenant": "tenant.example.com"}
 	got := graphqlBody(t, map[string]json.RawMessage{
 		"filter": json.RawMessage(`{"ids": ["{id}"], "query": "domain:{tenant} {unknown}", "first": 10}`),
 	}, vars)
@@ -60,7 +60,7 @@ func TestGraphQLVariablesFillNestedAndLeaveUnknownNames(t *testing.T) {
 	if len(ids) != 1 || ids[0] != `a"b` {
 		t.Fatalf("ids = %v, want the quoted id", filter["ids"])
 	}
-	if filter["query"] != "domain:shop.example.com {unknown}" {
+	if filter["query"] != "domain:tenant.example.com {unknown}" {
 		t.Fatalf("query = %v", filter["query"])
 	}
 	if filter["first"] != float64(10) {

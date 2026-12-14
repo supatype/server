@@ -38,14 +38,9 @@ type apiReloader struct {
 
 // Apply rebuilds the auth service over a new configuration and swaps it in.
 func (r *apiReloader) Apply(latest *conf.GlobalConfiguration) {
-	log := logrus.WithField("component", "reloader")
-	log.Info("reloading api with new configuration")
+	logrus.WithField("component", "reloader").Info("reloading api with new configuration")
 
-	if r.encryption != nil {
-		if err := r.encryption(latest.Security.DBEncryption); err != nil {
-			log.WithError(err).Error("the new database encryption settings cannot be used, so connection keys keep the previous ones")
-		}
-	}
+	r.followEncryption(latest.Security.DBEncryption)
 	r.worker.ReloadConfig(latest)
 	r.handler.Store(auth.NewAPIWithVersion(
 		latest, r.db, utilities.Version,
@@ -53,4 +48,16 @@ func (r *apiReloader) Apply(latest *conf.GlobalConfiguration) {
 		r.limiters,
 		auth.WithTrustedSignIn(r.signIn),
 	))
+}
+
+// followEncryption hands the new database encryption settings to the parts outside the auth API. A
+// set they refuse is logged, and they keep the one they had.
+func (r *apiReloader) followEncryption(cfg conf.DatabaseEncryptionConfiguration) {
+	if r.encryption == nil {
+		return
+	}
+	if err := r.encryption(cfg); err != nil {
+		logrus.WithField("component", "reloader").WithError(err).
+			Error("the new database encryption settings cannot be used, so connection keys keep the previous ones")
+	}
 }

@@ -27,12 +27,13 @@ type Payload struct {
 
 // PayloadFor is the body for a stored row. On Cloud the control plane overwrites project and
 // environment from the tenant id.
-func PayloadFor(row *Row, project, environment string) ([]byte, error) {
+func PayloadFor(row *Row, project, environment string) []byte {
 	changes := row.Changes
 	if changes == nil {
 		changes = map[string]changelog.OpCounts{}
 	}
-	return json.Marshal(Payload{
+	// Strings, counts and lists of names always marshal, so there is no error to return.
+	body, _ := json.Marshal(Payload{
 		RebuildID:     row.ID,
 		Project:       project,
 		Environment:   environment,
@@ -43,10 +44,11 @@ func PayloadFor(row *Row, project, environment string) ([]byte, error) {
 		FirstChangeAt: stamp(row.FirstChangeAt),
 		LastChangeAt:  stamp(row.LastChangeAt),
 	})
+	return body
 }
 
 // TestPayloadFor is the body of a test request: no changes, reason "test", and the id it is sent under.
-func TestPayloadFor(id, project, environment string, now time.Time) ([]byte, error) {
+func TestPayloadFor(id, project, environment string, now time.Time) []byte {
 	return PayloadFor(&Row{ID: id, Reason: ReasonTest, Sites: proxy.AllSites(), FirstChangeAt: now, LastChangeAt: now}, project, environment)
 }
 

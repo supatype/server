@@ -167,11 +167,8 @@ func (s *Service) fire(ctx context.Context, st *Store, row *Row, now time.Time) 
 
 // attempt makes one attempt on a row and records how it went.
 func (s *Service) attempt(ctx context.Context, st *Store, row *Row, now time.Time) {
-	body, err := PayloadFor(row, s.deps.Project, s.deps.Environment)
-	res := outbound.Result{Outcome: outbound.Final, Reason: "the request could not be built"}
-	if err == nil {
-		res = s.deps.Sender.Send(ctx, outbound.Delivery{ID: row.ID, Attempt: row.Attempts, Body: body})
-	}
+	body := PayloadFor(row, s.deps.Project, s.deps.Environment)
+	res := s.deps.Sender.Send(ctx, outbound.Delivery{ID: row.ID, Attempt: row.Attempts, Body: body})
 	s.record(ctx, st, row, res, now)
 }
 

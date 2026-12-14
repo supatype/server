@@ -23,10 +23,16 @@ const (
 )
 
 // Store is the two tables, on the pool the integrations store opened.
-type Store struct{ pool *pgxpool.Pool }
+type Store struct{ pool pool }
+
+// pool is what the store needs of a connection pool: queries, and transactions.
+type pool interface {
+	runner
+	Begin(ctx context.Context) (pgx.Tx, error)
+}
 
 // NewStore wraps a pool whose database has the migration applied.
-func NewStore(pool *pgxpool.Pool) *Store { return &Store{pool: pool} }
+func NewStore(p *pgxpool.Pool) *Store { return &Store{pool: p} }
 
 // runner is what a pool and a transaction both do.
 type runner interface {

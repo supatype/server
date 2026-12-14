@@ -167,15 +167,12 @@ type siteRebuildTargetWire struct {
 // MarshalJSON writes the url key as a string, or as { "env": NAME } when the address is read from the environment.
 func (t SiteRebuildTarget) MarshalJSON() ([]byte, error) {
 	wire := siteRebuildTargetWire{Kind: t.Kind, Repo: t.Repo, Event: t.Event, Token: t.Token, Secret: t.Secret}
-	var err error
+	// A string and a name always marshal, so these have no error to give back.
 	switch {
 	case t.URLEnv != nil:
-		wire.URL, err = json.Marshal(t.URLEnv)
+		wire.URL, _ = json.Marshal(t.URLEnv)
 	case t.URL != "":
-		wire.URL, err = json.Marshal(t.URL)
-	}
-	if err != nil {
-		return nil, err
+		wire.URL, _ = json.Marshal(t.URL)
 	}
 	return json.Marshal(wire)
 }

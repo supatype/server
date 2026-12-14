@@ -206,11 +206,7 @@ func (s *Service) test(w http.ResponseWriter, r *http.Request, _ string) {
 		return
 	}
 	id := uuid.Must(uuid.NewV4()).String()
-	body, err := TestPayloadFor(id, s.deps.Project, s.deps.Environment, s.now())
-	if err != nil {
-		fail(w, http.StatusInternalServerError, "internal_error", "could not build the test request")
-		return
-	}
+	body := TestPayloadFor(id, s.deps.Project, s.deps.Environment, s.now())
 	ctx, cancel := context.WithTimeout(r.Context(), testTimeout)
 	defer cancel()
 	res := s.deps.Sender.Send(ctx, outbound.Delivery{ID: id, Attempt: 1, Body: body})

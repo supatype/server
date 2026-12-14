@@ -17,10 +17,7 @@ func TestPayloadMatchesTheContractExample(t *testing.T) {
 		Changes:       map[string]changelog.OpCounts{"Post": {Insert: 3, Update: 1}},
 		FirstChangeAt: time.Date(2026, 12, 13, 10, 0, 0, 0, time.UTC), LastChangeAt: time.Date(2026, 12, 13, 10, 0, 41, 0, time.UTC),
 	}
-	raw, err := PayloadFor(row, "abcd1234", "production")
-	if err != nil {
-		t.Fatal(err)
-	}
+	raw := PayloadFor(row, "abcd1234", "production")
 	want := `{"rebuildId":"0f9c2c1e-6a1b-4f43-9d1e-2b6f3c1d8a77","project":"abcd1234","environment":"production","reason":"changes","sites":"all","changes":{"Post":{"insert":3,"update":1,"delete":0}},"scheduled":0,"firstChangeAt":"2026-12-13T10:00:00Z","lastChangeAt":"2026-12-13T10:00:41Z"}`
 	if string(raw) != want {
 		t.Errorf("body = %s\nwant   %s", raw, want)
@@ -33,10 +30,7 @@ func TestPayloadMatchesTheContractExample(t *testing.T) {
 }
 
 func TestATestPayloadHasNoChangesAndSaysTest(t *testing.T) {
-	raw, err := TestPayloadFor("id-1", "p", "e", time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC))
-	if err != nil {
-		t.Fatal(err)
-	}
+	raw := TestPayloadFor("id-1", "p", "e", time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC))
 	var got Payload
 	if err := json.Unmarshal(raw, &got); err != nil {
 		t.Fatal(err)

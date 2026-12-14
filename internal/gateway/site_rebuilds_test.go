@@ -2,13 +2,16 @@ package gateway
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strings"
 	"testing"
 
+	"github.com/supatype/server/internal/changelog"
 	"github.com/supatype/server/internal/config"
 	"github.com/supatype/server/internal/outbound"
 	"github.com/supatype/server/internal/proxy"
+	"github.com/supatype/server/internal/site"
 	"github.com/supatype/server/internal/siterebuild"
 )
 
@@ -91,4 +94,71 @@ func TestTheSenderIsTheControlPlaneOnCloudAndDirectElsewhere(t *testing.T) {
 	if !allow.AllowPrivate {
 		t.Error("SUPATYPE_SITE_REBUILD_ALLOW_PRIVATE_ADDRESSES was not carried to the sender")
 	}
+}
+
+func watchedPosts() func() *proxy.RouteManifest {
+	return func() *proxy.RouteManifest {
+		return &proxy.RouteManifest{SiteRebuild: map[string]proxy.TableSiteRebuild{"posts": {Model: "Post", Sites: proxy.AllSites()}}}
+	}
+}
+
+// The direct sender reads the target from the manifest being served at the moment of each attempt,
+// so a push is followed without a restart.
+func TestTheDirectSenderReadsTheTargetOfTheManifestServedNow(t *testing.T) {
+	target := &proxy.SiteRebuildTarget{Kind: proxy.SiteRebuildGitHub, Repo: "acme/site"}
+	served := &proxy.RouteManifest{}
+	sender := siteRebuildSender(&config.Config{Mode: "standalone"}, func() *proxy.RouteManifest { return served }).(*outbound.Direct)
+	if sender.Target() != nil {
+		t.Fatal("a manifest with no target has none")
+	}
+	served = &proxy.RouteManifest{SiteRebuildTarget: target}
+	if sender.Target() != target {
+		t.Error("a pushed target must be the one the next attempt uses")
+	}
+}
+
+// A service that is still starting holds the change-log slot: the listener counts changes into it
+// only when it can, and a batch it gets before then is held with ErrNotReady, not dropped.
+func TestTheChangeLogListenerCountsIntoTheRebuildServiceOnlyWhenItIsReady(t *testing.T) {
+	svc := newSiteRebuildService(&config.Config{}, watchedPosts(), false)
+	var cfg changelog.Config
+	withRebuildFold(svc)(&cfg)
+	if _, watching := cfg.Rebuild()["posts"]; !watching {
+		t.Errorf("the listener must be told which tables feed a rebuild, got %v", cfg.Rebuild())
+	}
+	if cfg.RebuildReady() {
+		t.Error("a service whose tables are not open is not ready")
+	}
+	err := cfg.Fold(context.Background(), []changelog.FoldTxn{{CommitLSN: "0/10", Tables: map[string]changelog.OpCounts{"posts": {Insert: 1}}}})
+	if !errors.Is(err, siterebuild.ErrNotReady) {
+		t.Errorf("a batch that arrives before the tables open is held, got %v", err)
+	}
+}
+
+// Where the service cannot run it names no tables, so the listener neither reads nor folds for it.
+func TestAServiceForManyProjectsWatchesNothing(t *testing.T) {
+	svc := newSiteRebuildService(&config.Config{}, nil, true)
+	svc.Run(canceled())
+	if len(svc.Watching()) != 0 || svc.Ready() {
+		t.Errorf("watching %v, ready %v", svc.Watching(), svc.Ready())
+	}
+}
+
+func canceled() context.Context {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	return ctx
+}
+
+// The site syncer tells the service which rebuild a served version answered. A pointer from before
+// rebuilds carried none, and a service with no tables open leaves an id alone.
+func TestTheSyncerTellsTheRebuildServiceWhatItServed(t *testing.T) {
+	svc := newSiteRebuildService(&config.Config{}, watchedPosts(), false)
+	var cfg site.Config
+	withRebuildDeployed(svc)(&cfg)
+	if cfg.OnServed == nil {
+		t.Fatal("the syncer has no one to tell")
+	}
+	cfg.OnServed(&proxy.SiteRef{Version: "v1", RebuildID: "0f9c2c1e-6a1b-4f43-9d1e-2b6f3c1d8a77"})
+	cfg.OnServed(&proxy.SiteRef{Version: "v1"})
 }

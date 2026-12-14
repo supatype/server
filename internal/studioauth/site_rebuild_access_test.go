@@ -116,3 +116,14 @@ func TestSiteRebuildAccessNamesTheMemberAServiceRoleCallRelays(t *testing.T) {
 		t.Error("identity headers without the key admitted a caller")
 	}
 }
+
+// A need the function does not know is refused for every role: it fails closed, so a route added
+// with a new need and no rule here is never open by accident.
+func TestAnUnknownNeedIsRefusedForEveryPermission(t *testing.T) {
+	all := StudioPermissions{Read: true, Write: true, Deploy: true}
+	for _, need := range []SiteRebuildNeed{RebuildServiceOnly, SiteRebuildNeed(99)} {
+		if rebuildPermitted(all, need) {
+			t.Errorf("need %v was permitted to a role that can do everything else", need)
+		}
+	}
+}

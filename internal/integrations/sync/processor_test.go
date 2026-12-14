@@ -594,7 +594,7 @@ func TestAnUnsignedRefetchSavesTheChildrenItsOwnShapePlaces(t *testing.T) {
 	}
 	r := newRig(t, acmeSet(true, src))
 	r.caller.reply = jsonReply(200, `{"gid":"o-1","modified":"m1","amount":"5","state":"open",
-		"lines":{"nodes":[{"gid":"gid://shop/Line/7","code":"A"},{"gid":"gid://shop/Line/8","code":"B"}]}}`)
+		"lines":{"nodes":[{"gid":"gid://example/Line/7","code":"A"},{"gid":"gid://example/Line/8","code":"B"}]}}`)
 	if got := r.run(t, newEvent("orders/save", `{"id":"o-1","items":[{"id":"stale","sku":"Z"}]}`)); got.state != store.EventDone {
 		t.Fatalf("state = %s (%s)", got.state, got.reason)
 	}

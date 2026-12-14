@@ -836,7 +836,7 @@ func TestAListedRecordSavesTheChildrenTheListShapePlaces(t *testing.T) {
 	}
 	rg := ordersRig(src)
 	rg.caller.reply = pagesReply(`{"data":{"orders":{"nodes":[{"node_id":"n1","modified":"2026-12-02T00:00:00Z","amount":9,"state":"paid",
-		"lines":{"nodes":[{"gid":"gid://shop/Line/7","code":"A"}]}}],"pageInfo":{"hasNextPage":false}}}}`)
+		"lines":{"nodes":[{"gid":"gid://example/Line/7","code":"A"}]}}],"pageInfo":{"hasNextPage":false}}}}`)
 	row := rg.st.add("acme", testTenant, "orders", "")
 	rg.tick(t)
 	var kids []stmt

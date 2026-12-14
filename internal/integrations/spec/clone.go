@@ -45,6 +45,17 @@ func CloneErasures(in map[string]Erasure) map[string]Erasure {
 	return out
 }
 
+func cloneRules(in map[string]ErasureRule) map[string]ErasureRule {
+	if in == nil {
+		return nil
+	}
+	out := make(map[string]ErasureRule, len(in))
+	for topic, r := range in {
+		out[topic] = r.Clone()
+	}
+	return out
+}
+
 func cloneRef(r *SecretRef) *SecretRef {
 	if r == nil {
 		return nil
@@ -76,7 +87,7 @@ func (it Integration) Clone() Integration {
 	it.SignIn = it.SignIn.clone()
 	it.Events = it.Events.clone()
 	it.Connection = it.Connection.clone()
-	it.Erasure = maps.Clone(it.Erasure)
+	it.Erasure = cloneRules(it.Erasure)
 	return it
 }
 
@@ -143,6 +154,7 @@ func (s Source) Clone() Source {
 	s.Save = slices.Clone(s.Save)
 	s.Remove = slices.Clone(s.Remove)
 	s.Map = maps.Clone(s.Map)
+	s.Columns.FromSession = maps.Clone(s.Columns.FromSession)
 	s.Children = cloneChildren(s.Children)
 	s.Refetch = s.Refetch.clone()
 	s.FirstCopy = s.FirstCopy.clone()
@@ -157,6 +169,7 @@ func cloneChildren(in []Child) []Child {
 	out := slices.Clone(in)
 	for i := range out {
 		out[i].Map = maps.Clone(out[i].Map)
+		out[i].Columns.FromSession = maps.Clone(out[i].Columns.FromSession)
 	}
 	return out
 }

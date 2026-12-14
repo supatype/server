@@ -169,6 +169,13 @@ func (r *Runner) applyVerdict(ctx context.Context, row store.SyncRow, src spec.S
 	if len(v.gone) == 0 && len(v.live) == 0 {
 		return 0, nil
 	}
+	var session map[string]any
+	if len(v.live) > 0 {
+		var err error
+		if session, err = loadSession(ctx, r.cfg.Values, src, row.Tenant); err != nil {
+			return 0, err
+		}
+	}
 	tx, err := r.cfg.DB.Begin(ctx)
 	if err != nil {
 		return 0, err
@@ -177,18 +184,24 @@ func (r *Runner) applyVerdict(ctx context.Context, row store.SyncRow, src spec.S
 	if _, err := tx.Exec(ctx, "SET LOCAL ROLE service_role"); err != nil {
 		return 0, err
 	}
-	target := Target{Schema: r.cfg.Schema, Table: row.Table}
-	removed, err := removeRows(ctx, tx, target, src, row.Tenant, v.gone)
+	removed, err := writeVerdict(ctx, tx, Target{Schema: r.cfg.Schema, Table: row.Table}, src, Incoming{Tenant: row.Tenant, Session: session}, v)
 	if err != nil {
-		return 0, err
-	}
-	if err := saveLive(ctx, tx, target, src, row.Tenant, v.live); err != nil {
 		return 0, err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return 0, err
 	}
 	return removed, nil
+}
+
+// writeVerdict deletes the confirmed rows and saves the live ones inside tx. base carries the tenant
+// and its session values.
+func writeVerdict(ctx context.Context, tx pgx.Tx, target Target, src spec.Source, base Incoming, v verdict) (int, error) {
+	removed, err := removeRows(ctx, tx, target, src, base.Tenant, v.gone)
+	if err != nil {
+		return 0, err
+	}
+	return removed, saveLive(ctx, tx, target, src, base, v.live)
 }
 
 func removeRows(ctx context.Context, tx pgx.Tx, target Target, src spec.Source, tenant string, ids []string) (int, error) {
@@ -204,13 +217,13 @@ func removeRows(ctx context.Context, tx pgx.Tx, target Target, src spec.Source, 
 }
 
 // saveLive applies the records a refetch returned, read the way a refetched record is read.
-func saveLive(ctx context.Context, tx pgx.Tx, target Target, src spec.Source, tenant string, objects []any) error {
+func saveLive(ctx context.Context, tx pgx.Tx, target Target, src spec.Source, base Incoming, objects []any) error {
 	if len(objects) == 0 {
 		return nil
 	}
 	shaped := shapedSource(src)
 	for _, obj := range objects {
-		if err := applyNode(ctx, tx, target, shaped, tenant, obj); err != nil {
+		if err := applyNode(ctx, tx, target, shaped, base, obj); err != nil {
 			return nodeFailure(err)
 		}
 	}

@@ -1,5 +1,21 @@
 # Changelog
 
+## [2.20.1](https://github.com/supatype/server/compare/v2.20.0...v2.20.1) (2026-12-14)
+
+
+### Bug Fixes
+
+* **integrations:** connection keys follow database encryption changes without a restart ([#206](https://github.com/supatype/server/issues/206)) ([c533f36](https://github.com/supatype/server/commit/c533f36164ccaed1066c62e01586f45b02242d2a))
+* **integrations:** fill placeholders in GraphQL variables ([#208](https://github.com/supatype/server/issues/208)) ([4395230](https://github.com/supatype/server/commit/43952309f30e2afd9eafd9a72f6e64f7929fea33))
+* **log:** keep credentials in query strings out of the request logs ([#205](https://github.com/supatype/server/issues/205)) ([f1e4573](https://github.com/supatype/server/commit/f1e4573aea785167c9e406d59083f79c039d0702))
+
+## [2.20.0](https://github.com/supatype/server/compare/v2.19.0...v2.20.0) (2026-12-13)
+
+
+### Features
+
+* **integrations:** keep session values on a connection, stamp them on rows, hand out keys by them ([#203](https://github.com/supatype/server/issues/203)) ([d669dfb](https://github.com/supatype/server/commit/d669dfbbf428856f77791047d010b9ac278ab4e4))
+
 ## [2.19.0](https://github.com/supatype/server/compare/v2.18.0...v2.19.0) (2026-12-13)
 
 

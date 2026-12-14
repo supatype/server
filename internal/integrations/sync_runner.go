@@ -26,6 +26,7 @@ func (s *Service) buildSyncer(st *store.Store, pacer *pacing.Client) *eventsync.
 		DB:     st.Pool(),
 		Set:    s.Set,
 		Caller: pacer,
+		Values: st,
 		Schema: s.deps.Schema,
 		Now:    s.deps.Now,
 		Log:    s.log,

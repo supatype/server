@@ -17,6 +17,7 @@ import (
 
 	"github.com/sirupsen/logrus"
 
+	"github.com/supatype/server/internal/conf"
 	"github.com/supatype/server/internal/config"
 	"github.com/supatype/server/internal/integrations/connections"
 	"github.com/supatype/server/internal/integrations/events"
@@ -340,6 +341,13 @@ func (s *Service) disable(reason string, recoverable bool) {
 	if s.shouldLogFailure() {
 		s.log.Error("INTEGRATIONS ARE OFF: " + reason)
 	}
+}
+
+// FollowEncryption switches the connection keys to the database encryption settings the
+// configuration reloader just loaded, so switching encryption on reaches this half of the server as
+// it reaches the auth half, with no restart. A set it cannot use is refused and the current one kept.
+func (s *Service) FollowEncryption(cfg conf.DatabaseEncryptionConfiguration) error {
+	return s.deps.Cipher.Follow(cfg)
 }
 
 // Set is the validated view of the manifest being served. It is built once per manifest the server

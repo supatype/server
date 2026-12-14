@@ -36,7 +36,10 @@ const sampleIntegration = `{
     "baseUrl": "https://{tenant}/api",
     "apply": {"header": "Authorization", "format": "Bearer {key}"}
   },
-  "erasure": {"people/erase": {"eraseSubject": "customer.id"}, "install/removed": {"removeConnection": true}}
+  "erasure": {
+    "people/erase": {"eraseSubject": "customer.id", "tenant": {"body": "account.id"}},
+    "install/removed": {"removeConnection": true, "tenant": {"body": "account.id"}}
+  }
 }`
 
 func mustIntegration(t *testing.T, raw string) Integration {

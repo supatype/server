@@ -36,8 +36,11 @@ type Connection struct {
 	KeyID            *string
 	LastRenewedAt    *time.Time
 	KeySwap          *KeySwap
-	CreatedAt        time.Time
-	UpdatedAt        time.Time
+	// SessionValues are the values the connection's session lookup found, keyed by the app_metadata
+	// name without its prefix. A number is a json.Number, so no precision is lost. Never nil.
+	SessionValues map[string]any
+	CreatedAt     time.Time
+	UpdatedAt     time.Time
 }
 
 // Key swap states, as the key_swap column holds them.
@@ -81,14 +84,20 @@ type PutConnection struct {
 }
 
 const connectionColumns = `id::text, integration, tenant, state, key_kind, scopes, key_sealed, key_expires_at,
-	renewal_sealed, renewal_expires_at, key_id, last_renewed_at, key_swap, created_at, updated_at`
+	renewal_sealed, renewal_expires_at, key_id, last_renewed_at, key_swap, session_values, created_at, updated_at`
 
 func scanConnection(row pgx.Row) (*Connection, error) {
-	var c Connection
+	var (
+		c      Connection
+		values []byte
+	)
 	err := row.Scan(&c.ID, &c.Integration, &c.Tenant, &c.State, &c.KeyKind, &c.Scopes, &c.KeySealed,
 		&c.KeyExpiresAt, &c.RenewalSealed, &c.RenewalExpiresAt, &c.KeyID, &c.LastRenewedAt, &c.KeySwap,
-		&c.CreatedAt, &c.UpdatedAt)
+		&values, &c.CreatedAt, &c.UpdatedAt)
 	if err != nil {
+		return nil, err
+	}
+	if c.SessionValues, err = decodeSessionValues(values); err != nil {
 		return nil, err
 	}
 	return &c, nil

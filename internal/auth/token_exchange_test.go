@@ -2,7 +2,9 @@ package auth
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -10,6 +12,8 @@ import (
 
 	"github.com/gofrs/uuid"
 	jwt "github.com/golang-jwt/jwt/v5"
+	"github.com/sirupsen/logrus"
+	logtest "github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/require"
 	"github.com/stretchr/testify/suite"
 
@@ -431,4 +435,138 @@ func TestCheckStoredTenant(t *testing.T) {
 		require.ErrorAs(t, err, &refusal, tc.name)
 		require.Equal(t, trustedtoken.ReasonTenantMoved, refusal.Reason, tc.name)
 	}
+}
+
+// fakeObtainer stands in for the integrations hook. It records every call and answers as told.
+type fakeObtainer struct {
+	obtainErr   error
+	lookupErr   error
+	values      map[string]any
+	obtained    []string
+	lookedUp    int
+	lookupHeld  map[string]any
+	obtainDelay time.Duration
+}
+
+func (f *fakeObtainer) ObtainOnSignIn(ctx context.Context, integration, tenant, subjectToken string) error {
+	f.obtained = append(f.obtained, integration+"|"+tenant+"|"+subjectToken)
+	if f.obtainDelay > 0 {
+		select {
+		case <-time.After(f.obtainDelay):
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return f.obtainErr
+}
+
+func (f *fakeObtainer) SessionValues(_ context.Context, _, _ string, held map[string]any) (map[string]any, error) {
+	f.lookedUp++
+	f.lookupHeld = held
+	return f.values, f.lookupErr
+}
+
+// obtainBy wires a fake obtainer into the API for the rest of the test.
+func (ts *TokenExchangeTestSuite) obtainBy(f *fakeObtainer) {
+	ts.API.keyObtainer = f
+	ts.T().Cleanup(func() { ts.API.keyObtainer = nil })
+}
+
+func (ts *TokenExchangeTestSuite) signInOnce() (*httptest.ResponseRecorder, string) {
+	tok := ts.signed(exchangeClaims("acme.example.com", "user-1"), exchangeSecret)
+	return ts.exchangeToken(tok), tok
+}
+
+func (ts *TokenExchangeTestSuite) TestAKeyIsObtainedOnceForTheTenant() {
+	f := &fakeObtainer{}
+	ts.obtainBy(f)
+	w, tok := ts.signInOnce()
+	require.Equal(ts.T(), http.StatusOK, w.Code)
+	require.Equal(ts.T(), []string{"acme|acme.example.com|" + tok}, f.obtained)
+}
+
+func (ts *TokenExchangeTestSuite) TestAFailedKeyFetchStillSignsTheUserIn() {
+	f := &fakeObtainer{obtainErr: errors.New("outside service refused"), values: map[string]any{"account_id": "1234"}}
+	ts.obtainBy(f)
+	w, _ := ts.signInOnce()
+	require.Equal(ts.T(), http.StatusOK, w.Code)
+	require.NotEmpty(ts.T(), ts.decode(w).Token)
+	require.Zero(ts.T(), f.lookedUp, "no lookup is made without a key")
+}
+
+func (ts *TokenExchangeTestSuite) TestAFailedKeyFetchLogsNoSecret() {
+	hook := logtest.NewGlobal()
+	ts.T().Cleanup(func() { logrus.StandardLogger().ReplaceHooks(make(logrus.LevelHooks)) })
+	f := &fakeObtainer{obtainErr: errors.New("outside service refused")}
+	ts.obtainBy(f)
+	tok := ts.signed(exchangeClaims("acme.example.com", "user-1"), exchangeSecret)
+	w := ts.exchangeToken(tok)
+
+	require.Equal(ts.T(), http.StatusOK, w.Code)
+	var warned bool
+	for _, e := range hook.AllEntries() {
+		line, err := e.String()
+		require.NoError(ts.T(), err)
+		require.NotContains(ts.T(), line, tok, "the subject token is never logged")
+		if e.Data["status"] == "key_unavailable" {
+			warned = true
+			require.Equal(ts.T(), "acme", e.Data["integration"])
+			require.Equal(ts.T(), "acme.example.com", e.Data["tenant"])
+		}
+	}
+	require.True(ts.T(), warned, "the failure is logged with integration, tenant and status")
+}
+
+func (ts *TokenExchangeTestSuite) TestAKeyFetchIsStoppedAfterItsTimeout() {
+	f := &fakeObtainer{obtainDelay: time.Hour}
+	ts.obtainBy(f)
+	start := time.Now()
+	w, _ := ts.signInOnce()
+	require.Equal(ts.T(), http.StatusOK, w.Code)
+	require.Less(ts.T(), time.Since(start), keyObtainTimeout+5*time.Second)
+}
+
+func (ts *TokenExchangeTestSuite) TestSessionValuesAreInTheIssuedToken() {
+	f := &fakeObtainer{values: map[string]any{"account_id": "1234"}}
+	ts.obtainBy(f)
+	w, _ := ts.signInOnce()
+	require.Equal(ts.T(), http.StatusOK, w.Code)
+	resp := ts.decode(w)
+	require.Equal(ts.T(), 1, f.lookedUp)
+	require.Empty(ts.T(), f.lookupHeld, "the lookup ran before the user existed, so before the sign-in transaction")
+	require.Equal(ts.T(), "1234", resp.User.AppMetaData["account_id"])
+
+	claims := jwt.MapClaims{}
+	_, _, err := jwt.NewParser().ParseUnverified(resp.Token, claims)
+	require.NoError(ts.T(), err)
+	appMeta, _ := claims["app_metadata"].(map[string]any)
+	require.Equal(ts.T(), "1234", appMeta["account_id"], "the looked-up value is in the access token")
+
+	stored, err := models.FindUserByID(ts.API.db, resp.User.ID)
+	require.NoError(ts.T(), err)
+	require.Equal(ts.T(), "1234", stored.AppMetaData["account_id"], "and kept for the next sign-in")
+}
+
+func (ts *TokenExchangeTestSuite) TestTheLookupSeesWhatTheUserAlreadyHolds() {
+	f := &fakeObtainer{values: map[string]any{"account_id": "1234"}}
+	ts.obtainBy(f)
+	ts.signInOnce()
+	f.values = nil
+	w, _ := ts.signInOnce()
+	require.Equal(ts.T(), http.StatusOK, w.Code)
+	require.Equal(ts.T(), "1234", f.lookupHeld["account_id"], "the stored value is handed over, so the hook makes no call")
+	require.Equal(ts.T(), "1234", ts.decode(w).User.AppMetaData["account_id"])
+}
+
+func (ts *TokenExchangeTestSuite) TestAFailedLookupSignsInWithoutTheValues() {
+	f := &fakeObtainer{lookupErr: errors.New("lookup refused")}
+	ts.obtainBy(f)
+	w, _ := ts.signInOnce()
+	require.Equal(ts.T(), http.StatusOK, w.Code)
+	require.NotContains(ts.T(), ts.decode(w).User.AppMetaData, "account_id")
+}
+
+func (ts *TokenExchangeTestSuite) TestNothingIsCalledWhenNoObtainerIsWired() {
+	w, _ := ts.signInOnce()
+	require.Equal(ts.T(), http.StatusOK, w.Code)
 }

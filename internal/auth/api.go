@@ -51,8 +51,14 @@ type API struct {
 	// trustedTokens checks the tokens of the trusted outside issuers. It is built from the
 	// configuration, so a reload builds a new one.
 	trustedTokens *trustedtoken.Verifier
-	// trustedKeys holds the issuers' fetched key sets. A reload carries it over (WithTrustedTokenKeys).
+	// trustedKeys holds the issuers' fetched key sets. A reload carries it over (WithTrustedSignIn).
 	trustedKeys *trustedtoken.KeyCache
+	// keyObtainer fetches an integration's connection key at sign-in. Nil when none is wired.
+	keyObtainer KeyObtainer
+	// issuerSource supplies trusted issuers from integration definitions. Nil when none is wired.
+	issuerSource IssuerSource
+	// composed is the verifier over the setting's issuers and the definitions' together.
+	composed issuerCache
 
 	// overrideTime can be used to override the clock used by handlers. Should only be used in tests!
 	overrideTime func() time.Time
@@ -108,7 +114,7 @@ func NewAPIWithVersion(globalConfig *conf.GlobalConfiguration, db *storage.Conne
 		o.apply(api)
 	}
 	if api.trustedKeys == nil {
-		api.trustedKeys = trustedtoken.NewKeyCache(nil, nil)
+		api.trustedKeys = trustedtoken.NewKeyCache(nil, api.Now)
 	}
 	api.trustedTokens = trustedtoken.NewVerifier(globalConfig.TrustedTokenIssuers, api.trustedKeys, api.Now)
 	if api.limiterOpts == nil {

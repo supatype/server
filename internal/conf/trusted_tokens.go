@@ -140,6 +140,14 @@ func (e TrustedTokenIssuer) MarshalJSON() ([]byte, error) {
 // token_exchange grant is then refused.
 type TrustedTokenIssuers []TrustedTokenIssuer
 
+// UnusableIssuer names an issuer an integration definition describes but that cannot be used yet,
+// for example because its secret is not set. Issuer is the definition's issuer pattern, so a token
+// it would have verified can be told apart from an unrelated one.
+type UnusableIssuer struct {
+	Name   string
+	Issuer string
+}
+
 // Decode implements envconfig's Decoder. An unknown field is an error: a misspelt setting in a
 // trust list must not be silently ignored.
 func (t *TrustedTokenIssuers) Decode(value string) error {

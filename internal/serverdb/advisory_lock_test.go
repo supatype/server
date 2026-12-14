@@ -1,4 +1,4 @@
-package indexworker
+package serverdb
 
 import (
 	"context"
@@ -43,16 +43,19 @@ func TestAdvisoryLockHoldsOneConnectionUntilReleased(t *testing.T) {
 	defer db.Close()
 	db.SetMaxIdleConns(0) // every pooled connection closes once used, as a busy pool can
 	ctx := context.Background()
-	name := fmt.Sprintf("indexworker_test_%d", time.Now().UnixNano())
+	name := fmt.Sprintf("serverdb_test_%d", time.Now().UnixNano())
 
-	lock, acquired, err := tryAdvisoryLock(ctx, db, name)
+	lock, acquired, err := TryAdvisoryLock(ctx, db, name)
 	if err != nil || !acquired {
 		t.Fatalf("want the lock, got acquired=%v err=%v", acquired, err)
 	}
 	if !heldElsewhere(t, dsn, name) {
 		t.Error("the lock was not held while the work ran")
 	}
-	unlocked, err := lock.release(ctx)
+	if !lock.Alive(ctx) {
+		t.Error("a lock on a live connection is not alive")
+	}
+	unlocked, err := lock.Release(ctx)
 	if err != nil || !unlocked {
 		t.Errorf("want the release to unlock where the lock was taken, got unlocked=%v err=%v", unlocked, err)
 	}
@@ -74,15 +77,15 @@ func TestAFailedUnlockClosesTheConnectionThatHoldsTheLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	name := fmt.Sprintf("indexworker_test_%d", time.Now().UnixNano())
-	lock, acquired, err := tryAdvisoryLock(context.Background(), db, name)
+	name := fmt.Sprintf("serverdb_test_%d", time.Now().UnixNano())
+	lock, acquired, err := TryAdvisoryLock(context.Background(), db, name)
 	if err != nil || !acquired {
 		t.Fatalf("want the lock, got acquired=%v err=%v", acquired, err)
 	}
 
 	// An unlock that errors and leaves the connection open, as a cancelled context does not.
 	lock.unlockSQL = "SELECT pg_advisory_unlock(hashtext($1)::bigint) / 0"
-	_, err = lock.release(context.Background())
+	_, err = lock.Release(context.Background())
 	if err == nil {
 		t.Fatal("want the unlock to fail")
 	}

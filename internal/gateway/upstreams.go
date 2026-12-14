@@ -158,6 +158,13 @@ func hookUpstreamURL(
 	return strings.TrimRight(base.String(), "/") + "/" + modelhooks.HooksRoutePrefix + function, nil
 }
 
+// functionInvokeURL is where a call to the public function `function` is sent, given the base
+// resolveFunctionsUpstreamURL answered: the worker's route for it, as the invocation proxy forwards
+// /functions/v1/<name>. The app's MCP tools and timed jobs call a function this way.
+func functionInvokeURL(base *url.URL, function string) string {
+	return strings.TrimRight(base.String(), "/") + "/functions/v1/" + url.PathEscape(function)
+}
+
 // errUnknownFunction means the tenant routes per function and the requested name is not one of them.
 var errUnknownFunction = errors.New("function not registered for this tenant")
 

@@ -8,12 +8,14 @@ import (
 
 	"github.com/supatype/server/internal/auth/apierrors"
 	"github.com/supatype/server/internal/auth/crypto"
+	"github.com/supatype/server/internal/auth/grants"
 	"github.com/supatype/server/internal/auth/hooks/v0hooks"
 	"github.com/supatype/server/internal/auth/metering"
 	"github.com/supatype/server/internal/auth/models"
 	"github.com/supatype/server/internal/auth/storage"
 	"github.com/supatype/server/internal/auth/tokens"
 	"github.com/supatype/server/internal/observability"
+	"github.com/supatype/server/internal/utilities"
 )
 
 // Aliases for backward compatibility
@@ -39,7 +41,7 @@ const InvalidLoginMessage = "Invalid login credentials"
 // Token is the endpoint for OAuth access token requests
 func (a *API) Token(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
-	grantType := r.FormValue("grant_type")
+	grantType := utilities.GrantType(r)
 
 	handler := a.ResourceOwnerPasswordGrant
 	limiter := a.limiterOpts.Token
@@ -57,7 +59,7 @@ func (a *API) Token(w http.ResponseWriter, r *http.Request) error {
 		handler = a.Web3Grant
 		limiter = a.limiterOpts.Web3
 	default:
-		if !isTokenExchangeGrant(grantType) {
+		if !grants.IsTokenExchange(grantType) {
 			return apierrors.NewBadRequestError(apierrors.ErrorCodeInvalidCredentials, "unsupported_grant_type")
 		}
 		handler = a.TokenExchangeGrant

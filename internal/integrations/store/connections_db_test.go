@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -400,5 +401,58 @@ func TestEveryConnectionCallReportsAPoolThatIsGone(t *testing.T) {
 		if err == nil {
 			t.Errorf("%s on a closed pool succeeded", name)
 		}
+	}
+}
+
+func TestListingDueConnectionsWithSwapPicksLongLivedKeysAndStaleAttempts(t *testing.T) {
+	s := migratedStore(t)
+	ctx := context.Background()
+	now := time.Now()
+	for _, tenant := range []string{"long", "long-failed", "long-done", "long-fresh", "long-stale", "expiring-failed", "expiring-stale"} {
+		putOne(t, s, tenant, "token-exchange", now.Add(time.Hour))
+	}
+	sqlExec(t, s, `update integrations.connections set key_expires_at = null where tenant like 'long%'`)
+	set := `update integrations.connections set key_swap = jsonb_build_object('state', $2::text, 'attempted_at', $3::timestamptz) where tenant = $1`
+	sqlExec(t, s, set, "long-failed", KeySwapFailed, now.Add(-time.Hour))
+	sqlExec(t, s, set, "long-done", KeySwapDone, now.Add(-time.Hour))
+	sqlExec(t, s, set, "long-fresh", KeySwapAttempted, now)
+	sqlExec(t, s, set, "long-stale", KeySwapAttempted, now.Add(-24*time.Hour))
+	sqlExec(t, s, set, "expiring-failed", KeySwapFailed, now.Add(-time.Hour))
+	sqlExec(t, s, set, "expiring-stale", KeySwapAttempted, now.Add(-24*time.Hour))
+
+	q := DueQuery{Integration: "acme", ExpiresBefore: now, SwapStaleBefore: now.Add(-time.Hour), Limit: 10}
+	if got, err := s.DueConnections(ctx, q); err != nil || tenants(got) != "" {
+		t.Errorf("without Swap: %s, %v", tenants(got), err)
+	}
+	q.Swap = true
+	got, err := s.DueConnections(ctx, q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !sameSet(tenants(got), "long,long-failed,long-stale,expiring-stale") {
+		t.Errorf("with Swap: %s", tenants(got))
+	}
+}
+
+func sameSet(got, want string) bool {
+	a, b := strings.Split(got, ","), strings.Split(want, ",")
+	slices.Sort(a)
+	slices.Sort(b)
+	return slices.Equal(a, b)
+}
+
+func TestStoringAConnectionAgainClearsTheKeySwapRecord(t *testing.T) {
+	s := migratedStore(t)
+	ctx := context.Background()
+	putOne(t, s, "t1", "token-exchange", time.Now().Add(time.Hour))
+	sqlExec(t, s, `update integrations.connections set state = 'needs_reauth',
+		key_swap = jsonb_build_object('state', 'attempted', 'attempted_at', now() - interval '1 day') where tenant = 't1'`)
+	got := putOne(t, s, "t1", "token-exchange", time.Now().Add(time.Hour))
+	if got.KeySwap != nil || got.State != ConnectionActive {
+		t.Fatalf("sign-in left swap = %+v state = %q", got.KeySwap, got.State)
+	}
+	got, err := s.GetConnection(ctx, "acme", "t1")
+	if err != nil || got.KeySwap != nil {
+		t.Fatalf("stored swap = %+v, %v", got, err)
 	}
 }

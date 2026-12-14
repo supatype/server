@@ -30,7 +30,10 @@ type DueQuery struct {
 	// SwapStaleBefore: a swap marked attempted since before this time is treated as abandoned. A
 	// fresher one is in flight and its connection is left alone.
 	SwapStaleBefore time.Time
-	Limit           int
+	// Swap also selects the connections due for a one-off key swap: a key that never expires whose swap
+	// is not done, and a swap recorded as attempted that has gone stale. A fresh attempt is never selected.
+	Swap  bool
+	Limit int
 }
 
 // ConnectionUpdate is a new key for a locked row. Renewal and RenewalExpiresAt are written only when
@@ -68,9 +71,11 @@ func (s *Store) DueConnections(ctx context.Context, q DueQuery) ([]ConnectionRef
 		`select integration, tenant from integrations.connections
 		  where integration = $1 and state = $2 and key_kind <> 'static'
 		    and (key_swap is null or key_swap->>'state' <> $3 or (key_swap->>'attempted_at')::timestamptz < $4)
-		    and (key_expires_at <= $5 or ($6::timestamptz is not null and last_renewed_at <= $6::timestamptz))
+		    and (key_expires_at <= $5 or ($6::timestamptz is not null and last_renewed_at <= $6::timestamptz)
+		         or ($8::boolean and (key_swap->>'state' = $3
+		              or (key_expires_at is null and (key_swap is null or key_swap->>'state' <> $9)))))
 		  order by coalesce(key_expires_at, last_renewed_at) limit $7`,
-		q.Integration, ConnectionActive, KeySwapAttempted, q.SwapStaleBefore, q.ExpiresBefore, q.KeptBefore, q.Limit)
+		q.Integration, ConnectionActive, KeySwapAttempted, q.SwapStaleBefore, q.ExpiresBefore, q.KeptBefore, q.Limit, q.Swap, KeySwapDone)
 	if err != nil {
 		return nil, fmt.Errorf("integrations store: list due connections: %w", err)
 	}

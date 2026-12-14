@@ -256,8 +256,23 @@ func TestRowsThatAreNotRenewable(t *testing.T) {
 	}
 }
 
-func TestAnAbandonedSwapDoesNotBlockRenewalForever(t *testing.T) {
+// An abandoned swap of an integration that declares one asks the owner to connect again (decision 17):
+// the old key may already be dead, so it is neither renewed nor swapped again.
+func TestAnAbandonedSwapAsksForANewSignInInsteadOfRenewing(t *testing.T) {
 	h := newHarness(t, nil)
+	h.seed(time.Minute)
+	h.row().KeySwap = &store.KeySwap{State: store.KeySwapAttempted, AttemptedAt: h.clock.Add(-time.Hour)}
+	if rep := renewNow(t, h); rep.Renewed != 0 || rep.SwapInterrupted != 1 || h.calls.Load() != 0 {
+		t.Fatalf("report = %+v calls = %d", rep, h.calls.Load())
+	}
+	if h.row().State != store.ConnectionNeedsReauth {
+		t.Fatalf("state = %q, want needs_reauth", h.row().State)
+	}
+}
+
+// A swap record left on an integration that declares no swap does not block renewal forever.
+func TestAnAbandonedSwapOfAnIntegrationWithNoSwapDoesNotBlockRenewal(t *testing.T) {
+	h := newHarness(t, func(it *spec.Integration) { it.Connection.Swap = nil })
 	h.seed(time.Minute)
 	h.row().KeySwap = &store.KeySwap{State: store.KeySwapAttempted, AttemptedAt: h.clock.Add(-time.Hour)}
 	if rep := renewNow(t, h); rep.Renewed != 1 {

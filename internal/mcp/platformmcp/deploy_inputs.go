@@ -89,6 +89,13 @@ type planInput struct {
 	planRef
 }
 
+// listPlansInput narrows the plans list_deploy_plans returns.
+type listPlansInput struct {
+	onEnvironment
+	Kind  string `json:"kind,omitempty" jsonschema:"only plans of this kind: schema, functions or site. Omit for every kind"`
+	Limit int    `json:"limit,omitempty" jsonschema:"how many plans to return, newest first: 1 to 50. Omit for 10"`
+}
+
 // rollbackSchemaInput takes the choice to plan a rollback, or the id of a rollback plan to apply.
 type rollbackSchemaInput struct {
 	onEnvironment

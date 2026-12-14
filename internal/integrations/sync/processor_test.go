@@ -3,6 +3,7 @@ package sync
 import (
 	"context"
 	"errors"
+	"reflect"
 	"strings"
 	gosync "sync"
 	"testing"
@@ -579,5 +580,65 @@ func TestTwoSourcesOnOneTopicAreWrittenInOneTransaction(t *testing.T) {
 	}
 	if !strings.Contains(r.db.writes()[0].sql, `"audit"`) {
 		t.Errorf("tables are written in name order: %s", r.db.writes()[0].sql)
+	}
+}
+
+func TestAnUnsignedRefetchSavesTheChildrenItsOwnShapePlaces(t *testing.T) {
+	src := orderSource()
+	src.Refetch = &spec.Refetch{
+		Request: spec.RequestSpec{Method: "GET", Path: "/o/{id}"}, At: "",
+		Shape: &spec.ShapeSpec{
+			ID: "gid", Version: "modified", Map: map[string]string{"total": "amount", "status": "state"},
+			Children: map[string]spec.ShapeChild{"order_items": {Path: "lines.nodes", ID: "gid|tail", Map: map[string]string{"sku": "code"}}},
+		},
+	}
+	r := newRig(t, acmeSet(true, src))
+	r.caller.reply = jsonReply(200, `{"gid":"o-1","modified":"m1","amount":"5","state":"open",
+		"lines":{"nodes":[{"gid":"gid://example/Line/7","code":"A"},{"gid":"gid://example/Line/8","code":"B"}]}}`)
+	if got := r.run(t, newEvent("orders/save", `{"id":"o-1","items":[{"id":"stale","sku":"Z"}]}`)); got.state != store.EventDone {
+		t.Fatalf("state = %s (%s)", got.state, got.reason)
+	}
+	var kids []stmt
+	for _, w := range r.db.writes() {
+		if strings.HasPrefix(w.sql, `INSERT INTO "workspace"."order_items"`) {
+			kids = append(kids, w)
+		}
+	}
+	if len(kids) != 2 || kids[0].args[1] != "7" || kids[0].args[3] != "A" || kids[1].args[1] != "8" || kids[1].args[3] != "B" {
+		t.Fatalf("child inserts = %+v", kids)
+	}
+	if kids[0].args[2] != "o-1" {
+		t.Errorf("a child must point at the refetched record: %v", kids[0].args)
+	}
+}
+
+func TestAShapeChangesOnlyTheChildrenItLists(t *testing.T) {
+	src := orderSource()
+	src.Children = append(src.Children, spec.Child{
+		Path: "notes", Table: "order_notes", ParentColumn: "order_id", ID: "id",
+		Columns: spec.ChildColumns{ID: "external_id"}, Map: map[string]string{"text": "text"},
+	})
+	sh := &spec.ShapeSpec{Children: map[string]spec.ShapeChild{
+		"order_items": {Path: "lines", ID: "gid", Map: map[string]string{"sku": "code"}},
+	}}
+	got := shapedBy(src, sh).Children
+	if want := (spec.Child{Path: "lines", Table: "order_items", ParentColumn: "order_id", ID: "gid",
+		Columns: src.Children[0].Columns, Map: map[string]string{"sku": "code"}}); !reflect.DeepEqual(got[0], want) {
+		t.Errorf("listed child = %+v, want %+v", got[0], want)
+	}
+	if !reflect.DeepEqual(got[1], src.Children[1]) {
+		t.Errorf("an unlisted child changed: %+v", got[1])
+	}
+	if src.Children[0].Path != "items" || src.Children[0].ID != "id" {
+		t.Errorf("shaping changed the source's own children: %+v", src.Children[0])
+	}
+}
+
+func TestAShapeChildWithOnlyAPathKeepsTheChildsIDAndMap(t *testing.T) {
+	src := orderSource()
+	sh := &spec.ShapeSpec{Children: map[string]spec.ShapeChild{"order_items": {Path: "lines"}}}
+	got := shapedBy(src, sh).Children[0]
+	if got.Path != "lines" || got.ID != "id" || !reflect.DeepEqual(got.Map, src.Children[0].Map) {
+		t.Errorf("child = %+v", got)
 	}
 }

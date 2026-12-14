@@ -40,7 +40,7 @@ func TestDeployToolsAreListedGroupByGroup(t *testing.T) {
 	want := []string{
 		"get_schema_source", "list_migrations", "plan_schema_change", "apply_schema_plan", "rollback_schema",
 		"get_function_source", "list_function_versions", "deploy_functions", "rollback_functions",
-		"get_deploy_plan",
+		"get_deploy_plan", "list_deploy_plans",
 		"stage_site_files", "publish_site", "rollback_site",
 	}
 	if !slices.Equal(names, want) {

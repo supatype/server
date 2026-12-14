@@ -19,7 +19,7 @@ func deployClaims() jwt.MapClaims {
 
 var deployToolNames = []string{
 	"get_schema_source", "list_migrations", "plan_schema_change", "apply_schema_plan",
-	"get_function_source", "list_function_versions", "deploy_functions", "rollback_functions", "get_deploy_plan", "rollback_schema",
+	"get_function_source", "list_function_versions", "deploy_functions", "rollback_functions", "get_deploy_plan", "list_deploy_plans", "rollback_schema",
 	"stage_site_files", "publish_site", "rollback_site",
 }
 
@@ -79,7 +79,7 @@ func TestAWriteGrantCallingADeployToolItIsNotShownIsRefused(t *testing.T) {
 func TestEveryDeployToolHasATitleAndTheRightHints(t *testing.T) {
 	r := newRig(t, 0)
 	listed := toolNamesOf(t, r.connect(t, mint(t, deployClaims())))
-	reads := map[string]bool{"get_schema_source": true, "list_migrations": true, "get_function_source": true, "list_function_versions": true, "get_deploy_plan": true}
+	reads := map[string]bool{"get_schema_source": true, "list_migrations": true, "get_function_source": true, "list_function_versions": true, "get_deploy_plan": true, "list_deploy_plans": true}
 	destructive := map[string]bool{"apply_schema_plan": true, "deploy_functions": true, "rollback_functions": true, "rollback_schema": true, "publish_site": true, "rollback_site": true}
 	for _, name := range deployToolNames {
 		tool := listed[name]
@@ -161,6 +161,8 @@ var routeCases = []routeCase{
 	{"rollback_functions", map[string]any{"plan": "p-1"}, "POST", stagingDeploy + "/functions/rollback", `{"plan":"p-1"}`},
 	{"deploy_functions", map[string]any{"functions": []map[string]any{{"name": "hello", "entrypoint": "index.ts", "source": "x"}}}, "POST", stagingDeploy + "/functions/deploy", `{"functions":[{"name":"hello","entrypoint":"index.ts","source":"x"}]}`},
 	{"get_deploy_plan", map[string]any{"plan": "p-1"}, "GET", stagingDeploy + "/plans/p-1", ""},
+	{"list_deploy_plans", map[string]any{}, "GET", stagingDeploy + "/plans", ""},
+	{"list_deploy_plans", map[string]any{"kind": "schema", "limit": 5}, "GET", stagingDeploy + "/plans?kind=schema&limit=5", ""},
 	{"plan_schema_change", map[string]any{"base": "20261201_init", "files": []map[string]any{{"path": "schema/a.ts", "content": "export {}"}}, "allow_destructive": true},
 		"POST", stagingDeploy + "/schema/plan",
 		`{"base":"20261201_init","files":[{"path":"schema/a.ts","content":"export {}"}],"allow_destructive":true}`},
@@ -243,6 +245,10 @@ func TestDeployToolsRefuseAnIdThatCouldLeaveItsPathSegment(t *testing.T) {
 		{"get_function_source", map[string]any{"name": "../../x"}, "", "", ""},
 		{"get_function_source", map[string]any{"name": "hello", "version": "latest"}, "", "", ""},
 		{"get_deploy_plan", map[string]any{"plan": "a/../b"}, "", "", ""},
+		{"list_deploy_plans", map[string]any{"kind": "nonsense"}, "", "", ""},
+		{"list_deploy_plans", map[string]any{"kind": "schema&limit=1"}, "", "", ""},
+		{"list_deploy_plans", map[string]any{"limit": 51}, "", "", ""},
+		{"list_deploy_plans", map[string]any{"limit": -1}, "", "", ""},
 		{"apply_schema_plan", map[string]any{"plan": ""}, "", "", ""},
 		{"get_function_source", map[string]any{"name": "hello", "version": "0"}, "", "", ""},
 		{"get_function_source", map[string]any{"name": "hello", "version": "03"}, "", "", ""},
@@ -383,11 +389,11 @@ func TestEachDeployCallWritesOneAuditLineWithTheToolName(t *testing.T) {
 	r := newRig(t, 0)
 	r.cp.reply(200, `{"data":[]}`)
 	cs := r.connect(t, mint(t, deployClaims()))
-	for _, tool := range []string{"list_migrations", "get_deploy_plan"} {
+	for _, tool := range []string{"list_migrations", "list_deploy_plans"} {
 		callTool(t, cs, tool, map[string]any{"project": "shop", "environment": "staging", "plan": "p-1"})
 	}
 	e := r.audit.all()
-	if len(e) != 2 || e[0].Tool != "list_migrations" || e[1].Tool != "get_deploy_plan" {
+	if len(e) != 2 || e[0].Tool != "list_migrations" || e[1].Tool != "list_deploy_plans" {
 		t.Fatalf("audit %+v", e)
 	}
 	for _, line := range e {

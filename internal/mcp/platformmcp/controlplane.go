@@ -195,7 +195,7 @@ const (
 	msgUnreachable = "The account service could not be reached. Try again shortly."
 	// msgPlanTimedOut is what a call that builds a plan is told when it ran out of time: the control plane
 	// is not known to have failed, and may have stored the plan.
-	msgPlanTimedOut = "Building the plan took longer than this call waits, so there is no answer yet, but the plan may still be being built and stored. Do not assume it failed and do not tell the user the service is down. Wait a minute, then ask the user to open the project's deploy plans in Studio, or call get_deploy_plan with the plan id if you have one. Plan again only if no plan appears."
+	msgPlanTimedOut = "Building the plan took longer than this call waits, so there is no answer yet, but the plan may still be being built and stored. Do not assume it failed and do not tell the user the service is down. Wait a minute, then call list_deploy_plans to find the plan, and get_deploy_plan with its id to read it. If the list shows none, ask the user to open the project's deploy plans in Studio. Plan again only if no plan appears."
 	msgUnreadable   = "The account service gave an answer this server could not read. Try again shortly."
 	msgUnconfirmed  = "The account service did not confirm who you are as the signed-in user. Ask the user to reconnect."
 )

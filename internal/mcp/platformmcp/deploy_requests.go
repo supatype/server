@@ -159,6 +159,26 @@ func getPlanRequest(in planInput) (deployRequest, error) {
 	return deployRequest{method: http.MethodGet, path: "/plans/" + url.PathEscape(in.Plan)}, nil
 }
 
+// maxListedPlans is the most plans one list_deploy_plans call returns (PLAN_LIST_MAX in the cloud repo's services/deploy-plans.ts).
+const maxListedPlans = 50
+
+func listPlansRequest(in listPlansInput) (deployRequest, error) {
+	query := url.Values{}
+	if in.Kind != "" {
+		if in.Kind != "schema" && in.Kind != "functions" && in.Kind != "site" {
+			return deployRequest{}, errors.New("kind must be schema, functions or site, or left out for every kind")
+		}
+		query.Set("kind", in.Kind)
+	}
+	if in.Limit < 0 || in.Limit > maxListedPlans {
+		return deployRequest{}, errors.New("limit must be from 1 to 50, or left out for 10")
+	}
+	if in.Limit > 0 {
+		query.Set("limit", strconv.Itoa(in.Limit))
+	}
+	return deployRequest{method: http.MethodGet, path: "/plans", query: query}, nil
+}
+
 // planIDOf refuses a plan id that is not one segment of plain characters, before it is placed in a path.
 func planIDOf(id string) error {
 	if !plainIdentifier.MatchString(id) {

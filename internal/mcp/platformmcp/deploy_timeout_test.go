@@ -96,8 +96,8 @@ func TestAPlanCallThatRunsOutOfTimeIsNotToldTheServiceIsUnreachable(t *testing.T
 	if !ok || r.denied {
 		t.Fatalf("error %v, want a refusal that is not a denial", err)
 	}
-	if strings.Contains(r.message, "could not be reached") || !strings.Contains(r.message, "get_deploy_plan") || !strings.Contains(r.message, "still be") {
-		t.Errorf("message %q, want the plan may still be built and get_deploy_plan named, not unreachable", r.message)
+	if strings.Contains(r.message, "could not be reached") || !strings.Contains(r.message, "list_deploy_plans") || !strings.Contains(r.message, "get_deploy_plan") || !strings.Contains(r.message, "still be") {
+		t.Errorf("message %q, want the plan may still be built and list_deploy_plans and get_deploy_plan named, not unreachable", r.message)
 	}
 }
 

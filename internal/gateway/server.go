@@ -396,6 +396,9 @@ func NewWithApp(ctx context.Context) (http.Handler, http.Handler, func(), error)
 				templates: mrCache,
 				limiters:  limiterOpts,
 				signIn:    trustedSignIn,
+				// Connection keys seal with the same settings as the auth half, so they follow each
+				// reload too: encryption switched on while the server runs reaches both at once.
+				encryption: integ.FollowEncryption,
 			}
 
 			rl := reloader.NewReloader(rc, WatchDir)

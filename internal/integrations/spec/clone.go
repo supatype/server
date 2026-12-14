@@ -189,6 +189,11 @@ func (sh *ShapeSpec) clone() *ShapeSpec {
 	}
 	c := *sh
 	c.Map = maps.Clone(sh.Map)
+	c.Children = maps.Clone(sh.Children)
+	for table, ch := range c.Children {
+		ch.Map = maps.Clone(ch.Map)
+		c.Children[table] = ch
+	}
 	return &c
 }
 

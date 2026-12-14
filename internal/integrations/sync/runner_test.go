@@ -826,3 +826,26 @@ func TestRetryWaitReadsSecondsAndCapsThem(t *testing.T) {
 		}
 	}
 }
+
+func TestAListedRecordSavesTheChildrenTheListShapePlaces(t *testing.T) {
+	src := listSource()
+	src.Children = orderSource().Children
+	src.FirstCopy.Shape = &spec.ShapeSpec{
+		ID: "node_id", Version: "modified", Map: map[string]string{"total": "amount", "status": "state"},
+		Children: map[string]spec.ShapeChild{"order_items": {Path: "lines.nodes", ID: "gid|tail", Map: map[string]string{"sku": "code"}}},
+	}
+	rg := ordersRig(src)
+	rg.caller.reply = pagesReply(`{"data":{"orders":{"nodes":[{"node_id":"n1","modified":"2026-12-02T00:00:00Z","amount":9,"state":"paid",
+		"lines":{"nodes":[{"gid":"gid://example/Line/7","code":"A"}]}}],"pageInfo":{"hasNextPage":false}}}}`)
+	row := rg.st.add("acme", testTenant, "orders", "")
+	rg.tick(t)
+	var kids []stmt
+	for _, s := range inserts(rg.db) {
+		if strings.HasPrefix(s.sql, `INSERT INTO "workspace"."order_items"`) {
+			kids = append(kids, s)
+		}
+	}
+	if row.status != store.SyncIdle || len(kids) != 1 || kids[0].args[1] != "7" || kids[0].args[2] != "n1" || kids[0].args[3] != "A" {
+		t.Fatalf("row = %s %s, child inserts = %+v", row.status, row.reason, kids)
+	}
+}

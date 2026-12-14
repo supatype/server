@@ -53,6 +53,10 @@ type RenewReport struct {
 	Reauth   int
 	Retrying int
 	Skipped  int
+	// Swapped counts one-off key swaps that finished; SwapInterrupted counts connections whose swap was
+	// interrupted or that need the owner, and so were not renewed.
+	Swapped         int
+	SwapInterrupted int
 }
 
 func (r *RenewReport) add(o renewOutcome) {
@@ -70,6 +74,8 @@ func (r *RenewReport) add(o renewOutcome) {
 
 // merge adds another pass's counts to this one.
 func (r *RenewReport) merge(o RenewReport) {
+	r.Swapped += o.Swapped
+	r.SwapInterrupted += o.SwapInterrupted
 	r.Renewed += o.Renewed
 	r.Reauth += o.Reauth
 	r.Retrying += o.Retrying
@@ -146,7 +152,7 @@ func (m *Manager) RenewDue(ctx context.Context) (RenewReport, error) {
 	var errs []error
 	for _, name := range names {
 		it := set.Integrations[name]
-		if !renewable(it) {
+		if !passable(it) {
 			continue
 		}
 		part, err := m.renewIntegration(ctx, it)
@@ -193,19 +199,7 @@ func (m *Manager) RenewTenant(ctx context.Context, integration, tenant string) e
 
 func (m *Manager) renewIntegration(ctx context.Context, it spec.Integration) (RenewReport, error) {
 	var report RenewReport
-	renew := it.Connection.Renew
-	now := m.now()
-	q := store.DueQuery{
-		Integration:     it.Name,
-		ExpiresBefore:   now.Add(renewMargin(renew)),
-		SwapStaleBefore: now.Add(-swapStaleAfter),
-		Limit:           renewBatch,
-	}
-	if renew.KeepAliveSeconds > 0 {
-		kept := now.Add(-time.Duration(renew.KeepAliveSeconds) * time.Second)
-		q.KeptBefore = &kept
-	}
-	refs, err := m.store.DueConnections(ctx, q)
+	refs, err := m.store.DueConnections(ctx, m.dueQuery(it))
 	if err != nil {
 		return report, fmt.Errorf("integration %s: %w", it.Name, err)
 	}
@@ -213,15 +207,59 @@ func (m *Manager) renewIntegration(ctx context.Context, it spec.Integration) (Re
 		if ctx.Err() != nil {
 			break
 		}
-		report.add(m.renewOne(ctx, it, ref.Tenant))
+		m.passOne(ctx, it, ref.Tenant, &report)
 	}
-	if report.Renewed+report.Reauth+report.Retrying > 0 {
+	if report.Renewed+report.Reauth+report.Retrying+report.Swapped+report.SwapInterrupted > 0 {
 		m.log.WithFields(logrus.Fields{
 			"integration": it.Name, "renewed": report.Renewed, "needs_reauth": report.Reauth,
 			"retrying": report.Retrying, "skipped": report.Skipped,
+			"swapped": report.Swapped, "swap_interrupted": report.SwapInterrupted,
 		}).Info("connection renewal pass")
 	}
 	return report, nil
+}
+
+// dueQuery is the list of connections one integration's pass looks at. An integration with no renew
+// block has no expiry margin, so only swaps can make a connection due.
+func (m *Manager) dueQuery(it spec.Integration) store.DueQuery {
+	now := m.now()
+	q := store.DueQuery{
+		Integration:     it.Name,
+		SwapStaleBefore: now.Add(-swapStaleAfter),
+		Swap:            swappable(it),
+		Limit:           renewBatch,
+	}
+	renew := it.Connection.Renew
+	if renew == nil {
+		return q
+	}
+	q.ExpiresBefore = now.Add(renewMargin(renew))
+	if renew.KeepAliveSeconds > 0 {
+		kept := now.Add(-time.Duration(renew.KeepAliveSeconds) * time.Second)
+		q.KeptBefore = &kept
+	}
+	return q
+}
+
+// passOne runs one connection's turn in the pass: the swap first, then the renewal. A swap that was
+// interrupted, or that found the connection needing the owner, ends the turn without a renewal.
+func (m *Manager) passOne(ctx context.Context, it spec.Integration, tenant string, report *RenewReport) {
+	switch m.swapStep(ctx, it, tenant) {
+	case swapStopped:
+		report.SwapInterrupted++
+		return
+	case swapRetrying:
+		report.Retrying++
+		return
+	case swapContended:
+		report.Skipped++
+		return
+	case swapDone:
+		report.Swapped++
+	}
+	if renewable(it) {
+		report.add(m.renewOne(ctx, it, tenant))
+	}
 }
 
 // renewOne renews one connection and says how it went. It never returns an error: every failure is

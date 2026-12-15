@@ -115,9 +115,9 @@ func siteFilesOf(files []siteFile) error {
 	return nil
 }
 
-// siteTools are the static site tools, listed after the schema and function tools.
+// siteTools are the static site tools and the Cloud build tools, listed after the schema and function tools.
 func siteTools() []deployTool {
-	return []deployTool{
+	tools := []deployTool{
 		newDeployTool("stage_site_files", "Stage site files",
 			"Add finished static files to a draft of an environment's site, which is not live until publish_site. Without a draft it opens one from the files now live (or from nothing with base empty); with the draft id an earlier call returned it adds to that draft, so a larger site is sent over several calls. The server hashes every file and picks content types from the extensions. A draft expires an hour after the last call."+siteRules,
 			deployHints(false, false), stageSiteRequest),
@@ -128,9 +128,10 @@ func siteTools() []deployTool {
 			"Go back to the previous live site of one environment, or to a deployment named by id. This replaces the files that are live. Preview and staging roll back at once; production answers approval_required until a person approves it in Studio."+siteRules,
 			deployHints(false, true), rollbackSiteRequest)),
 	}
+	return append(tools, siteSourceTools()...)
 }
 
-// siteAdvice is what the agent is told to do next for each refusal code only the site tools meet: a draft, its files and the deployments it goes between.
+// siteAdvice is what the agent is told to do next for each refusal code only the site tools meet: a draft, its files, the deployments it goes between, the site source and its builds.
 var siteAdvice = map[string]string{
 	"draft_expired":         "This draft has expired. Stage the files again to open a new draft.",
 	"draft_changed":         "The draft changed after the plan was made. Call publish_site again to make a new plan, and ask for approval again if it is production.",
@@ -149,6 +150,14 @@ var siteAdvice = map[string]string{
 	"pointer_not_pushed":    "The new site is recorded but is not serving yet. Call again with the same arguments to retry.",
 	"retry":                 "A stored file was cleaned up while the call ran. Send the same call again.",
 	"too_many_drafts":       "This environment already has 3 open drafts. Publish one of them, or call stage_site_files with a draft id to add to one; an unpublished draft expires an hour after its last call.",
+	"source_missing":        "The staged source is gone. Call stage_site_source again, starting from base empty if the stored source cannot be read.",
+	"invalid_source":        "The source was refused: check that paths are relative POSIX with no .. segments, .env files, node_modules or .git, and stay within 20 MiB and 2,000 files, then stage it again.",
+	"source_file_too_large": "A source file is over 3 MiB. Split it or deploy the source from the CLI.",
+	"no_source":             "This environment has no stored site source yet. Call stage_site_source first, then rebuild_site.",
+	"source_changed":        "The stored source moved since this call was made. Call rebuild_site again without sourceSha256 to build the latest source.",
+	"source_approved":       "This source is approved already. Call rebuild_site again to start its build.",
+	"secrets_changed":       "The build secret names changed after this plan was made. Call rebuild_site again to make a new plan.",
+	"builds_not_available":  "Cloud builds are not enabled on this deployment yet. Tell the user and stop.",
 }
 
 // reappliedByArguments marks a tool that applies an approved plan when it is called again with the same

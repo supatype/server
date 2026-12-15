@@ -110,6 +110,8 @@ func (d *Direct) request(ctx context.Context, del Delivery) (*http.Request, erro
 		return d.githubRequest(ctx, target, del)
 	case target.Kind == proxy.SiteRebuildWebhook:
 		return d.webhookRequest(ctx, target, del)
+	case target.Kind == proxy.SiteRebuildSupatype:
+		return nil, errors.New("the supatype target builds on Supatype Cloud; this server sends directly only to github and webhook targets")
 	}
 	return nil, fmt.Errorf("the target kind %q is not one this server sends to", target.Kind)
 }

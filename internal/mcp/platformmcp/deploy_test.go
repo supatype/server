@@ -22,6 +22,7 @@ var deployToolNames = []string{
 	"get_function_source", "list_function_versions", "deploy_functions", "rollback_functions", "get_deploy_plan", "list_deploy_plans", "rollback_schema",
 	"stage_site_files", "publish_site", "rollback_site",
 	"get_project_settings", "update_project_setting",
+	"stage_site_source", "rebuild_site", "get_site_source", "list_site_builds", "get_site_build", "apply_site_source_plan",
 }
 
 func toolNamesOf(t *testing.T, cs *sdk.ClientSession) map[string]*sdk.Tool {
@@ -80,8 +81,8 @@ func TestAWriteGrantCallingADeployToolItIsNotShownIsRefused(t *testing.T) {
 func TestEveryDeployToolHasATitleAndTheRightHints(t *testing.T) {
 	r := newRig(t, 0)
 	listed := toolNamesOf(t, r.connect(t, mint(t, deployClaims())))
-	reads := map[string]bool{"get_schema_source": true, "list_migrations": true, "get_function_source": true, "list_function_versions": true, "get_deploy_plan": true, "list_deploy_plans": true, "get_project_settings": true}
-	destructive := map[string]bool{"apply_schema_plan": true, "deploy_functions": true, "rollback_functions": true, "rollback_schema": true, "publish_site": true, "rollback_site": true}
+	reads := map[string]bool{"get_schema_source": true, "list_migrations": true, "get_function_source": true, "list_function_versions": true, "get_deploy_plan": true, "list_deploy_plans": true, "get_project_settings": true, "get_site_source": true, "list_site_builds": true, "get_site_build": true}
+	destructive := map[string]bool{"apply_schema_plan": true, "deploy_functions": true, "rollback_functions": true, "rollback_schema": true, "publish_site": true, "rollback_site": true, "apply_site_source_plan": true}
 	for _, name := range deployToolNames {
 		tool := listed[name]
 		if tool == nil || tool.Title == "" || tool.Annotations == nil || tool.Annotations.Title != tool.Title {
@@ -181,6 +182,19 @@ var routeCases = []routeCase{
 	{"update_project_setting", map[string]any{"section": "publishing", "key": "previewDefaultTtl", "value": 900}, "PUT", stagingDeploy + "/settings/publishing/previewDefaultTtl", `{"value":900}`},
 	{"update_project_setting", map[string]any{"section": "realtime", "key": "recheckSeconds", "value": 300}, "PUT", stagingDeploy + "/settings/realtime/recheckSeconds", `{"value":300}`},
 	{"update_project_setting", map[string]any{"section": "appMcp", "key": "limits", "value": map[string]any{"perUserInFlight": 2}}, "PUT", stagingDeploy + "/settings/appMcp/limits", `{"value":{"perUserInFlight":2}}`},
+	{"stage_site_source", map[string]any{"base": "empty", "files": []map[string]any{{"path": "index.astro", "content": "<h1>hi</h1>"}}, "remove": []string{"old.astro"}, "build": map[string]any{"framework": "astro", "packageManager": "pnpm", "buildCommand": "astro build", "outputDirectory": "dist", "spa": true}},
+		"POST", stagingDeploy + "/site/source/stage",
+		`{"base":"empty","files":[{"path":"index.astro","content":"<h1>hi</h1>"}],"remove":["old.astro"],"build":{"framework":"astro","packageManager":"pnpm","buildCommand":"astro build","outputDirectory":"dist","spa":true}}`},
+	{"stage_site_source", map[string]any{}, "POST", stagingDeploy + "/site/source/stage", `{}`},
+	{"rebuild_site", map[string]any{}, "POST", stagingDeploy + "/site/rebuild", `{}`},
+	{"rebuild_site", map[string]any{"sourceSha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}, "POST", stagingDeploy + "/site/rebuild",
+		`{"sourceSha256":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}`},
+	{"get_site_source", map[string]any{}, "GET", stagingDeploy + "/site/source", ""},
+	{"get_site_source", map[string]any{"files": true}, "GET", stagingDeploy + "/site/source?files=true", ""},
+	{"list_site_builds", map[string]any{}, "GET", stagingDeploy + "/site/builds", ""},
+	{"list_site_builds", map[string]any{"limit": 5}, "GET", stagingDeploy + "/site/builds?limit=5", ""},
+	{"get_site_build", map[string]any{"id": "build-1"}, "GET", stagingDeploy + "/site/builds/build-1", ""},
+	{"apply_site_source_plan", map[string]any{"plan": "p-1"}, "POST", stagingDeploy + "/site/source/apply", `{"plan":"p-1"}`},
 }
 
 func (c routeCase) input() map[string]any {

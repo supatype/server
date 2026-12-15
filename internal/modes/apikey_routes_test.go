@@ -24,6 +24,7 @@ var keyExemptRoutes = map[string]string{
 	"/admin/preview-links":         "preview links, authenticated as a project user with a Studio role",
 	"/admin/preview-links/*":       "preview links, authenticated as a project user with a Studio role",
 	"/admin/cors-origins":          "CORS origins, Studio role or the control plane's own credentials",
+	"/admin/site-rebuilds":         "content rebuilds, the service role key or a Studio user whose role permits rebuilds, judged by the handler",
 	"/preview-links/resolve":       "the holder of a preview link has no account; the code is the credential",
 	"/sql":                         "Studio SQL runner, authenticated as a Studio user by the handler",
 	"/metadata":                    "Studio schema queries, authenticated as a Studio user by the handler",

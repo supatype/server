@@ -36,11 +36,12 @@ type deployTool struct {
 // and an apply or a function deploy replaces what is live.
 func deployHints(readOnly, destructive bool) *sdk.ToolAnnotations {
 	closed := false
-	h := &sdk.ToolAnnotations{ReadOnlyHint: readOnly, OpenWorldHint: &closed}
-	if !readOnly {
-		h.DestructiveHint = &destructive
+	destructiveWrite := destructive && !readOnly
+	return &sdk.ToolAnnotations{
+		ReadOnlyHint:    readOnly,
+		DestructiveHint: &destructiveWrite,
+		OpenWorldHint:   &closed,
 	}
-	return h
 }
 
 // newDeployTool builds a tool from its input type and the function that turns an input into a request.

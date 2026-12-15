@@ -90,7 +90,8 @@ const (
 
 func newServer(e tools, data dataTools, level access) *sdk.Server {
 	s := sdk.NewServer(&sdk.Implementation{Name: "supatype-platform-mcp", Version: "0.1.0"}, nil)
-	readOnly := &sdk.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: new(bool)}
+	closed := false
+	readOnly := &sdk.ToolAnnotations{ReadOnlyHint: true, DestructiveHint: &closed, OpenWorldHint: &closed}
 
 	sdk.AddTool(s, mcpserver.NewTool("list_organizations", "List organisations",
 		"List the organisations you may see: the ones the user chose when they connected, that they still belong to.", readOnly),

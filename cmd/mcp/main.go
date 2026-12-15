@@ -177,7 +177,7 @@ func pausedChecker(cfg *config.MCP) mcpserver.PausedChecker {
 // key derived from the master under header tenancy.
 func gatewayKeys(cfg *config.MCP) mcpserver.GatewayKeys {
 	if cfg.Tenancy == config.MCPTenancyHeader {
-		return mcpserver.DerivedGatewayKeys{Master: cfg.GatewayMasterBytes}
+		return mcpserver.NewDerivedGatewayKeys(cfg.GatewayMasterBytes, 0)
 	}
 	return mcpserver.FixedGatewayKey(cfg.GatewayKey.Reveal())
 }

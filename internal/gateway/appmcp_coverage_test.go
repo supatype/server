@@ -312,8 +312,8 @@ func TestAForeignTokenOutsideTheBearerHeaderIsNeverAProvenCall(t *testing.T) {
 	g := tokenGuard{app: &appMCP{origins: map[string]struct{}{}}, now: time.Now}
 	r := httptest.NewRequest(http.MethodGet, "/rest/v1/task", nil)
 	r.Header.Set("apikey", "some.foreign.token")
-	if bearer, _, ok := g.provenMCPCall(r); ok || bearer != "" {
-		t.Fatalf("a call with no bearer was proven: %q %v", bearer, ok)
+	if bearer, _, verdict := g.judgeMCPCall(r); verdict != callNotMCP || bearer != "" {
+		t.Fatalf("a call with no bearer was judged %v: %q", verdict, bearer)
 	}
 }
 

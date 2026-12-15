@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -136,7 +137,7 @@ func isAppDataPath(path string) bool {
 func audienceGuard(d *Deps) Middleware {
 	cfg := d.Config
 	g := tokenGuard{
-		want: tokenaud.Want(cfg.JWTAud), secret: cfg.JWTSecret, mcpKey: cfg.MCPGatewayKey.Reveal(), replay: mcpproof.NewReplayCache(0), now: time.Now,
+		want: tokenaud.Want(cfg.JWTAud), secret: cfg.JWTSecret, mcpKey: cfg.MCPGatewayKey.Reveal(), keyVersion: cfg.KeyVersion(), replay: mcpproof.NewReplayCache(0), now: time.Now,
 		app: d.appMCP(),
 	}
 	return g.middleware
@@ -147,6 +148,9 @@ type tokenGuard struct {
 	want   string
 	secret string
 	mcpKey string
+	// keyVersion is the tenant key version this gateway holds. It is told to a caller whose proof
+	// does not verify (refusedProof), so the shared MCP can derive the key for it.
+	keyVersion int
 	// replay refuses a second use of a proof; it is per process, so per gateway replica.
 	replay *mcpproof.ReplayCache
 	now    func() time.Time
@@ -159,8 +163,12 @@ func (g tokenGuard) middleware(next http.Handler) http.Handler {
 		// admitted (appMCP.forward). Whatever a caller sent is dropped before a hook or an upstream sees it.
 		stripMCPMarkers(r.Header)
 		if !g.carriesForeignToken(r, "") {
-			r = g.markRelayed(r)
+			var relayProofBad bool
+			r, relayProofBad = g.markRelayed(r)
 			if g.refusesUnadmittedRelay(r) {
+				if relayProofBad {
+					refusedProof(w, r, g.keyVersion)
+				}
 				refuseRelayMarker(w)
 				return
 			}
@@ -168,8 +176,11 @@ func (g tokenGuard) middleware(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		bearer, resource, ok := g.provenMCPCall(r)
-		if !ok {
+		bearer, resource, verdict := g.judgeMCPCall(r)
+		if verdict != callProven {
+			if verdict == callProofBad {
+				refusedProof(w, r, g.keyVersion)
+			}
 			refuseAudience(w)
 			return
 		}
@@ -215,20 +226,48 @@ func (g tokenGuard) carriesForeignToken(r *http.Request, except string) bool {
 	return false
 }
 
-// provenMCPCall reports whether r is a route of the surface its foreign token was issued for, carrying
-// that token as the bearer and nowhere else, with a valid proof for exactly this call. It returns that
-// bearer and the surface.
-func (g tokenGuard) provenMCPCall(r *http.Request) (string, mcpResource, bool) {
+// callVerdict is how judgeMCPCall found a call.
+type callVerdict int
+
+const (
+	// callNotMCP: not an MCP call at all (no bearer, a route of another surface, a token elsewhere).
+	callNotMCP callVerdict = iota
+	// callProofBad: shaped like an MCP call, and its proof did not verify.
+	callProofBad
+	callProven
+)
+
+// judgeMCPCall says whether r is a route of the surface its foreign token was issued for, carrying that
+// token as the bearer and nowhere else, with a valid proof for exactly this call, and returns that bearer and
+// the surface. Only a call that is shaped like an MCP call and then fails its proof is callProofBad, the one
+// case a caller can mend by deriving another key.
+func (g tokenGuard) judgeMCPCall(r *http.Request) (string, mcpResource, callVerdict) {
 	bearer := bearerToken(r)
 	if bearer == "" {
-		return "", 0, false
+		return "", 0, callNotMCP
 	}
 	resource := mcpResourceOf(bearer, g.app.origins)
 	routes, known := mcpRoutes[resource]
 	if !known || !routes(r.Method, r.URL.Path) || g.carriesForeignToken(r, bearer) {
-		return "", 0, false
+		return "", 0, callNotMCP
 	}
-	return bearer, resource, mcpproof.VerifyRequest(g.replay, g.mcpKey, r, r.Header.Get(modes.TenantHeader), bearer, g.now())
+	if !mcpproof.VerifyRequest(g.replay, g.mcpKey, r, r.Header.Get(modes.TenantHeader), bearer, g.now()) {
+		return "", 0, callProofBad
+	}
+	return bearer, resource, callProven
+}
+
+// refusedProof says, on the refusal of a call whose MCP proof did not verify, which tenant key version this
+// gateway holds, so the caller can derive that key and send the call once more. It says nothing to a call
+// that carried no proof header: only the MCP sends one, and nobody else is owed the number.
+func refusedProof(w http.ResponseWriter, r *http.Request, version int) {
+	if r.Header.Get(mcpproof.Header) == "" {
+		return
+	}
+	if version < 1 {
+		version = 1
+	}
+	w.Header().Set(mcpproof.KeyVersionHeader, strconv.Itoa(version))
 }
 
 func bearerToken(r *http.Request) string {

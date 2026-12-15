@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.23.1](https://github.com/supatype/server/compare/v2.23.0...v2.23.1) (2026-12-15)
+
+
+### Bug Fixes
+
+* **mcp:** advertise the deploy scope and mark every platform tool explicitly ([#221](https://github.com/supatype/server/issues/221)) ([f8bfc8e](https://github.com/supatype/server/commit/f8bfc8e70824b14643cef2fe562510608dd5a1c6))
+
 ## [2.23.0](https://github.com/supatype/server/compare/v2.22.0...v2.23.0) (2026-12-15)
 
 

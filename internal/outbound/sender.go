@@ -42,11 +42,13 @@ type Delivery struct {
 }
 
 // Result is what one attempt came to. Status is the target's HTTP status, zero when it never answered.
+// BuildID is the Cloud build a supatype target enqueued.
 type Result struct {
 	Outcome    Outcome
 	Status     int
 	RetryAfter time.Duration
 	Reason     string
+	BuildID    string
 }
 
 // Sender makes one attempt. The caller owns the retry schedule and the state.

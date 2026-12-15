@@ -58,6 +58,9 @@ func newDeployTool[In targeted](name, title, description string, hints *sdk.Tool
 			}
 			req, err := build(in)
 			req.path = prefix + req.path
+			if req.before != nil {
+				req.before.path = prefix + req.before.path
+			}
 			return req, err
 		},
 	}

@@ -22,12 +22,18 @@ type appMCPFor func(*http.Request) *proxy.AppMCP
 
 // mcpConfigResponse is what GET and PATCH /config/mcp answer.
 type mcpConfigResponse struct {
-	Enabled bool                `json:"enabled"`
-	Models  []proxy.AppMCPModel `json:"models"`
+	Enabled      bool                `json:"enabled"`
+	Name         string              `json:"name"`
+	Instructions string              `json:"instructions"`
+	Models       []proxy.AppMCPModel `json:"models"`
 	// Tools are the declared custom tools. Each is switched off by its name with the value "all".
 	Tools []proxy.AppMCPToolView `json:"tools"`
 	// ConsentURL is mcp.app.consentUrl, null when none is configured.
-	ConsentURL         *string                      `json:"consent_url"`
+	ConsentURL *string `json:"consent_url"`
+	// DynamicRegistration is the effective app MCP setting, true when the entry says nothing.
+	DynamicRegistration bool `json:"dynamic_registration"`
+	// Limits are the caps the project asks for, null when none are set.
+	Limits             *proxy.AppMCPLimits          `json:"limits"`
 	DisabledOperations map[string]proxy.DisabledOps `json:"disabled_operations"`
 }
 
@@ -74,34 +80,55 @@ func writeMCPStoreErr(w http.ResponseWriter, err error) {
 // mcpView is what the schema declares and what is switched off of it. Entries for models or operations
 // the schema no longer declares are left out, so what Studio shows is only what it can act on.
 func mcpView(app *proxy.AppMCP, stored apiconfig.MCPSwitch) mcpConfigResponse {
-	out := mcpConfigResponse{Models: []proxy.AppMCPModel{}, Tools: []proxy.AppMCPToolView{}, DisabledOperations: map[string]proxy.DisabledOps{}}
+	out := emptyMCPView()
 	if app == nil {
 		return out
 	}
+	fillMCPView(&out, app)
+	visibleSwitch(out.DisabledOperations, stored, declaredOps(app), declaredTools(app))
+	return out
+}
+
+func emptyMCPView() mcpConfigResponse {
+	return mcpConfigResponse{
+		Models: []proxy.AppMCPModel{}, Tools: []proxy.AppMCPToolView{},
+		DynamicRegistration: true, DisabledOperations: map[string]proxy.DisabledOps{},
+	}
+}
+
+func fillMCPView(out *mcpConfigResponse, app *proxy.AppMCP) {
 	out.Enabled = app.Enabled
-	declared := declaredOps(app)
+	out.Name = app.Name
+	out.Instructions = app.Instructions
+	out.DynamicRegistration = app.DynamicRegistrationEnabled()
+	if app.Limits != nil {
+		limits := *app.Limits
+		out.Limits = &limits
+	}
 	out.Models = append(out.Models, cloneModels(app.Models)...)
-	tools := declaredTools(app)
 	for _, t := range app.Tools {
 		out.Tools = append(out.Tools, t.View())
 	}
 	if app.ConsentURL != "" {
-		out.ConsentURL = &app.ConsentURL
+		consent := app.ConsentURL
+		out.ConsentURL = &consent
 	}
+}
+
+func visibleSwitch(out map[string]proxy.DisabledOps, stored apiconfig.MCPSwitch, declared map[string][]string, tools map[string]bool) {
 	for model, d := range stored {
 		ops, ok := declared[model]
 		switch {
 		case tools[model] && d.All:
-			out.DisabledOperations[model] = d
+			out[model] = d
 		case model == "*" || (ok && d.All):
-			out.DisabledOperations[model] = d
+			out[model] = d
 		case ok:
 			if kept := keepDeclared(d.Operations, ops); len(kept) > 0 {
-				out.DisabledOperations[model] = proxy.DisabledOps{Operations: kept}
+				out[model] = proxy.DisabledOps{Operations: kept}
 			}
 		}
 	}
-	return out
 }
 
 func keepDeclared(ops, declared []string) []string {

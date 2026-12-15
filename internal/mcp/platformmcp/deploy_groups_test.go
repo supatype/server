@@ -43,6 +43,7 @@ func TestDeployToolsAreListedGroupByGroup(t *testing.T) {
 		"get_deploy_plan", "list_deploy_plans",
 		"stage_site_files", "publish_site", "rollback_site",
 		"create_preview_environment",
+		"get_project_settings", "update_project_setting",
 	}
 	if !slices.Equal(names, want) {
 		t.Fatalf("the tools are listed as %v, want %v", names, want)

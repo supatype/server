@@ -41,11 +41,43 @@ func (e tools) runDeploy(ctx context.Context, id identity, t deployTool, raw jso
 		entry.Result = mcpserver.ResultDenied
 		return mcpserver.ToolError(err)
 	}
+	if req.before != nil {
+		if res := e.runBefore(ctx, id, *req.before, entry); res != nil {
+			return res
+		}
+	}
 	a, err := e.sendDeploy(ctx, id, req, body)
 	if err != nil {
 		return failed(id, entry, err)
 	}
 	return e.deployOutcome(id, t, a, entry)
+}
+
+// runBefore makes a call that must succeed before a tool's main request, such as an owner unlock.
+// It returns nil when the call succeeded, and the tool error result otherwise.
+func (e tools) runBefore(ctx context.Context, id identity, req deployRequest, entry *mcpserver.AuditEntry) *sdk.CallToolResult {
+	body, err := encodedBodyOf(req)
+	if err != nil {
+		entry.Result = mcpserver.ResultDenied
+		return mcpserver.ToolError(err)
+	}
+	a, err := e.sendDeploy(ctx, id, req, body)
+	if err != nil {
+		return failed(id, entry, err)
+	}
+	if a.status == http.StatusUnauthorized {
+		return failed(id, entry, ErrTokenRefused)
+	}
+	if a.status < http.StatusOK || a.status >= http.StatusMultipleChoices {
+		return failed(id, entry, deployRefusal(a))
+	}
+	if a.subject != "" {
+		entry.Sub = a.subject
+	}
+	if err := confirmSubject(id, a.subject); err != nil {
+		return failed(id, entry, err)
+	}
+	return nil
 }
 
 // sendDeploy calls the route as the caller, with the larger limits the deploy routes have.
@@ -74,17 +106,29 @@ func (e tools) sendDeploy(ctx context.Context, id identity, req deployRequest, b
 // carry more than the control plane takes before anything is sent.
 func deployCallOf(t deployTool, raw json.RawMessage) (deployRequest, []byte, error) {
 	req, err := t.request(raw)
-	if err != nil || req.body == nil {
+	if err != nil {
 		return req, nil, err
 	}
-	body, err := encodedBody(req.body)
+	body, err := encodedBodyOf(req)
 	if err != nil {
-		return req, nil, errors.New("the request could not be encoded: " + err.Error())
+		return req, nil, err
 	}
 	if limit := bodyLimitOf(req); len(body) > limit {
 		return req, nil, fmt.Errorf("too_large: this call carries more than %d MiB. Send fewer files in one call: plan the changed files only, deploy one function at a time, or stage fewer site files", limit>>20)
 	}
 	return req, body, nil
+}
+
+// encodedBodyOf is the JSON body of a request, or nil when it carries none.
+func encodedBodyOf(req deployRequest) ([]byte, error) {
+	if req.body == nil {
+		return nil, nil
+	}
+	body, err := encodedBody(req.body)
+	if err != nil {
+		return nil, errors.New("the request could not be encoded: " + err.Error())
+	}
+	return body, nil
 }
 
 // bodyLimitOf is the most a request's encoded body may be: the tool's own limit when it has one, else

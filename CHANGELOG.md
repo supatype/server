@@ -1,5 +1,13 @@
 # Changelog
 
+## [2.23.0](https://github.com/supatype/server/compare/v2.22.0...v2.23.0) (2026-12-15)
+
+
+### Features
+
+* **mcp:** add site source build tools and supatype rebuild target ([#218](https://github.com/supatype/server/issues/218)) ([1e15272](https://github.com/supatype/server/commit/1e15272840d867d333c91c489e970ea7c231dbbe))
+* **server:** apply effective app MCP settings and add platform MCP settings tools ([#219](https://github.com/supatype/server/issues/219)) ([ac70f07](https://github.com/supatype/server/commit/ac70f079be44e078f0446303ab094db58956fc40))
+
 ## [2.22.0](https://github.com/supatype/server/compare/v2.21.0...v2.22.0) (2026-12-15)
 
 

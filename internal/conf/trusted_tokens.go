@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode"
 )
 
 // TrustedTokenIssuer is one outside token issuer a project trusts. The token_exchange grant checks
@@ -57,6 +58,12 @@ type TrustedTokenIssuer struct {
 	// (dotted path) copied there on every exchange.
 	Claims map[string]string `json:"claims,omitempty"`
 
+	// FixedClaims maps an app_metadata destination (app_metadata.<key>) to a literal string written
+	// there on every exchange, whatever the token carries. The values are this configuration, not
+	// token input, so role and roles may be set here; provider, providers and tenant may not, and a
+	// destination may not also appear in Claims.
+	FixedClaims map[string]string `json:"fixed_claims,omitempty"`
+
 	// ClockSkewSeconds is the allowance for clock differences on exp, nbf and iat. Zero means 30.
 	ClockSkewSeconds int `json:"clock_skew_seconds,omitempty"`
 
@@ -78,6 +85,10 @@ const (
 	maxTrustedClockSkew       = 5 * time.Minute
 	maxTrustedMaxLifetime     = 24 * time.Hour
 	maxTrustedNameBytes       = 64
+
+	// MaxScalarValueBytes is the most bytes a plain claim value may hold, whether it is copied from
+	// a token or fixed by the configuration.
+	MaxScalarValueBytes = 1024
 )
 
 var (
@@ -88,8 +99,12 @@ var (
 	nameRe         = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]*$`)
 	targetRe       = regexp.MustCompile(`^(app_metadata|user_metadata)\.([A-Za-z][A-Za-z0-9_]{0,63})$`)
 	// reservedK are app_metadata keys an outside token can never set. role and roles are read by
-	// other parts of the server to grant access, so a token must not be able to write them.
+	// other parts of the server to grant access, so a token must not be able to write them. Fixed
+	// claims are configuration rather than token input and have their own smaller list, fixedReservedK.
 	reservedK = map[string]bool{"provider": true, "providers": true, "tenant": true, "role": true, "roles": true}
+	// fixedReservedK are app_metadata keys a fixed claim may not set: the server owns them. role and
+	// roles are not here, because a fixed claim is the project's own configuration, not token input.
+	fixedReservedK = map[string]bool{"provider": true, "providers": true, "tenant": true}
 )
 
 // ClockSkew is the allowance for clock differences, with the default applied.
@@ -286,6 +301,43 @@ func (e *TrustedTokenIssuer) validateClaims() error {
 		if err := validatePath(source); err != nil {
 			return fmt.Errorf("claims source for %q: %w", target, err)
 		}
+	}
+	return e.validateFixedClaims()
+}
+
+// validateFixedClaims checks the literal claims an entry writes on every exchange. Their values are
+// configuration, not token input, so role and roles are allowed; the keys the server owns are not.
+// A destination may not also be mapped from the token, so the two kinds never overwrite each other.
+func (e *TrustedTokenIssuer) validateFixedClaims() error {
+	for target, value := range e.FixedClaims {
+		m := targetRe.FindStringSubmatch(target)
+		if m == nil || m[1] != "app_metadata" {
+			return fmt.Errorf("fixed_claims destination %q must be app_metadata.<name>", target)
+		}
+		if fixedReservedK[m[2]] {
+			return fmt.Errorf("fixed_claims destination %q is reserved", target)
+		}
+		if _, mapped := e.Claims[target]; mapped {
+			return fmt.Errorf("fixed_claims destination %q is already mapped by claims", target)
+		}
+		if err := validateFixedValue(target, value); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// validateFixedValue checks a fixed claim's literal as plain text, like a value copied from a
+// token: non-empty, within the scalar size limit and free of control characters.
+func validateFixedValue(target, value string) error {
+	if value == "" {
+		return fmt.Errorf("fixed_claims value for %q is empty", target)
+	}
+	if len(value) > MaxScalarValueBytes {
+		return fmt.Errorf("fixed_claims value for %q is over %d bytes", target, MaxScalarValueBytes)
+	}
+	if strings.IndexFunc(value, unicode.IsControl) >= 0 {
+		return fmt.Errorf("fixed_claims value for %q holds a control character", target)
 	}
 	return nil
 }

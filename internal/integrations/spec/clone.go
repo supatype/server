@@ -100,6 +100,7 @@ func (s *SignIn) clone() *SignIn {
 	c.Audience.Secret = cloneRef(s.Audience.Secret)
 	c.Subject = slices.Clone(s.Subject)
 	c.Claims = maps.Clone(s.Claims)
+	c.FixedClaims = maps.Clone(s.FixedClaims)
 	return &c
 }
 

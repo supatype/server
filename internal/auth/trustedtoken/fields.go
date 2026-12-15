@@ -7,11 +7,14 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/supatype/server/internal/conf"
 	"github.com/supatype/server/internal/integrations/spec"
 )
 
 const (
-	maxScalarBytes = 1024
+	// maxScalarBytes is the largest plain value a claim may hold, the same limit the configuration
+	// checks a fixed claim's literal against.
+	maxScalarBytes = conf.MaxScalarValueBytes
 	subjectJoiner  = "|"
 	// numberTag starts the identity-key form of a number. It is a control character, which no
 	// string value may hold, so the number 123 and the string "123" never give the same key.
@@ -104,6 +107,15 @@ func copyClaims(e *entry, claims map[string]any, res *Result) error {
 		}
 	}
 	return nil
+}
+
+// applyFixedClaims writes the entry's fixed claims to app_metadata. They are the configuration's
+// own literals, not token input: validation keeps their destinations apart from the mapped claims
+// and the keys the server owns, so they never overwrite a value the token proved.
+func applyFixedClaims(e *entry, res *Result) {
+	for _, c := range e.fixedClaims {
+		res.AppMetadata[c.key] = c.value
+	}
 }
 
 // subjectKeys resolves the entry's subject fields in order. The tenant field is skipped, because

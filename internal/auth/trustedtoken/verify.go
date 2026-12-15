@@ -24,7 +24,8 @@ type Result struct {
 	Subject string
 	// Tenant is the tenant field, empty when the entry names none.
 	Tenant string
-	// AppMetadata and UserMetadata are the claims to copy, by destination key.
+	// AppMetadata holds the claims copied from the token and the entry's fixed claims, by
+	// destination key. UserMetadata holds the claims copied from the token, by destination key.
 	AppMetadata  map[string]any
 	UserMetadata map[string]any
 	// SessionLifetime is how long the session this result opens may last from its creation.
@@ -225,6 +226,7 @@ func extract(e *entry, claims map[string]any) (*Result, error) {
 	if err := copyClaims(e, claims, res); err != nil {
 		return nil, err
 	}
+	applyFixedClaims(e, res)
 	return res, nil
 }
 

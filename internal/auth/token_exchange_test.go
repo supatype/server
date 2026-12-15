@@ -155,6 +155,31 @@ func (ts *TokenExchangeTestSuite) TestHappyPath() {
 	require.Equal(ts.T(), "acme.example.com", appMeta["account"], "the mapped claim is in the access token")
 }
 
+func (ts *TokenExchangeTestSuite) TestFixedClaimsAreInTheIssuedToken() {
+	entry := exchangeEntry("acme")
+	entry.FixedClaims = map[string]string{"app_metadata.role": "member", "app_metadata.plan": "pro"}
+	ts.trust(entry)
+
+	claims := exchangeClaims("acme.example.com", "user-1")
+	claims["role"] = "admin"
+	w := ts.exchangeToken(ts.signed(claims, exchangeSecret))
+	require.Equal(ts.T(), http.StatusOK, w.Code)
+	resp := ts.decode(w)
+	require.Equal(ts.T(), "member", resp.User.AppMetaData["role"], "the fixed claim is written, not the token's role")
+	require.Equal(ts.T(), "pro", resp.User.AppMetaData["plan"])
+
+	jwtClaims := jwt.MapClaims{}
+	_, _, err := jwt.NewParser().ParseUnverified(resp.Token, jwtClaims)
+	require.NoError(ts.T(), err)
+	appMeta, _ := jwtClaims["app_metadata"].(map[string]any)
+	require.Equal(ts.T(), "member", appMeta["role"], "the fixed claim is in the access token")
+	require.Equal(ts.T(), "pro", appMeta["plan"])
+
+	again := ts.decode(ts.exchangeToken(ts.signed(exchangeClaims("acme.example.com", "user-1"), exchangeSecret)))
+	require.Equal(ts.T(), resp.User.ID, again.User.ID)
+	require.Equal(ts.T(), "member", again.User.AppMetaData["role"], "a later sign-in keeps the fixed claim")
+}
+
 // sessionOf loads the session an exchange response opened.
 func (ts *TokenExchangeTestSuite) sessionOf(resp AccessTokenResponse) *models.Session {
 	claims := jwt.MapClaims{}

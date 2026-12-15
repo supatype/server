@@ -50,6 +50,21 @@ func TestTrustedTokenIssuersDecodeRefusesBadInput(t *testing.T) {
 	}
 }
 
+func TestFixedClaimsAreReadFromTheEntryJSON(t *testing.T) {
+	var list TrustedTokenIssuers
+	require.NoError(t, list.Decode(`[{"name":"acme","alg":"HS256","secret":"`+testSecret+`","issuer":"https://*.example.com/admin","audience":"a","subject":["sub"],"fixed_claims":{"app_metadata.role":"member"}}]`))
+	require.Equal(t, map[string]string{"app_metadata.role": "member"}, list[0].FixedClaims)
+	require.NoError(t, list.Validate())
+}
+
+func TestFixedClaimsAreWrittenOutAsConfiguration(t *testing.T) {
+	e := validEntry()
+	e.FixedClaims = map[string]string{"app_metadata.role": "member"}
+	out, err := json.Marshal(e)
+	require.NoError(t, err)
+	require.Contains(t, string(out), `"fixed_claims":{"app_metadata.role":"member"}`, "a fixed claim is configuration, not a secret")
+}
+
 func TestTrustedTokenIssuersValidate(t *testing.T) {
 	jwks := func(e *TrustedTokenIssuer) {
 		e.Alg, e.Secret, e.JWKSURL = "RS256", "", "https://keys.example.com/jwks.json"
@@ -103,21 +118,40 @@ func TestTrustedTokenIssuersValidate(t *testing.T) {
 		"tenant pattern lookahead":         {func(e *TrustedTokenIssuer) { e.TenantPattern = "(?=a)a" }, "not a valid expression"},
 		"tenant pattern without tenant":    {func(e *TrustedTokenIssuer) { e.Tenant = "" }, "needs a tenant field"},
 		"claim bad source":                 {func(e *TrustedTokenIssuer) { e.Claims = map[string]string{"user_metadata.x": ""} }, "empty"},
-		"skew negative":                    {func(e *TrustedTokenIssuer) { e.ClockSkewSeconds = -1 }, "clock_skew"},
-		"skew too large":                   {func(e *TrustedTokenIssuer) { e.ClockSkewSeconds = 3600 }, "clock_skew"},
-		"lifetime negative":                {func(e *TrustedTokenIssuer) { e.MaxLifetimeSeconds = -5 }, "max_lifetime"},
-		"session lifetime negative":        {func(e *TrustedTokenIssuer) { e.SessionLifetimeSeconds = -1 }, "session_lifetime"},
-		"session lifetime over 30 days":    {func(e *TrustedTokenIssuer) { e.SessionLifetimeSeconds = 2592001 }, "session_lifetime"},
-		"session lifetime at 30 days":      {func(e *TrustedTokenIssuer) { e.SessionLifetimeSeconds = 2592000 }, ""},
-		"session lifetime wraps":           {func(e *TrustedTokenIssuer) { e.SessionLifetimeSeconds = 10_000_000_000 }, "session_lifetime"},
-		"session lifetime max int":         {func(e *TrustedTokenIssuer) { e.SessionLifetimeSeconds = math.MaxInt }, "session_lifetime"},
-		"lifetime over one day":            {func(e *TrustedTokenIssuer) { e.MaxLifetimeSeconds = 86401 }, "up to 86400 (1 day)"},
-		"lifetime at one day":              {func(e *TrustedTokenIssuer) { e.MaxLifetimeSeconds = 86400 }, ""},
-		"lifetime wraps":                   {func(e *TrustedTokenIssuer) { e.MaxLifetimeSeconds = 10_000_000_000 }, "max_lifetime"},
-		"lifetime max int":                 {func(e *TrustedTokenIssuer) { e.MaxLifetimeSeconds = math.MaxInt }, "max_lifetime"},
-		"skew wraps":                       {func(e *TrustedTokenIssuer) { e.ClockSkewSeconds = 10_000_000_000 }, "clock_skew"},
-		"skew max int":                     {func(e *TrustedTokenIssuer) { e.ClockSkewSeconds = math.MaxInt }, "clock_skew"},
-		"skew at five minutes":             {func(e *TrustedTokenIssuer) { e.ClockSkewSeconds = 300 }, ""},
+		"fixed claim role is allowed":      {func(e *TrustedTokenIssuer) { e.FixedClaims = map[string]string{"app_metadata.role": "member"} }, ""},
+		"fixed claim roles is allowed":     {func(e *TrustedTokenIssuer) { e.FixedClaims = map[string]string{"app_metadata.roles": "member,editor"} }, ""},
+		"fixed claim reserved provider":    {func(e *TrustedTokenIssuer) { e.FixedClaims = map[string]string{"app_metadata.provider": "acme"} }, "reserved"},
+		"fixed claim reserved providers":   {func(e *TrustedTokenIssuer) { e.FixedClaims = map[string]string{"app_metadata.providers": "acme"} }, "reserved"},
+		"fixed claim reserved tenant": {func(e *TrustedTokenIssuer) {
+			e.FixedClaims = map[string]string{"app_metadata.tenant": "acme.example.com"}
+		}, "reserved"},
+		"fixed claim bad destination": {func(e *TrustedTokenIssuer) { e.FixedClaims = map[string]string{"role": "member"} }, "destination"},
+		"fixed claim user_metadata":   {func(e *TrustedTokenIssuer) { e.FixedClaims = map[string]string{"user_metadata.plan": "pro"} }, "destination"},
+		"fixed claim nested key":      {func(e *TrustedTokenIssuer) { e.FixedClaims = map[string]string{"app_metadata.a.b": "x"} }, "destination"},
+		"fixed claim empty value":     {func(e *TrustedTokenIssuer) { e.FixedClaims = map[string]string{"app_metadata.plan": ""} }, "empty"},
+		"fixed claim value too long": {func(e *TrustedTokenIssuer) {
+			e.FixedClaims = map[string]string{"app_metadata.plan": strings.Repeat("a", MaxScalarValueBytes+1)}
+		}, "over"},
+		"fixed claim value at the limit": {func(e *TrustedTokenIssuer) {
+			e.FixedClaims = map[string]string{"app_metadata.plan": strings.Repeat("a", MaxScalarValueBytes)}
+		}, ""},
+		"fixed claim control character":  {func(e *TrustedTokenIssuer) { e.FixedClaims = map[string]string{"app_metadata.plan": "pro\n"} }, "control character"},
+		"fixed claim duplicates a claim": {func(e *TrustedTokenIssuer) { e.FixedClaims = map[string]string{"app_metadata.account": "other"} }, "already mapped"},
+		"skew negative":                  {func(e *TrustedTokenIssuer) { e.ClockSkewSeconds = -1 }, "clock_skew"},
+		"skew too large":                 {func(e *TrustedTokenIssuer) { e.ClockSkewSeconds = 3600 }, "clock_skew"},
+		"lifetime negative":              {func(e *TrustedTokenIssuer) { e.MaxLifetimeSeconds = -5 }, "max_lifetime"},
+		"session lifetime negative":      {func(e *TrustedTokenIssuer) { e.SessionLifetimeSeconds = -1 }, "session_lifetime"},
+		"session lifetime over 30 days":  {func(e *TrustedTokenIssuer) { e.SessionLifetimeSeconds = 2592001 }, "session_lifetime"},
+		"session lifetime at 30 days":    {func(e *TrustedTokenIssuer) { e.SessionLifetimeSeconds = 2592000 }, ""},
+		"session lifetime wraps":         {func(e *TrustedTokenIssuer) { e.SessionLifetimeSeconds = 10_000_000_000 }, "session_lifetime"},
+		"session lifetime max int":       {func(e *TrustedTokenIssuer) { e.SessionLifetimeSeconds = math.MaxInt }, "session_lifetime"},
+		"lifetime over one day":          {func(e *TrustedTokenIssuer) { e.MaxLifetimeSeconds = 86401 }, "up to 86400 (1 day)"},
+		"lifetime at one day":            {func(e *TrustedTokenIssuer) { e.MaxLifetimeSeconds = 86400 }, ""},
+		"lifetime wraps":                 {func(e *TrustedTokenIssuer) { e.MaxLifetimeSeconds = 10_000_000_000 }, "max_lifetime"},
+		"lifetime max int":               {func(e *TrustedTokenIssuer) { e.MaxLifetimeSeconds = math.MaxInt }, "max_lifetime"},
+		"skew wraps":                     {func(e *TrustedTokenIssuer) { e.ClockSkewSeconds = 10_000_000_000 }, "clock_skew"},
+		"skew max int":                   {func(e *TrustedTokenIssuer) { e.ClockSkewSeconds = math.MaxInt }, "clock_skew"},
+		"skew at five minutes":           {func(e *TrustedTokenIssuer) { e.ClockSkewSeconds = 300 }, ""},
 	}
 	for name, tc := range cases {
 		e := validEntry()

@@ -117,6 +117,25 @@ func TestTheDirectSenderReadsTheTargetOfTheManifestServedNow(t *testing.T) {
 	}
 }
 
+// On Cloud, a gateway with a supatype target asks the control plane to enqueue a build through its
+// internal builds route instead of making an outbound request; github and webhook stay on /send.
+func TestTheControlPlaneSenderEnqueuesABuildForASupatypeTarget(t *testing.T) {
+	served := &proxy.RouteManifest{SiteRebuildTarget: &proxy.SiteRebuildTarget{Kind: proxy.SiteRebuildSupatype}}
+	managed := &config.Config{Mode: "managed", ManagedProjectRef: "abcd1234", SiteSourceURL: "http://cp:4001", InternalHMACSecret: "s"}
+	sender := siteRebuildSender(managed, func() *proxy.RouteManifest { return served })
+	cp, ok := sender.(*outbound.ControlPlane)
+	if !ok || cp.Target == nil {
+		t.Fatalf("managed sender = %#v, want ControlPlane with a target reader", sender)
+	}
+	if got := cp.Target(); got == nil || got.Kind != proxy.SiteRebuildSupatype {
+		t.Errorf("target = %+v, want the supatype target", got)
+	}
+	served.SiteRebuildTarget = &proxy.SiteRebuildTarget{Kind: proxy.SiteRebuildWebhook, URL: "https://hooks.example.com/x"}
+	if got := cp.Target(); got == nil || got.Kind != proxy.SiteRebuildWebhook {
+		t.Errorf("a pushed webhook target must be followed: %+v", got)
+	}
+}
+
 // A service that is still starting holds the change-log slot: the listener counts changes into it
 // only when it can, and a batch it gets before then is held with ErrNotReady, not dropped.
 func TestTheChangeLogListenerCountsIntoTheRebuildServiceOnlyWhenItIsReady(t *testing.T) {

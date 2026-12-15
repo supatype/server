@@ -174,6 +174,43 @@ func TestCloningATargetKeepsTheURLEnvReferenceDeep(t *testing.T) {
 	}
 }
 
+func TestASupatypeTargetLoadsRoundTripsAndTakesNoRepoURLOrSecret(t *testing.T) {
+	m, err := ParseRouteManifestJSON([]byte(`{"schema":"public","site_rebuild_target":{"kind":"supatype"}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := SiteRebuildTarget{Kind: SiteRebuildSupatype}
+	if m.SiteRebuildTarget == nil || *m.SiteRebuildTarget != want {
+		t.Fatalf("target = %+v, want %+v", m.SiteRebuildTarget, want)
+	}
+	out, err := json.Marshal(m.SiteRebuildTarget)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !jsonEqual(t, out, []byte(`{"kind":"supatype"}`)) {
+		t.Errorf("round trip = %s", out)
+	}
+	for _, extra := range []string{
+		`"repo":"acme/site"`, `"event":"x"`, `"token":{"env":"T"}`, `"url":"https://example.com/hook"`,
+		`"url":{"env":"BUILD_HOOK"}`, `"secret":{"env":"HOOK"}`,
+	} {
+		raw := `{"schema":"public","site_rebuild_target":{"kind":"supatype",` + extra + `}}`
+		if _, err := ParseRouteManifestJSON([]byte(raw)); err == nil {
+			t.Errorf("a supatype target with %s was accepted", extra)
+		}
+	}
+	bad := []SiteRebuildTarget{
+		{Kind: SiteRebuildSupatype, Repo: "acme/site"},
+		{Kind: SiteRebuildSupatype, URL: "https://example.com/hook"},
+		{Kind: SiteRebuildSupatype, Secret: &EnvRef{Env: "HOOK"}},
+	}
+	for _, target := range bad {
+		if _, err := json.Marshal(target); err == nil {
+			t.Errorf("%+v was marshaled as a supatype target", target)
+		}
+	}
+}
+
 func jsonEqual(t *testing.T, a, b []byte) bool {
 	t.Helper()
 	var x, y any

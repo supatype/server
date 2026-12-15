@@ -89,6 +89,8 @@ type EnvRef struct {
 const (
 	SiteRebuildGitHub  = "github"
 	SiteRebuildWebhook = "webhook"
+	// SiteRebuildSupatype builds the stored site source on Supatype Cloud; it takes no repo, url or secret.
+	SiteRebuildSupatype = "supatype"
 )
 
 // SiteRebuildTarget is where a rebuild request goes, written by `supatype push` from
@@ -166,6 +168,9 @@ type siteRebuildTargetWire struct {
 
 // MarshalJSON writes the url key as a string, or as { "env": NAME } when the address is read from the environment.
 func (t SiteRebuildTarget) MarshalJSON() ([]byte, error) {
+	if err := t.supatypeOnly(); err != nil {
+		return nil, err
+	}
 	wire := siteRebuildTargetWire{Kind: t.Kind, Repo: t.Repo, Event: t.Event, Token: t.Token, Secret: t.Secret}
 	// A string and a name always marshal, so these have no error to give back.
 	switch {
@@ -177,8 +182,22 @@ func (t SiteRebuildTarget) MarshalJSON() ([]byte, error) {
 	return json.Marshal(wire)
 }
 
+// supatypeOnly refuses a supatype target that also carries any repo, event, token, url or secret field.
+func (t SiteRebuildTarget) supatypeOnly() error {
+	if t.Kind != SiteRebuildSupatype {
+		return nil
+	}
+	if t.Repo != "" || t.Event != "" || t.Token != nil || t.URL != "" || t.URLEnv != nil || t.Secret != nil {
+		return errors.New("site_rebuild_target of kind supatype takes no repo, url, event, token or secret fields")
+	}
+	return nil
+}
+
 // UnmarshalJSON reads the url key as a string or as { "env": NAME } and refuses anything else.
 func (t *SiteRebuildTarget) UnmarshalJSON(data []byte) error {
+	if err := rejectSupatypeFields(data); err != nil {
+		return err
+	}
 	var wire siteRebuildTargetWire
 	if err := json.Unmarshal(data, &wire); err != nil {
 		return err
@@ -197,6 +216,30 @@ func (t *SiteRebuildTarget) UnmarshalJSON(data []byte) error {
 		return errors.New("site_rebuild_target.url must be a string or { \"env\": NAME }")
 	}
 	t.URLEnv = &ref
+	return nil
+}
+
+// rejectSupatypeFields refuses a supatype target carrying any field besides kind, before the wire
+// shape can silently drop or keep it.
+func rejectSupatypeFields(data []byte) error {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return err
+	}
+	rawKind, ok := fields["kind"]
+	if !ok {
+		return nil
+	}
+	var kind string
+	if err := json.Unmarshal(rawKind, &kind); err != nil {
+		return err
+	}
+	if kind != SiteRebuildSupatype {
+		return nil
+	}
+	if len(fields) > 1 {
+		return errors.New("site_rebuild_target of kind supatype takes no repo, url, event, token or secret fields")
+	}
 	return nil
 }
 

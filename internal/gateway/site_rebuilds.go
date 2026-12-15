@@ -59,12 +59,26 @@ func siteRebuildSender(cfg *config.Config, manifest func() *proxy.RouteManifest)
 		if ref == "" || source == "" || cfg.InternalHMACSecret == "" {
 			return unconfiguredSender{}
 		}
-		return &outbound.ControlPlane{BaseURL: source, TenantID: ref, Secret: cfg.InternalHMACSecret}
+		return &outbound.ControlPlane{
+			BaseURL: source, TenantID: ref, Secret: cfg.InternalHMACSecret,
+			Target: func() *proxy.SiteRebuildTarget { return siteRebuildTargetOf(manifest) },
+		}
 	}
 	return &outbound.Direct{
-		Target:       func() *proxy.SiteRebuildTarget { return manifest().SiteRebuildTarget },
+		Target:       func() *proxy.SiteRebuildTarget { return siteRebuildTargetOf(manifest) },
 		AllowPrivate: cfg.SiteRebuildAllowPrivateAddresses,
 	}
+}
+
+// siteRebuildTargetOf reads the target from the manifest being served now, or nil when none is.
+func siteRebuildTargetOf(manifest func() *proxy.RouteManifest) *proxy.SiteRebuildTarget {
+	if manifest == nil {
+		return nil
+	}
+	if m := manifest(); m != nil {
+		return m.SiteRebuildTarget
+	}
+	return nil
 }
 
 // withRebuildFold has the change-log listener count watched-table changes into the rebuild service.

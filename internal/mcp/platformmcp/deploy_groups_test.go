@@ -42,6 +42,7 @@ func TestDeployToolsAreListedGroupByGroup(t *testing.T) {
 		"get_function_source", "list_function_versions", "deploy_functions", "rollback_functions",
 		"get_deploy_plan", "list_deploy_plans",
 		"stage_site_files", "publish_site", "rollback_site",
+		"stage_site_source", "rebuild_site", "get_site_source", "list_site_builds", "get_site_build", "apply_site_source_plan",
 		"create_preview_environment",
 	}
 	if !slices.Equal(names, want) {

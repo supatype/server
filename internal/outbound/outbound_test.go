@@ -272,6 +272,87 @@ func hexSHA256(s string) string {
 }
 
 // A captured request replayed with a different body must not verify under the captured signature.
+func TestControlPlaneAsksToEnqueueABuildForASupatypeTarget(t *testing.T) {
+	var got captured
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		got.mu.Lock()
+		got.reqs, got.body = append(got.reqs, r), append(got.body, raw)
+		got.mu.Unlock()
+		_, _ = w.Write([]byte(`{"data":{"buildId":"build-7","status":"queued","sourceSha256":"abc"}}`))
+	}))
+	defer srv.Close()
+	now := time.Unix(1700000000, 0)
+	target := &proxy.SiteRebuildTarget{Kind: proxy.SiteRebuildSupatype}
+	c := &ControlPlane{
+		BaseURL: srv.URL, TenantID: "abcd1234", Secret: "internal", Now: func() time.Time { return now },
+		Target: func() *proxy.SiteRebuildTarget { return target },
+	}
+	res := c.Send(context.Background(), Delivery{ID: "id-9", Attempt: 2, Body: []byte(`{"project":"abcd1234"}`)})
+	if res.Outcome != Delivered || res.Status != http.StatusOK || res.BuildID != "build-7" {
+		t.Errorf("result = %+v, want delivered with build-7", res)
+	}
+	r := got.reqs[0]
+	wantBody := `{"rebuildId":"id-9","attempt":2,"payload":{"project":"abcd1234"}}`
+	wantPath := "/internal/site-rebuilds/abcd1234/builds"
+	ts, sig := signedWithBody("internal", wantPath, wantBody, now)
+	if r.URL.Path != wantPath || r.Header.Get("X-Supatype-Internal-Ts") != ts || r.Header.Get("X-Supatype-Internal-Sig") != sig {
+		t.Errorf("request = %s %v", r.URL.Path, r.Header)
+	}
+	if got := r.Header.Get("X-Supatype-Body-Sha256"); got != hexSHA256(wantBody) {
+		t.Errorf("X-Supatype-Body-Sha256 = %q", got)
+	}
+	if string(got.body[0]) != wantBody {
+		t.Errorf("body = %s", got.body[0])
+	}
+}
+
+func TestControlPlaneKeepsSendingForGithubAndWebhookTargets(t *testing.T) {
+	for _, target := range []*proxy.SiteRebuildTarget{
+		{Kind: proxy.SiteRebuildGitHub, Repo: "acme/site"},
+		{Kind: proxy.SiteRebuildWebhook, URL: "https://hooks.example.com/x"},
+	} {
+		var got captured
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			got.mu.Lock()
+			got.reqs = append(got.reqs, r)
+			got.mu.Unlock()
+			_, _ = w.Write([]byte(`{"data":{"outcome":"delivered","status":204}}`))
+		}))
+		c := &ControlPlane{BaseURL: srv.URL, TenantID: "t", Secret: "s", Target: func() *proxy.SiteRebuildTarget { return target }}
+		res := c.Send(context.Background(), Delivery{ID: "i", Body: []byte(`{}`)})
+		srv.Close()
+		if res.Outcome != Delivered || res.Status != 204 || res.BuildID != "" || got.reqs[0].URL.Path != "/internal/site-rebuilds/t/send" {
+			t.Errorf("%s: result %+v, path %s", target.Kind, res, got.reqs[0].URL.Path)
+		}
+	}
+}
+
+func TestControlPlaneAnExtendedSendAnswerWithABuildIDIsDelivered(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"data":{"buildId":"build-9","reason":"queued"}}`))
+	}))
+	defer srv.Close()
+	c := &ControlPlane{BaseURL: srv.URL, TenantID: "t", Secret: "s"}
+	res := c.Send(context.Background(), Delivery{ID: "i", Body: []byte(`{}`)})
+	if res.Outcome != Delivered || res.BuildID != "build-9" || res.Status != http.StatusOK {
+		t.Errorf("result = %+v, want delivered with build-9", res)
+	}
+}
+
+func TestControlPlaneBuildAnswerWithoutABuildIDIsRetried(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"data":{"outcome":"delivered"}}`))
+	}))
+	defer srv.Close()
+	c := &ControlPlane{BaseURL: srv.URL, TenantID: "t", Secret: "s", Target: func() *proxy.SiteRebuildTarget {
+		return &proxy.SiteRebuildTarget{Kind: proxy.SiteRebuildSupatype}
+	}}
+	if got := c.Send(context.Background(), Delivery{ID: "i", Body: []byte(`{}`)}); got.Outcome != Retry || got.BuildID != "" {
+		t.Errorf("result = %+v, want a retry", got)
+	}
+}
+
 func TestControlPlaneSignatureCoversTheBody(t *testing.T) {
 	var sigs []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

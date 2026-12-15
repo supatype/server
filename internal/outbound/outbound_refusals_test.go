@@ -49,6 +49,21 @@ func TestATargetThatNamesNoSecretOrAKindWeDoNotSendToIsFinal(t *testing.T) {
 	}
 }
 
+func TestDirectRefusesASupatypeTargetWithoutMakingAnHTTPRequest(t *testing.T) {
+	called := false
+	d := &Direct{
+		Target: func() *proxy.SiteRebuildTarget { return &proxy.SiteRebuildTarget{Kind: proxy.SiteRebuildSupatype} },
+		Client: &http.Client{Transport: roundTrip(func(*http.Request) (*http.Response, error) {
+			called = true
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(""))}, nil
+		})},
+	}
+	res := send(d, `{}`)
+	if res.Outcome != Final || called || !strings.Contains(res.Reason, "Supatype Cloud") {
+		t.Errorf("result = %+v, called = %v", res, called)
+	}
+}
+
 func TestABodyThatIsNotWhatTheTargetNeedsIsFinalAndSendsNothing(t *testing.T) {
 	var hit bool
 	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { hit = true }))

@@ -117,6 +117,15 @@ func TestTheDirectSenderReadsTheTargetOfTheManifestServedNow(t *testing.T) {
 	}
 }
 
+func TestTheTargetReaderHandlesAMissingOrNilManifest(t *testing.T) {
+	if got := siteRebuildTargetOf(nil); got != nil {
+		t.Errorf("nil reader returned %+v, want nil", got)
+	}
+	if got := siteRebuildTargetOf(func() *proxy.RouteManifest { return nil }); got != nil {
+		t.Errorf("nil manifest returned %+v, want nil", got)
+	}
+}
+
 // On Cloud, a gateway with a supatype target asks the control plane to enqueue a build through its
 // internal builds route instead of making an outbound request; github and webhook stay on /send.
 func TestTheControlPlaneSenderEnqueuesABuildForASupatypeTarget(t *testing.T) {

@@ -211,6 +211,19 @@ func TestASupatypeTargetLoadsRoundTripsAndTakesNoRepoURLOrSecret(t *testing.T) {
 	}
 }
 
+func TestTheSiteRebuildTargetUnmarshalRefusesBadShapesAndAllowsNoKind(t *testing.T) {
+	var target SiteRebuildTarget
+	if err := json.Unmarshal([]byte(`{}`), &target); err != nil {
+		t.Fatalf("target with no kind: %v", err)
+	}
+	if target.Kind != "" {
+		t.Errorf("kind = %q, want empty", target.Kind)
+	}
+	if err := json.Unmarshal([]byte(`{"kind":"github","repo":123}`), &target); err == nil {
+		t.Error("a non-string repo field was accepted")
+	}
+}
+
 func jsonEqual(t *testing.T, a, b []byte) bool {
 	t.Helper()
 	var x, y any

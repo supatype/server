@@ -133,6 +133,45 @@ func TestEveryDeployToolRequiresAProjectAndAnEnvironmentOfThreeAndHasNoDefault(t
 	}
 }
 
+func TestEveryPlatformToolParameterHasAType(t *testing.T) {
+	r := newRig(t, 0)
+	for name, tool := range toolNamesOf(t, r.connect(t, mint(t, deployClaims()))) {
+		raw, _ := json.Marshal(tool.InputSchema)
+		var schema map[string]any
+		if err := json.Unmarshal(raw, &schema); err != nil {
+			t.Fatal(err)
+		}
+		checkParameterTypes(t, name, "", schema)
+	}
+}
+
+func checkParameterTypes(t *testing.T, tool, path string, schema map[string]any) {
+	t.Helper()
+	if props, ok := schema["properties"].(map[string]any); ok {
+		for name, raw := range props {
+			prop, ok := raw.(map[string]any)
+			if !ok {
+				t.Errorf("%s %s%s is not an object schema", tool, path, name)
+				continue
+			}
+			if _, hasType := prop["type"]; !hasType {
+				t.Errorf("%s %s%s has no type", tool, path, name)
+			}
+			checkParameterTypes(t, tool, path+name+".", prop)
+		}
+	}
+	if items, ok := schema["items"].(map[string]any); ok {
+		checkParameterTypes(t, tool, path+"[].", items)
+	}
+	if defs, ok := schema["$defs"].(map[string]any); ok {
+		for name, raw := range defs {
+			if def, ok := raw.(map[string]any); ok {
+				checkParameterTypes(t, tool, path+name+".", def)
+			}
+		}
+	}
+}
+
 func contains(list []string, want string) bool {
 	for _, s := range list {
 		if s == want {
@@ -172,6 +211,9 @@ var routeCases = []routeCase{
 	{"plan_schema_change", map[string]any{"base": "20261201_init", "files": []map[string]any{{"path": "schema/a.ts", "content": "export {}"}}, "allow_destructive": true},
 		"POST", stagingDeploy + "/schema/plan",
 		`{"base":"20261201_init","files":[{"path":"schema/a.ts","content":"export {}"}],"allow_destructive":true}`},
+	{"plan_schema_change", map[string]any{"base": "20261201_init", "files": []map[string]any{{"path": "schema/a.ts", "content": "export {}"}}, "renames": map[string]any{"version": 1, "renames": []map[string]any{{"id": "r1", "kind": "column", "table": "post", "from": "body", "to": "content", "declared_by": "Nic", "declared_at": "2026-12-15T00:00:00Z"}}}},
+		"POST", stagingDeploy + "/schema/plan",
+		`{"base":"20261201_init","files":[{"path":"schema/a.ts","content":"export {}"}],"renames":{"version":1,"renames":[{"id":"r1","kind":"column","table":"post","from":"body","to":"content","declared_by":"Nic","declared_at":"2026-12-15T00:00:00Z"}]}}`},
 	{"rollback_schema", map[string]any{"allow_destructive": true}, "POST", stagingDeploy + "/schema/rollback", `{"allow_destructive":true}`},
 	{"rollback_schema", map[string]any{"plan": "p-1"}, "POST", stagingDeploy + "/schema/rollback", `{"plan":"p-1"}`},
 	{"stage_site_files", map[string]any{"base": "empty", "spa": true, "files": []map[string]any{{"path": "index.html", "content": "<p>hi</p>"}, {"path": "logo.png", "content": "iVBORw0=", "encoding": "base64"}}, "remove": []string{"old.html"}},

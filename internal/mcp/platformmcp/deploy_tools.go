@@ -70,8 +70,10 @@ func newDeployTool[In targeted](name, title, description string, hints *sdk.Tool
 // deploySchema is the input schema of a tool: the type's own, with the environment limited to the three
 // a deploy may name. A schema that cannot be built is a fault in this package, found when the server is.
 func deploySchema[In any]() *jsonschema.Schema {
-	anything := &jsonschema.Schema{}
-	s, err := jsonschema.For[In](&jsonschema.ForOptions{TypeSchemas: map[reflect.Type]*jsonschema.Schema{reflect.TypeFor[json.RawMessage](): anything}})
+	// A json.RawMessage input (update_project_setting's value) is any JSON scalar, array or object,
+	// but the property must still name its types: MCP directories reject a parameter with no type.
+	rawValue := &jsonschema.Schema{Types: []string{"boolean", "string", "number", "array", "object"}}
+	s, err := jsonschema.For[In](&jsonschema.ForOptions{TypeSchemas: map[reflect.Type]*jsonschema.Schema{reflect.TypeFor[json.RawMessage](): rawValue}})
 	if err != nil {
 		panic(fmt.Sprintf("platformmcp: the input schema of %T: %v", *new(In), err))
 	}

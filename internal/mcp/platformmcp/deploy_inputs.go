@@ -1,7 +1,6 @@
 package platformmcp
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
@@ -61,14 +60,33 @@ type schemaSourceInput struct{ onEnvironment }
 
 type migrationsInput struct{ onEnvironment }
 
+// renameJournal is the parsed supatype/renames.json a schema change carries: declared renames, so a
+// rename is planned as a rename rather than a drop and a create. Its shape is the rename journal the
+// schema extractor reads (packages/schema-extract/src/rename-journal.ts).
+type renameJournal struct {
+	Version int                  `json:"version" jsonschema:"the rename journal format version: 1"`
+	Renames []renameJournalEntry `json:"renames" jsonschema:"the declared renames the change makes"`
+}
+
+// renameJournalEntry is one declared rename in the rename journal.
+type renameJournalEntry struct {
+	ID         string `json:"id" jsonschema:"the entry's id"`
+	Kind       string `json:"kind" jsonschema:"column or table"`
+	Table      string `json:"table" jsonschema:"the table, for a column rename, or the old table name for a table rename"`
+	From       string `json:"from" jsonschema:"the old column or table name"`
+	To         string `json:"to" jsonschema:"the new column or table name"`
+	DeclaredBy string `json:"declared_by" jsonschema:"who declared the rename"`
+	DeclaredAt string `json:"declared_at" jsonschema:"when the rename was declared, as an ISO 8601 timestamp"`
+}
+
 // planBody is what plan_schema_change sends: the plan route's body.
 type planBody struct {
-	Base    *string         `json:"base" jsonschema:"the migration name get_schema_source returned as base, or null when files is the whole schema tree"`
-	Files   []sourceFile    `json:"files" jsonschema:"the whole schema tree when base is null, otherwise only the files that changed"`
-	Removed []string        `json:"removed,omitempty" jsonschema:"paths of schema files that were deleted"`
-	Entry   string          `json:"entry,omitempty" jsonschema:"the schema entry file, when it is not the one get_schema_source returned"`
-	Renames json.RawMessage `json:"renames,omitempty" jsonschema:"renames the change makes, so a rename is not planned as a drop and a create"`
-	Hooks   []hookSource    `json:"hooks,omitempty" jsonschema:"the source of every hook handler that is new or changed"`
+	Base    *string        `json:"base" jsonschema:"the migration name get_schema_source returned as base, or null when files is the whole schema tree"`
+	Files   []sourceFile   `json:"files" jsonschema:"the whole schema tree when base is null, otherwise only the files that changed"`
+	Removed []string       `json:"removed,omitempty" jsonschema:"paths of schema files that were deleted"`
+	Entry   string         `json:"entry,omitempty" jsonschema:"the schema entry file, when it is not the one get_schema_source returned"`
+	Renames *renameJournal `json:"renames,omitempty" jsonschema:"the parsed supatype/renames.json rename journal, so a rename is not planned as a drop and a create"`
+	Hooks   []hookSource   `json:"hooks,omitempty" jsonschema:"the source of every hook handler that is new or changed"`
 
 	AllowDestructive bool `json:"allow_destructive,omitempty" jsonschema:"true only when the person asked for a change that drops or rewrites data (a removed table or column, a column rewrite). Without it such a change is refused. With it the plan marks those operations destructive: preview and staging then apply it when you call apply_schema_plan, and production still waits for a person to approve it in Studio, who sees them on their own"`
 }

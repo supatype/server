@@ -3,6 +3,7 @@ package platformmcp
 import (
 	"context"
 	"encoding/json"
+	"os"
 	"strings"
 	"testing"
 
@@ -71,10 +72,32 @@ func TestThePreviewToolIsAWriteThatIsNotDestructiveAndTakesNoEnvironment(t *test
 func TestThePreviewToolTellsTheAgentItsCostByTheHourAndWhereTheCopyStands(t *testing.T) {
 	r := newRig(t, 0)
 	desc := toolNamesOf(t, r.connect(t, mint(t, deployClaims())))[previewTool].Description
-	for _, want := range []string{"$0.01344 an hour, plus disk and egress, and no fixed fee", "7 days", "owner or admin", "{state: pending}", "after it is built", "copy_failed", "never copied"} {
+	for _, want := range []string{"0.01344 an hour for every hour it exists, awake or asleep", "outside the spend cap", "compute credit does not cover", "7 days", "owner or admin", "{state: pending}", "after it is built", "copy_failed", "never copied"} {
 		if !strings.Contains(desc, want) {
 			t.Errorf("description lacks %q: %s", want, desc)
 		}
+	}
+}
+
+// The control plane's cost notice (previewCostNotice in supatype-cloud's plan-copy.ts), as its own test
+// pins it in tests/fixtures/preview-cost-notice.txt. The same text is kept here: when the notice changes
+// there, this fixture and previewCost change with it, and a test on either side fails until they do.
+func TestThePreviewCostIsTheControlPlanesNoticeWordForWord(t *testing.T) {
+	raw, err := os.ReadFile("testdata/preview_cost_notice.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := strings.TrimSpace(string(raw))
+	if got := strings.TrimSpace(previewCost); got != want {
+		t.Errorf("previewCost =\n%q\nwant the control plane's notice\n%q", got, want)
+	}
+	r := newRig(t, 0)
+	desc := toolNamesOf(t, r.connect(t, mint(t, deployClaims())))[previewTool].Description
+	if !strings.HasPrefix(desc, want) {
+		t.Errorf("the description does not open with the notice: %s", desc)
+	}
+	if strings.Contains(want, "\u2014") {
+		t.Errorf("the notice has an em dash: %q", want)
 	}
 }
 
@@ -156,5 +179,21 @@ func TestEveryRefusalOfThePreviewRouteReachesTheAgentWithItsAdvice(t *testing.T)
 				t.Errorf("error=%v %q", res.IsError, text)
 			}
 		})
+	}
+}
+
+// A preview made part way through an hour touches 7 * 24 + 1 clock hours and every touched hour is billed,
+// so the full 7 days cost "up to" 2.27 (0.01344 * 169), not "about" 2.26 (168 hours).
+func TestThePreviewCostSaysTheFullLifetimeIsUpTo169Hours(t *testing.T) {
+	const want = "awake or asleep, up to 2.27 for its full 7 days."
+	if !strings.Contains(previewCost, want) {
+		t.Errorf("previewCost does not say %q: %s", want, previewCost)
+	}
+	raw, err := os.ReadFile("testdata/preview_cost_notice.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), want) {
+		t.Errorf("the fixture does not say %q: %s", want, raw)
 	}
 }

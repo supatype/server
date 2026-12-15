@@ -1,8 +1,10 @@
 package cimd
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/netip"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -156,5 +158,39 @@ func TestCacheLifetimeCapsAnExpiresFarInTheFuture(t *testing.T) {
 	h.Set("Expires", now.Add(30*24*time.Hour).Format(http.TimeFormat))
 	if got := CacheLifetime(h, now); got != MaxCacheTTL {
 		t.Errorf("CacheLifetime = %v, want %v", got, MaxCacheTTL)
+	}
+}
+
+// The shared address fixture (also read by the outbound sender and copied into Cloud) has a denied
+// sample for every denied prefix, each inside its prefix and refused, and nothing else is refused.
+func TestSharedAddressFixtureCoversEveryDeniedPrefix(t *testing.T) {
+	raw, err := os.ReadFile("../outbound/testdata/denied_addresses.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var f struct {
+		Denied []struct{ Prefix, Address string }
+		Public []string
+	}
+	if err := json.Unmarshal(raw, &f); err != nil {
+		t.Fatal(err)
+	}
+	covered := map[netip.Prefix]bool{}
+	for _, row := range f.Denied {
+		p, addr := netip.MustParsePrefix(row.Prefix), netip.MustParseAddr(row.Address)
+		covered[p] = true
+		if !p.Contains(addr) || PublicIP(addr) {
+			t.Errorf("%s: want a denied address inside %s", row.Address, row.Prefix)
+		}
+	}
+	for _, p := range deniedPrefixes {
+		if !covered[p] {
+			t.Errorf("the fixture has no sample for %s", p)
+		}
+	}
+	for _, addr := range f.Public {
+		if !PublicIP(netip.MustParseAddr(addr)) {
+			t.Errorf("%s is public and was refused", addr)
+		}
 	}
 }

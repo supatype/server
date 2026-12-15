@@ -30,10 +30,27 @@ import (
 // replayed indefinitely; the control plane decides how much skew it will accept.
 func Sign(secret, method, path string, now time.Time) (timestamp, signature string) {
 	timestamp = strconv.FormatInt(now.Unix(), 10)
-	payload := timestamp + "\n" + strings.ToUpper(method) + "\n" + path
+	return timestamp, signPayload(secret, timestamp+"\n"+strings.ToUpper(method)+"\n"+path)
+}
+
+// BodyHashHeader carries the hex SHA-256 of the exact request body on a call signed with SignWithBody.
+const BodyHashHeader = "X-Supatype-Body-Sha256"
+
+// SignWithBody is Sign for a route that must not be replayable with another body: the signed string
+// is Sign's string, then "\n", then the lowercase hex SHA-256 of body. It returns that hash for the
+// caller to send in BodyHashHeader.
+func SignWithBody(secret, method, path string, body []byte, now time.Time) (timestamp, signature, bodyHash string) {
+	sum := sha256.Sum256(body)
+	bodyHash = hex.EncodeToString(sum[:])
+	timestamp = strconv.FormatInt(now.Unix(), 10)
+	payload := timestamp + "\n" + strings.ToUpper(method) + "\n" + path + "\n" + bodyHash
+	return timestamp, signPayload(secret, payload), bodyHash
+}
+
+func signPayload(secret, payload string) string {
 	mac := hmac.New(sha256.New, []byte(secret))
 	_, _ = mac.Write([]byte(payload))
-	return timestamp, "v1=" + hex.EncodeToString(mac.Sum(nil))
+	return "v1=" + hex.EncodeToString(mac.Sum(nil))
 }
 
 // ErrRefused marks a call the control plane refused (401 or 403): the signature

@@ -440,6 +440,11 @@ type Config struct {
 	// to an integration refuses private, loopback and link-local addresses. Cloud never sets it.
 	IntegrationsAllowPrivateAddresses bool `envconfig:"SUPATYPE_INTEGRATIONS_ALLOW_PRIVATE_ADDRESSES" default:"false"`
 
+	// SiteRebuildAllowPrivateAddresses turns off the address guard, and the https requirement, on the
+	// request a content rebuild sends to its target, for a self-host CI or webhook on its own network.
+	// Off by default. Cloud never sets it: the control plane sends there.
+	SiteRebuildAllowPrivateAddresses bool `envconfig:"SUPATYPE_SITE_REBUILD_ALLOW_PRIVATE_ADDRESSES" default:"false"`
+
 	// DatabaseURL is the generic DSN fallback. The auth service reads the same
 	// variable through its own configuration, which is one of the connection
 	// paths this refactor collapses.

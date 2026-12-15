@@ -13,6 +13,11 @@ type RouteLimits struct {
 	// FunctionsFirstByteMS is how long a function has to start answering, in milliseconds. A call
 	// whose response headers have not arrived by then is answered 504 function_timeout.
 	FunctionsFirstByteMS int64 `json:"functions_first_byte_ms,omitempty"`
+
+	// SiteRebuildsPerHour is how many content rebuild requests the project may send in an hour. A
+	// rebuild over it is held until one falls out of the window, never dropped. Zero means no limit,
+	// which is how a self-hosted project runs.
+	SiteRebuildsPerHour int `json:"site_rebuilds_per_hour,omitempty"`
 }
 
 // FunctionsTimeout is the whole-call deadline, or zero for none.
@@ -38,4 +43,12 @@ func cloneLimits(l *RouteLimits) *RouteLimits {
 	}
 	c := *l
 	return &c
+}
+
+// SiteRebuildLimit is the hourly cap on content rebuild requests, or zero for none.
+func (l *RouteLimits) SiteRebuildLimit() int {
+	if l == nil || l.SiteRebuildsPerHour < 0 {
+		return 0
+	}
+	return l.SiteRebuildsPerHour
 }

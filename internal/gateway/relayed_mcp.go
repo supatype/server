@@ -39,16 +39,17 @@ import (
 // admits it with the project role its mcp_role claim names, only when that role may elevate, and only in
 // the elevated acting mode.
 
-// markRelayed returns r with the relayed admission recorded when r is a proven relayed call.
-func (g tokenGuard) markRelayed(r *http.Request) *http.Request {
+// markRelayed returns r with the relayed admission recorded when r is a proven relayed call. proofBad is
+// true when r was shaped like a relayed call and its proof did not verify.
+func (g tokenGuard) markRelayed(r *http.Request) (out *http.Request, proofBad bool) {
 	bearer := bearerToken(r)
 	if bearer == "" || !relayableRoute(r) {
-		return r
+		return r, false
 	}
 	if !mcpproof.VerifyRequestV2(g.replay, g.mcpKey, r, r.Header.Get(modes.TenantHeader), bearer, g.now()) {
-		return r
+		return r, true
 	}
-	return r.WithContext(mcpproof.WithRelayed(r.Context(), bearer))
+	return r.WithContext(mcpproof.WithRelayed(r.Context(), bearer)), false
 }
 
 // refusesUnadmittedRelay reports whether r presents a token this project signed that carries the relay

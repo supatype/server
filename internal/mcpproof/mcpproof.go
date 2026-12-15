@@ -8,6 +8,10 @@
 //	master = HKDF-SHA256(SUPATYPE_INTERNAL_HMAC_SECRET, info "mcp-gateway"), 32 bytes, base64url
 //	key    = base64url(HMAC-SHA256(master bytes, tenant id))
 //
+// A tenant whose key was revoked has a key version n above 1 and the key is over tenant id, LF and n
+// instead (TenantKeyVersion). A gateway that refuses a proof says which version it holds in
+// X-Supatype-Key-Version (KeyVersionHeader).
+//
 // The control plane computes both (derived-hmac.ts), so a tenant gateway holds only its own key.
 // On self-host the one key is a generated secret both containers read.
 //
@@ -39,6 +43,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
+	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -78,6 +83,38 @@ func TenantKey(master []byte, tenant string) string {
 	mac := hmac.New(sha256.New, master)
 	mac.Write([]byte(tenant)) //nolint:errcheck
 	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+}
+
+// KeyVersionHeader is the response header a gateway adds when it refuses a call whose MCP proof does not
+// verify: the tenant key version it holds. The caller can derive the key for that version and try once more.
+const KeyVersionHeader = "X-Supatype-Key-Version"
+
+// TenantKeyVersion is one tenant's key at a key version. Version 1 (and anything below, which is not a
+// version) is TenantKey exactly; version n above 1 derives over the tenant id, a newline and n, so bumping
+// the version cancels the old key of one tenant without touching any other.
+func TenantKeyVersion(master []byte, tenant string, version int) string {
+	if version <= 1 {
+		return TenantKey(master, tenant)
+	}
+	return TenantKey(master, tenant+"\n"+strconv.Itoa(version))
+}
+
+// ParseKeyVersion reads a key version from a header or setting value: digits only, no sign, no leading
+// zero, at least 1 and within int32 so it is the same number everywhere it is read.
+func ParseKeyVersion(raw string) (int, bool) {
+	if raw == "" || raw[0] == '0' || len(raw) > 10 {
+		return 0, false
+	}
+	for _, c := range raw {
+		if c < '0' || c > '9' {
+			return 0, false
+		}
+	}
+	n, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || n < 1 || n > math.MaxInt32 {
+		return 0, false
+	}
+	return int(n), true
 }
 
 // Call is what one proof is bound to.

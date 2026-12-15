@@ -93,3 +93,42 @@ func TestRelayedIsBoundToTheToken(t *testing.T) {
 	require.False(t, Relayed(context.Background(), "tok"))
 	require.False(t, Relayed(WithVerified(context.Background(), "tok"), "tok"))
 }
+
+// Version 1 is what every project has derived since the proof began. These strings are today's output for
+// this master and tenant; a change here locks every running project out of the shared MCP.
+func TestKeyVersionOneIsTodaysDerivationByteForByte(t *testing.T) {
+	master := []byte("0123456789abcdef0123456789abcdef")
+	want := TenantKey(master, "tenant-a")
+	if want != "wvASNW5jDwcaM7K06geP0-mqpz7nzMue8gjtg4zwHPM" {
+		t.Fatalf("TenantKey drifted: %s", want)
+	}
+	for _, v := range []int{0, 1, -3} {
+		if got := TenantKeyVersion(master, "tenant-a", v); got != want {
+			t.Errorf("version %d = %s, want today's %s", v, got, want)
+		}
+	}
+}
+
+func TestKeyVersionAboveOneDerivesOverTenantNewlineVersion(t *testing.T) {
+	master := []byte("0123456789abcdef0123456789abcdef")
+	got := TenantKeyVersion(master, "tenant-a", 2)
+	if got != "wJ8PZ8GWxiGCYSBpB7g-2sLg176LMJUD2Ez0JG2R-h4" {
+		t.Fatalf("version 2 is not over tenant LF 2: %s", got)
+	}
+	if got == TenantKey(master, "tenant-a") || got == TenantKeyVersion(master, "tenant-a", 3) || got == TenantKeyVersion(master, "tenant-b", 2) {
+		t.Fatal("versions or tenants share a key")
+	}
+}
+
+func TestParseKeyVersionIsStrict(t *testing.T) {
+	for raw, want := range map[string]int{"1": 1, "2": 2, "17": 17, "2147483647": 2147483647} {
+		if got, ok := ParseKeyVersion(raw); !ok || got != want {
+			t.Errorf("%q = %d %v", raw, got, ok)
+		}
+	}
+	for _, raw := range []string{"", "0", "-1", "+2", "01", " 2", "2 ", "2.0", "abc", "2147483648", "99999999999", "٣"} {
+		if _, ok := ParseKeyVersion(raw); ok {
+			t.Errorf("%q was accepted", raw)
+		}
+	}
+}

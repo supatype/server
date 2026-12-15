@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/supatype/server/internal/modes"
 )
 
 // Defaults for HTTPUpstream: a call that takes longer than this is stuck, and a
@@ -85,8 +87,33 @@ type HTTPUpstream struct {
 	Keys GatewayKeys
 }
 
-// Do sends the request and reads the whole response, up to the cap.
+// Do sends the request and reads the whole response, up to the cap. When the gateway refuses the call's
+// proof and names a higher key version than the call was proved at, Do remembers it and sends the call
+// once more with the same body bytes and a proof for that version. It never sends a third time.
 func (u HTTPUpstream) Do(ctx context.Context, req UpstreamRequest) (UpstreamResponse, error) {
+	resp, proved, err := u.attempt(ctx, req, 0)
+	if err != nil {
+		return resp, err
+	}
+	next, retry := newerKeyVersion(resp, proved.version)
+	if !retry {
+		return resp, nil
+	}
+	if vk, ok := u.Keys.(VersionedGatewayKeys); ok {
+		vk.Learn(proved.tenant, next)
+	}
+	resp, _, err = u.attempt(ctx, req, next)
+	return resp, err
+}
+
+// provedAt is the key version a call was proved at (0 when it has no versioned proof) and the tenant it names.
+type provedAt struct {
+	version int
+	tenant  string
+}
+
+// attempt sends req once, proved at version (0 for the version known), and says what it proved at.
+func (u HTTPUpstream) attempt(ctx context.Context, req UpstreamRequest, version int) (UpstreamResponse, provedAt, error) {
 	timeout := u.Timeout
 	if timeout <= 0 {
 		timeout = DefaultUpstreamTimeout
@@ -96,24 +123,25 @@ func (u HTTPUpstream) Do(ctx context.Context, req UpstreamRequest) (UpstreamResp
 
 	hreq, err := newGatewayRequest(ctx, req)
 	if err != nil {
-		return UpstreamResponse{}, err
+		return UpstreamResponse{}, provedAt{}, err
 	}
-	proveGatewayRequest(hreq, u.Keys, req.Token, req.Body, req.ProveWithoutToken, time.Now())
+	proved := provedAt{tenant: hreq.Header.Get(modes.TenantHeader)}
+	proved.version = signGatewayRequest(hreq, u.Keys, proofInput{token: req.Token, body: req.Body, withoutToken: req.ProveWithoutToken, now: time.Now()}, version)
 	client := u.Client
 	if client == nil {
 		client = &http.Client{}
 	}
 	resp, err := client.Do(hreq)
 	if err != nil {
-		return UpstreamResponse{}, fmt.Errorf("%w: %v", u.dialFailure(ctx, req, err), err)
+		return UpstreamResponse{}, proved, fmt.Errorf("%w: %v", u.dialFailure(ctx, req, err), err)
 	}
 	defer resp.Body.Close()
 
 	body, err := ReadCapped(resp.Body, u.maxBody())
 	if err != nil {
-		return UpstreamResponse{}, err
+		return UpstreamResponse{}, proved, err
 	}
-	return UpstreamResponse{Status: resp.StatusCode, Header: resp.Header, Body: body}, nil
+	return UpstreamResponse{Status: resp.StatusCode, Header: resp.Header, Body: body}, proved, nil
 }
 
 func newGatewayRequest(ctx context.Context, req UpstreamRequest) (*http.Request, error) {

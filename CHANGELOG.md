@@ -1,5 +1,16 @@
 # Changelog
 
+## [2.22.0](https://github.com/supatype/server/compare/v2.21.0...v2.22.0) (2026-12-15)
+
+
+### Features
+
+* **mcp:** add list_deploy_plans and give plan-building calls 55s ([#209](https://github.com/supatype/server/issues/209)) ([f5ea1e6](https://github.com/supatype/server/commit/f5ea1e6b98baef995cd9054b3b3099fab0b33036))
+* **mcp:** follow a tenant's key version when its gateway refuses the proof ([#210](https://github.com/supatype/server/issues/210)) ([dff6355](https://github.com/supatype/server/commit/dff6355ea8c3f7d1fd47dd70970d2f58a1bda10b))
+* **platformmcp:** preview billing notice in the MCP surfaces ([#213](https://github.com/supatype/server/issues/213)) ([a302277](https://github.com/supatype/server/commit/a302277576723fb14fbb3c98f5333b007eed0a25))
+* **platformmcp:** say the preview is billed by the hour and that the schema copy runs after provisioning ([#212](https://github.com/supatype/server/issues/212)) ([ea273b6](https://github.com/supatype/server/commit/ea273b66ccff7fe3bf48276a2aa67e8d16db1a37))
+* **server:** static site content rebuilds ([#211](https://github.com/supatype/server/issues/211)) ([7a8393c](https://github.com/supatype/server/commit/7a8393c11b9d9b2b2284add56c956e6d1baca14d))
+
 ## [2.21.0](https://github.com/supatype/server/compare/v2.20.1...v2.21.0) (2026-12-14)
 
 

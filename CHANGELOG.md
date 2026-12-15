@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.23.2](https://github.com/supatype/server/compare/v2.23.1...v2.23.2) (2026-12-15)
+
+
+### Bug Fixes
+
+* **mcp:** give every platform tool parameter a JSON schema type ([#223](https://github.com/supatype/server/issues/223)) ([531ec71](https://github.com/supatype/server/commit/531ec71f5f2555d4dbc8c630cf05e5ede2a31ad2))
+
 ## [2.23.1](https://github.com/supatype/server/compare/v2.23.0...v2.23.1) (2026-12-15)
 
 

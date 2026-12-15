@@ -17,7 +17,6 @@ import (
 	"github.com/supatype/server/internal/auth/apiworker"
 	"github.com/supatype/server/internal/auth/mailer/templatemailer"
 	"github.com/supatype/server/internal/auth/storage"
-	"github.com/supatype/server/internal/auth/trustedtoken"
 	"github.com/supatype/server/internal/conf"
 	"github.com/supatype/server/internal/reloader"
 	"github.com/supatype/server/internal/utilities"
@@ -29,18 +28,36 @@ type apiReloader struct {
 	db        *storage.Connection
 	templates *templatemailer.Cache
 	limiters  *auth.LimiterOptions
-	keys      *trustedtoken.KeyCache
+	// signIn is what a token exchange sign-in takes from outside the auth package, carried over to
+	// every rebuilt API as one value so no part of it can be dropped.
+	signIn auth.TrustedSignIn
+	// encryption takes the database encryption settings of each new configuration to the parts of
+	// the server outside the auth API that seal with them. Nil means none.
+	encryption func(conf.DatabaseEncryptionConfiguration) error
 }
 
 // Apply rebuilds the auth service over a new configuration and swaps it in.
 func (r *apiReloader) Apply(latest *conf.GlobalConfiguration) {
 	logrus.WithField("component", "reloader").Info("reloading api with new configuration")
 
+	r.followEncryption(latest.Security.DBEncryption)
 	r.worker.ReloadConfig(latest)
 	r.handler.Store(auth.NewAPIWithVersion(
 		latest, r.db, utilities.Version,
 		auth.WithMailer(templatemailer.FromConfig(latest, r.templates)),
 		r.limiters,
-		auth.WithTrustedTokenKeys(r.keys),
+		auth.WithTrustedSignIn(r.signIn),
 	))
+}
+
+// followEncryption hands the new database encryption settings to the parts outside the auth API. A
+// set they refuse is logged, and they keep the one they had.
+func (r *apiReloader) followEncryption(cfg conf.DatabaseEncryptionConfiguration) {
+	if r.encryption == nil {
+		return
+	}
+	if err := r.encryption(cfg); err != nil {
+		logrus.WithField("component", "reloader").WithError(err).
+			Error("the new database encryption settings cannot be used, so connection keys keep the previous ones")
+	}
 }

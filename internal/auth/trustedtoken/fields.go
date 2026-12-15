@@ -6,6 +6,8 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+
+	"github.com/supatype/server/internal/integrations/spec"
 )
 
 const (
@@ -16,21 +18,14 @@ const (
 	numberTag = "\x1d"
 )
 
-// lookup finds a token field by dotted path, walking nested objects one part at a time. A
+// lookup finds a token field by dotted path, through spec.Get, one part at a time. A
 // top-level claim whose own name contains dots is never matched by its whole name, so a path
 // means one thing only.
+//
+// The last part may end in a filter, "|host", "|lower" or "|tail", applied to a string value. An
+// integration definition writes a tenant that way, for example "dest|host".
 func lookup(claims map[string]any, path []string) (any, bool) {
-	var cur any = claims
-	for _, part := range path {
-		m, ok := cur.(map[string]any)
-		if !ok {
-			return nil, false
-		}
-		if cur, ok = m[part]; !ok {
-			return nil, false
-		}
-	}
-	return cur, true
+	return spec.Get(claims, strings.Join(path, "."))
 }
 
 // plainText reports whether s is a non-empty string of sane size with no control characters.

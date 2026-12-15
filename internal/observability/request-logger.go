@@ -46,7 +46,8 @@ type structuredLogger struct {
 }
 
 func (l *structuredLogger) NewLogEntry(r *http.Request) chimiddleware.LogEntry {
-	referrer := utilities.GetReferrer(r, l.Config)
+	// An embedded app's page address carries its sign-in token, so the token is cut out first.
+	referrer := RedactURL(utilities.GetReferrer(r, l.Config))
 	e := &logEntry{Entry: logrus.NewEntry(l.Logger)}
 	logFields := logrus.Fields{
 		"component":   "api",
@@ -57,7 +58,7 @@ func (l *structuredLogger) NewLogEntry(r *http.Request) chimiddleware.LogEntry {
 	}
 
 	if r.URL.Path == "/token" {
-		logFields["grant_type"] = r.FormValue("grant_type")
+		logFields["grant_type"] = utilities.GrantType(r)
 	}
 
 	if reqID := utilities.GetRequestID(r.Context()); reqID != "" {

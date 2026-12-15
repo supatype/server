@@ -205,6 +205,9 @@ func resolveNames(arg ast.Expr, stack []ast.Node, consts map[string]string) []Va
 	if name, ok := stringLiteral(arg); ok {
 		return []Var{{Name: name, Source: FromCall}}
 	}
+	if family, ok := prefixedName(arg, consts); ok {
+		return []Var{{Name: family, Source: FromCall}}
+	}
 	ident, ok := arg.(*ast.Ident)
 	if !ok {
 		return []Var{{Name: exprLabel(arg), Source: FromDynamic}}
@@ -220,6 +223,23 @@ func resolveNames(arg ast.Expr, stack []ast.Node, consts map[string]string) []Va
 		return out
 	}
 	return []Var{{Name: exprLabel(arg), Source: FromDynamic}}
+}
+
+// prefixedName resolves `Prefix + name`, a read of a family of variables behind a known prefix, to
+// "Prefix*". The prefix is what the lock can watch; the part after it is chosen at run time.
+func prefixedName(arg ast.Expr, consts map[string]string) (string, bool) {
+	sum, ok := arg.(*ast.BinaryExpr)
+	if !ok || sum.Op != token.ADD {
+		return "", false
+	}
+	prefix, ok := stringLiteral(sum.X)
+	if id, isIdent := sum.X.(*ast.Ident); !ok && isIdent {
+		prefix, ok = consts[id.Name]
+	}
+	if !ok || prefix == "" {
+		return "", false
+	}
+	return prefix + "*", true
 }
 
 // rangeLiterals returns the names in `for _, x := range []string{"A", "B"}`

@@ -179,7 +179,8 @@ func describeRequest(fields logrus.Fields, req *http.Request) {
 		fields["mode"] = m
 	}
 	if q := strings.TrimSpace(req.URL.RawQuery); q != "" {
-		fields["query"] = q
+		// A credential in the query, such as an embedded app's sign-in token, never reaches the log.
+		fields["query"] = observability.RedactQuery(q)
 	}
 	if t := tenantForAccessLog(req); t != "" {
 		fields["tenant"] = t

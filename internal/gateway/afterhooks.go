@@ -39,6 +39,14 @@ func newAfterHookListener(
 	return changelog.New(listenerConfig(cfg, dsn, orEmptyManifest(manifest), inProcessDeno))
 }
 
+// hookResolver turns a hook function name into the URL to call, from the manifest the bootstrap holds
+// at the time of the call. The change-log listener and the integrations event worker share it.
+func hookResolver(cfg *config.Config, manifest func() *proxy.RouteManifest, inProcessDeno bool) func(string) (string, error) {
+	return func(function string) (string, error) {
+		return hookUpstreamURL(cfg, manifest(), function, inProcessDeno)
+	}
+}
+
 // listenerConfig reads every per-batch fact from the manifest the bootstrap holds.
 func listenerConfig(cfg *config.Config, dsn string, manifest func() *proxy.RouteManifest, inProcessDeno bool) changelog.Config {
 	store, closeStore := newDeadLetterStore(cfg)
@@ -48,10 +56,8 @@ func listenerConfig(cfg *config.Config, dsn string, manifest func() *proxy.Route
 		Hooks: func() map[string]modelhooks.TableHooksView {
 			return modelhooks.ViewsFromManifest(manifest().Hooks)
 		},
-		Shapes: func() modelhooks.ShapeFunc { return modelhooks.ShapesFromManifest(manifest()) },
-		Resolve: func(function string) (string, error) {
-			return hookUpstreamURL(cfg, manifest(), function, inProcessDeno)
-		},
+		Shapes:  func() modelhooks.ShapeFunc { return modelhooks.ShapesFromManifest(manifest()) },
+		Resolve: hookResolver(cfg, manifest, inProcessDeno),
 		// A hook with no timeout of its own gets the listener's default here, not the two seconds a
 		// request-path hook gets.
 		Dispatcher:       modelhooks.NewDispatcher(nil, cfg.JWTSecret).WithDefaultTimeout(changelog.AfterHookTimeout),

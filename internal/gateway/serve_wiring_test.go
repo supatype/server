@@ -3,6 +3,7 @@ package gateway
 import (
 	"bufio"
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -15,6 +16,7 @@ import (
 	logtest "github.com/sirupsen/logrus/hooks/test"
 	"github.com/supatype/server/internal/conf"
 	"github.com/supatype/server/internal/config"
+	"github.com/supatype/server/internal/integrations/connections"
 	"github.com/supatype/server/internal/proxy"
 	"github.com/supatype/server/internal/publicenv"
 	"github.com/supatype/server/internal/stff"
@@ -195,14 +197,26 @@ func TestNewWithAppRefusesWhatTheAppListenerCannotRun(t *testing.T) {
 		managed bool
 		env     map[string]string
 		wantErr string
+		// cipherRefuses makes the integrations cipher refuse its settings, which a loaded
+		// configuration cannot do on its own because conf.Validate rejects them first.
+		cipherRefuses bool
 	}{
 		"an app address on a gateway that is not a managed project": {
-			false, map[string]string{"SUPATYPE_APP_ADDR": "127.0.0.1:0"}, "SUPATYPE_APP_ADDR"},
+			false, map[string]string{"SUPATYPE_APP_ADDR": "127.0.0.1:0"}, "SUPATYPE_APP_ADDR", false},
 		"a site folder that cannot be made": {
-			true, map[string]string{"SUPATYPE_SITE_DIR": filepath.Join(blocker, "site")}, "serve: site"},
+			true, map[string]string{"SUPATYPE_SITE_DIR": filepath.Join(blocker, "site")}, "serve: site", false},
+		"a database encryption setting the integrations cipher refuses": {
+			true, map[string]string{}, "database encryption settings", true},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
+			if tc.cipherRefuses {
+				real := newIntegrationsCipher
+				newIntegrationsCipher = func(conf.DatabaseEncryptionConfiguration) (*connections.Cipher, error) {
+					return nil, errors.New("refused")
+				}
+				t.Cleanup(func() { newIntegrationsCipher = real })
+			}
 			if tc.managed {
 				for k, v := range managedAppEnv(t) {
 					t.Setenv(k, v)

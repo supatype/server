@@ -1,0 +1,186 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/gofrs/uuid"
+	"github.com/jackc/pgx/v5"
+)
+
+// ErrNoConnection is returned when no connection row exists for an integration and tenant.
+var ErrNoConnection = errors.New("integrations store: no connection")
+
+// Connection states, as the state column holds them.
+const (
+	ConnectionActive      = "active"
+	ConnectionNeedsReauth = "needs_reauth"
+	ConnectionRemoved     = "removed"
+)
+
+// Connection is one row of integrations.connections. The sealed columns are exactly what is stored:
+// the connections package decides whether they are wrapped, and this package never reads inside them.
+type Connection struct {
+	ID               string
+	Integration      string
+	Tenant           string
+	State            string
+	KeyKind          string
+	Scopes           []string
+	KeySealed        *string
+	KeyExpiresAt     *time.Time
+	RenewalSealed    *string
+	RenewalExpiresAt *time.Time
+	KeyID            *string
+	LastRenewedAt    *time.Time
+	KeySwap          *KeySwap
+	// SessionValues are the values the connection's session lookup found, keyed by the app_metadata
+	// name without its prefix. A number is a json.Number, so no precision is lost. Never nil.
+	SessionValues map[string]any
+	CreatedAt     time.Time
+	UpdatedAt     time.Time
+}
+
+// Key swap states, as the key_swap column holds them.
+const (
+	// KeySwapAttempted is written and committed before the swap request is sent, so a crash between
+	// the request and the answer is visible afterwards.
+	KeySwapAttempted = "attempted"
+	// KeySwapDone is written with the new key. A swap is one-off: it is not repeated once done.
+	KeySwapDone = "done"
+	// KeySwapFailed is written when the outside service refused the swap, so it may be tried again.
+	KeySwapFailed = "failed"
+)
+
+// KeySwap is the one-off key swap bookkeeping of a connection.
+type KeySwap struct {
+	State       string    `json:"state"`
+	AttemptedAt time.Time `json:"attempted_at"`
+}
+
+// Sealed is what a SealFunc hands back for one row: the values for the sealed columns and the id of
+// the encryption key used, nil when the values are stored plain.
+type Sealed struct {
+	Key     *string
+	Renewal *string
+	KeyID   *string
+}
+
+// SealFunc wraps a row's secrets. It is called with the row's id, which is part of how each value is
+// bound to its row, so it can only run once the row's id is known.
+type SealFunc func(rowID string) (Sealed, error)
+
+// PutConnection is the request to store or replace the key of one (integration, tenant) pair.
+type PutConnection struct {
+	Integration      string
+	Tenant           string
+	KeyKind          string
+	Scopes           []string
+	KeyExpiresAt     *time.Time
+	RenewalExpiresAt *time.Time
+	Seal             SealFunc
+}
+
+const connectionColumns = `id::text, integration, tenant, state, key_kind, scopes, key_sealed, key_expires_at,
+	renewal_sealed, renewal_expires_at, key_id, last_renewed_at, key_swap, session_values, created_at, updated_at`
+
+func scanConnection(row pgx.Row) (*Connection, error) {
+	var (
+		c      Connection
+		values []byte
+	)
+	err := row.Scan(&c.ID, &c.Integration, &c.Tenant, &c.State, &c.KeyKind, &c.Scopes, &c.KeySealed,
+		&c.KeyExpiresAt, &c.RenewalSealed, &c.RenewalExpiresAt, &c.KeyID, &c.LastRenewedAt, &c.KeySwap,
+		&values, &c.CreatedAt, &c.UpdatedAt)
+	if err != nil {
+		return nil, err
+	}
+	if c.SessionValues, err = decodeSessionValues(values); err != nil {
+		return nil, err
+	}
+	return &c, nil
+}
+
+// GetConnection reads the row for an integration and tenant, or ErrNoConnection.
+func (s *Store) GetConnection(ctx context.Context, integration, tenant string) (*Connection, error) {
+	row := s.pool.QueryRow(ctx,
+		`select `+connectionColumns+` from integrations.connections where integration = $1 and tenant = $2`,
+		integration, tenant)
+	c, err := scanConnection(row)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNoConnection
+	}
+	if err != nil {
+		return nil, fmt.Errorf("integrations store: read connection: %w", err)
+	}
+	return c, nil
+}
+
+// HasConnection reports whether the tenant has a stored connection that has not been removed. A
+// connection that needs the owner to sign in again still counts: the tenant is known.
+func (s *Store) HasConnection(ctx context.Context, integration, tenant string) (bool, error) {
+	var exists bool
+	err := s.pool.QueryRow(ctx,
+		`select exists (select 1 from integrations.connections where integration = $1 and tenant = $2 and state <> $3)`,
+		integration, tenant, ConnectionRemoved).Scan(&exists)
+	if err != nil {
+		return false, fmt.Errorf("integrations store: look up connection: %w", err)
+	}
+	return exists, nil
+}
+
+// PutConnection stores or replaces the key for an integration and tenant and returns the row. The row
+// is claimed first, so its id is settled before anything is sealed with it, and two callers racing on
+// a new pair end up sealing against the same row. A replaced row becomes active again.
+func (s *Store) PutConnection(ctx context.Context, in PutConnection) (*Connection, error) {
+	if in.Seal == nil {
+		return nil, errors.New("integrations store: put connection: no seal function")
+	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("integrations store: begin: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	newID, err := uuid.NewV4()
+	if err != nil {
+		return nil, fmt.Errorf("integrations store: new id: %w", err)
+	}
+	if _, err := tx.Exec(ctx,
+		`insert into integrations.connections (id, integration, tenant, key_kind) values ($1::uuid, $2, $3, $4)
+		 on conflict (integration, tenant) do nothing`,
+		newID.String(), in.Integration, in.Tenant, in.KeyKind); err != nil {
+		return nil, fmt.Errorf("integrations store: claim connection: %w", err)
+	}
+	var rowID string
+	if err := tx.QueryRow(ctx,
+		`select id::text from integrations.connections where integration = $1 and tenant = $2 for update`,
+		in.Integration, in.Tenant).Scan(&rowID); err != nil {
+		return nil, fmt.Errorf("integrations store: lock connection: %w", err)
+	}
+	sealed, err := in.Seal(rowID)
+	if err != nil {
+		return nil, fmt.Errorf("integrations store: seal key: %w", err)
+	}
+	scopes := in.Scopes
+	if scopes == nil {
+		scopes = []string{}
+	}
+	row := tx.QueryRow(ctx,
+		`update integrations.connections set
+			state = $2, key_kind = $3, scopes = $4, key_sealed = $5, key_expires_at = $6,
+			renewal_sealed = $7, renewal_expires_at = $8, key_id = $9, last_renewed_at = now(), key_swap = null, updated_at = now()
+		 where id = $1::uuid returning `+connectionColumns,
+		rowID, ConnectionActive, in.KeyKind, scopes, sealed.Key, in.KeyExpiresAt,
+		sealed.Renewal, in.RenewalExpiresAt, sealed.KeyID)
+	c, err := scanConnection(row)
+	if err != nil {
+		return nil, fmt.Errorf("integrations store: write connection: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, fmt.Errorf("integrations store: commit connection: %w", err)
+	}
+	return c, nil
+}

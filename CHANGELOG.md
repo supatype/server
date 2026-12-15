@@ -1,5 +1,42 @@
 # Changelog
 
+## [2.21.0](https://github.com/supatype/server/compare/v2.20.1...v2.21.0) (2026-12-14)
+
+
+### Features
+
+* **integrations:** let a list or refetch shape place a source's child rows ([#214](https://github.com/supatype/server/issues/214)) ([4aea6f7](https://github.com/supatype/server/commit/4aea6f73a860e14de4871d08aedace15b707ba38))
+* **integrations:** run a declared key swap from the renewal pass ([#215](https://github.com/supatype/server/issues/215)) ([9a5825f](https://github.com/supatype/server/commit/9a5825fd009f8a43ea24c82f057d4bda2e6bbb07))
+
+## [2.20.1](https://github.com/supatype/server/compare/v2.20.0...v2.20.1) (2026-12-14)
+
+
+### Bug Fixes
+
+* **integrations:** connection keys follow database encryption changes without a restart ([#206](https://github.com/supatype/server/issues/206)) ([c533f36](https://github.com/supatype/server/commit/c533f36164ccaed1066c62e01586f45b02242d2a))
+* **integrations:** fill placeholders in GraphQL variables ([#208](https://github.com/supatype/server/issues/208)) ([4395230](https://github.com/supatype/server/commit/43952309f30e2afd9eafd9a72f6e64f7929fea33))
+* **log:** keep credentials in query strings out of the request logs ([#205](https://github.com/supatype/server/issues/205)) ([f1e4573](https://github.com/supatype/server/commit/f1e4573aea785167c9e406d59083f79c039d0702))
+
+## [2.20.0](https://github.com/supatype/server/compare/v2.19.0...v2.20.0) (2026-12-13)
+
+
+### Features
+
+* **integrations:** keep session values on a connection, stamp them on rows, hand out keys by them ([#203](https://github.com/supatype/server/issues/203)) ([d669dfb](https://github.com/supatype/server/commit/d669dfbbf428856f77791047d010b9ac278ab4e4))
+
+## [2.19.0](https://github.com/supatype/server/compare/v2.18.0...v2.19.0) (2026-12-13)
+
+
+### Features
+
+* **auth:** sign in users with a token from a trusted outside issuer ([#196](https://github.com/supatype/server/issues/196)) ([2464ad3](https://github.com/supatype/server/commit/2464ad3ecce004c928a10f8c5f1e4176b47ffb87))
+* **integrations:** generic integrations, sync, erasure and timed jobs ([#201](https://github.com/supatype/server/issues/201)) ([b8a9b2e](https://github.com/supatype/server/commit/b8a9b2e9260bedfe6774c27e4042d79696d42ac8))
+
+
+### Bug Fixes
+
+* **auth:** read grant_type from the query string only ([#197](https://github.com/supatype/server/issues/197)) ([69799db](https://github.com/supatype/server/commit/69799dbc23f11e7470a60b9e52622cd0834e0b97))
+
 ## [2.18.0](https://github.com/supatype/server/compare/v2.17.0...v2.18.0) (2026-12-13)
 
 

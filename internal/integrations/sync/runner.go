@@ -149,7 +149,7 @@ func (r *Runner) copyTables(integration string) []string {
 	for table, src := range r.cfg.Set().SourcesFor(integration) {
 		switch {
 		case src.FirstCopy == nil:
-		case src.FirstCopy.Page.Style != spec.PageGraphQLCursor:
+		case !listingPageBuilt(store.PhaseFirstCopy, src.FirstCopy.Page.Style):
 			r.cfg.Log.Infof("integration %s: %s is not available in this server", integration, src.FirstCopy.Page.Style)
 		default:
 			tables = append(tables, table)
@@ -336,7 +336,7 @@ func (r *Runner) walk(ctx context.Context, row store.SyncRow, lst *spec.Listing,
 			return pages, err
 		}
 		pages++
-		if !page.more {
+		if lst.Page.Style == spec.PageSingle || !page.more {
 			return pages, nil
 		}
 		if page.end == "" || page.end == cursor {
@@ -362,7 +362,7 @@ func (r *Runner) listing(row store.SyncRow) (spec.Source, *spec.Listing, error) 
 	if err != nil {
 		return spec.Source{}, nil, permanent(err)
 	}
-	if lst.Page.Style != spec.PageGraphQLCursor {
+	if !listingPageBuilt(row.Phase, lst.Page.Style) {
 		return spec.Source{}, nil, permanent(errPageStyle)
 	}
 	shaped := shapedBy(src, lst.Shape)
@@ -370,6 +370,15 @@ func (r *Runner) listing(row store.SyncRow) (spec.Source, *spec.Listing, error) 
 		return spec.Source{}, nil, permanent(errNoListVersion)
 	}
 	return shaped, lst, nil
+}
+
+// listingPageBuilt says whether this server runs a listing page style for a phase. A single-object
+// listing is built for a first copy and a sweep, never for changes.
+func listingPageBuilt(phase, style string) bool {
+	if style == spec.PageGraphQLCursor {
+		return true
+	}
+	return style == spec.PageSingle && phase != store.PhaseChanges
 }
 
 // phaseListing is the list a phase reads. A sweep reads the first copy's list, for its ids only; the
@@ -393,8 +402,9 @@ func phaseListing(phase string, src spec.Source) (*spec.Listing, error) {
 // fetch reads one page. A 429 is waited out when the wait is short, up to a few times; a longer one
 // is handed back as a wait the row is deferred by. The call itself paces against the tenant's budget.
 func (r *Runner) fetch(ctx context.Context, row store.SyncRow, lst *spec.Listing, cursor string) (graphPage, error) {
+	cursor = listingCursor(lst, cursor)
 	req := graphRequest(lst, cursor)
-	vars := map[string]string{spec.VarCursor: cursor}
+	vars := cursorVars(lst, cursor)
 	for waits := 0; ; waits++ {
 		res, err := r.cfg.Caller.Do(ctx, row.Integration, row.Tenant, req, vars)
 		if err != nil {
@@ -411,6 +421,15 @@ func (r *Runner) fetch(ctx context.Context, row store.SyncRow, lst *spec.Listing
 			return graphPage{}, err
 		}
 	}
+}
+
+// cursorVars are the placeholder values a listing request is called with. A single-object listing
+// carries no cursor variable.
+func cursorVars(lst *spec.Listing, cursor string) map[string]string {
+	if lst.Page.Style == spec.PageSingle {
+		return map[string]string{}
+	}
+	return map[string]string{spec.VarCursor: cursor}
 }
 
 // retryWait is how long a 429 asks to wait: its Retry-After seconds, or a second when it names none.

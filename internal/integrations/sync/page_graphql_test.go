@@ -54,6 +54,45 @@ func TestAGraphAnswerIsSortedByItsStatus(t *testing.T) {
 	}
 }
 
+func TestASingleObjectListingReadsOneItemAndNeverPages(t *testing.T) {
+	lst := &spec.Listing{Items: "data.account", Page: spec.PageSpec{Style: spec.PageSingle}}
+	page, err := parseGraphPage([]byte(`{"data":{"account":{"id":"a","total":5}}}`), lst)
+	if err != nil || len(page.items) != 1 || page.more || page.end != "" {
+		t.Fatalf("page = %+v, %v", page, err)
+	}
+	if item, ok := page.items[0].(map[string]any); !ok || item["id"] != "a" {
+		t.Errorf("item = %#v", page.items[0])
+	}
+	if req := graphRequest(lst, "c9"); len(req.Variables) != 0 {
+		t.Errorf("variables = %v, want no cursor variable", req.Variables)
+	}
+	if vars := cursorVars(lst, "c9"); len(vars) != 0 {
+		t.Errorf("placeholder vars = %v, want no cursor variable", vars)
+	}
+}
+
+func TestASingleObjectListingRefusesAMissingOrWrongTypeObject(t *testing.T) {
+	lst := &spec.Listing{Items: "data.account", Page: spec.PageSpec{Style: spec.PageSingle}}
+	for name, body := range map[string]string{
+		"missing":  `{"data":{}}`,
+		"null":     `{"data":{"account":null}}`,
+		"array":    `{"data":{"account":[]}}`,
+		"scalar":   `{"data":{"account":"nope"}}`,
+		"no data":  `{}`,
+		"bad root": `[]`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := parseGraphPage([]byte(body), lst)
+			if !errors.Is(err, errNoItems) || !isPermanent(err) {
+				t.Errorf("err = %v, want a permanent source-shape failure", err)
+			}
+		})
+	}
+	if _, err := parseGraphPage([]byte(`{"errors":[{"message":"slow down"}]}`), lst); !errors.Is(err, errQueryErrors) || isPermanent(err) {
+		t.Errorf("errors = %v, want a retryable query error", err)
+	}
+}
+
 func TestQueryErrorsWithNoListMayBeAThrottleButAMissingListIsAMistake(t *testing.T) {
 	lst := &spec.Listing{Items: "data.items", Page: spec.PageSpec{PageInfo: "data.page"}}
 	if _, err := parseGraphPage([]byte(`{"errors":[{"message":"slow down"}]}`), lst); !errors.Is(err, errQueryErrors) || isPermanent(err) {

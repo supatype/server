@@ -45,6 +45,7 @@ func TestAChangesBlockThatCannotRunIsRefused(t *testing.T) {
 		"no window":     {func(c *Changes) { c.Style, c.WindowSeconds = ChangesEventList, 0 }, "changes.windowSeconds"},
 		"no items":      {func(c *Changes) { c.Items = "" }, "changes.items"},
 		"no page info":  {func(c *Changes) { c.Page.PageInfo = "" }, "pageInfo and variable"},
+		"single style":  {func(c *Changes) { c.Page = PageSpec{Style: PageSingle} }, "single is only available for a first copy"},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {

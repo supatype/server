@@ -33,6 +33,14 @@ type graphPage struct {
 	end   string
 }
 
+// listingCursor is the cursor a listing request carries: a single-object listing never has one.
+func listingCursor(lst *spec.Listing, cursor string) string {
+	if lst.Page.Style == spec.PageSingle {
+		return ""
+	}
+	return cursor
+}
+
 // graphRequest is the listing's request with the cursor set in the variable the page style names.
 // The first page sends whatever the definition put there. The request is copied: the manifest's own
 // is shared and never changes.
@@ -42,7 +50,7 @@ func graphRequest(lst *spec.Listing, cursor string) spec.RequestSpec {
 	for k, v := range req.Variables {
 		vars[k] = v
 	}
-	if cursor != "" {
+	if cursor = listingCursor(lst, cursor); cursor != "" {
 		raw, _ := json.Marshal(cursor) // a string always marshals
 		vars[lst.Page.Variable] = raw
 	}
@@ -74,6 +82,9 @@ func parseGraphPage(body []byte, lst *spec.Listing) (graphPage, error) {
 	if err := dec.Decode(&doc); err != nil {
 		return graphPage{}, permanent(errBadPage)
 	}
+	if lst.Page.Style == spec.PageSingle {
+		return parseSingleItem(doc, lst)
+	}
 	raw, ok := spec.Get(doc, lst.Items)
 	if !ok || raw == nil {
 		return graphPage{}, missingItems(doc)
@@ -90,6 +101,20 @@ func parseGraphPage(body []byte, lst *spec.Listing) (graphPage, error) {
 	more, _ := fields["hasNextPage"].(bool)
 	end, _ := fields["endCursor"].(string)
 	return graphPage{items: items, more: more, end: end}, nil
+}
+
+// parseSingleItem reads the one object a single-object listing holds at its items path as a
+// one-record page with nothing after it.
+func parseSingleItem(doc any, lst *spec.Listing) (graphPage, error) {
+	raw, ok := spec.Get(doc, lst.Items)
+	if !ok || raw == nil {
+		return graphPage{}, missingItems(doc)
+	}
+	item, ok := raw.(map[string]any)
+	if !ok {
+		return graphPage{}, permanent(errNoItems)
+	}
+	return graphPage{items: []any{item}}, nil
 }
 
 func missingItems(doc any) error {

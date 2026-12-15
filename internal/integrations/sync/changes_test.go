@@ -284,6 +284,22 @@ func TestAFinishedFirstCopyGetsAChangesRowAndASweepRowOnce(t *testing.T) {
 	}
 }
 
+func TestASingleObjectFirstCopyGetsASweepRow(t *testing.T) {
+	src := changesSource()
+	src.FirstCopy.Page = spec.PageSpec{Style: spec.PageSingle}
+	rg := changesRig(src)
+	rg.st.done = []string{testTenant}
+	rg.tick(t)
+	if len(rg.st.rows) != 2 {
+		t.Fatalf("rows = %d, want one changes and one sweep row", len(rg.st.rows))
+	}
+	for _, row := range rg.st.rows {
+		if row.Phase == store.PhaseSweep && (!row.due.Equal(t0.Add(7*24*time.Hour)) || row.Cursor != "") {
+			t.Errorf("sweep row due %v cursor %q", row.due, row.Cursor)
+		}
+	}
+}
+
 func TestAnUnbuiltPageStyleGetsNoPeriodicRow(t *testing.T) {
 	src := changesSource()
 	src.FirstCopy.Page.Style = spec.PageIDCursor

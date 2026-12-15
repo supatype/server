@@ -25,6 +25,7 @@ import (
 	"github.com/supatype/server/internal/proxy"
 	"github.com/supatype/server/internal/restcache"
 	"github.com/supatype/server/internal/schedules"
+	"github.com/supatype/server/internal/siterebuild"
 	"github.com/supatype/server/internal/sqlrunner"
 	"github.com/supatype/server/internal/studioauth"
 	"github.com/supatype/server/internal/studiobootstrap"
@@ -91,6 +92,9 @@ type Deps struct {
 	// Schedules serves the timed jobs' admin routes, or is nil where the bootstrap built none (a test
 	// mux). Set by WithSchedules.
 	Schedules *schedules.Service
+	// SiteRebuilds serves the content rebuild routes, or is nil where the bootstrap built none (a test
+	// mux). Set by WithSiteRebuilds.
+	SiteRebuilds *siterebuild.Service
 	// Baseline is the manifest with no request in hand, used by the mounts whose
 	// existence is decided once at startup rather than per tenant.
 	Baseline *proxy.RouteManifest

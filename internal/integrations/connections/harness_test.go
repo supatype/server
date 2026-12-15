@@ -74,7 +74,10 @@ func (f *fakeStore) DueConnections(_ context.Context, q store.DueQuery) ([]store
 		}
 		byExpiry := r.KeyExpiresAt != nil && !r.KeyExpiresAt.After(q.ExpiresBefore)
 		byKeepAlive := q.KeptBefore != nil && r.LastRenewedAt != nil && !r.LastRenewedAt.After(*q.KeptBefore)
-		if byExpiry || byKeepAlive {
+		sw := r.KeySwap
+		bySwap := q.Swap && sw != nil && sw.State == store.KeySwapAttempted ||
+			q.Swap && r.KeyExpiresAt == nil && (sw == nil || sw.State != store.KeySwapDone)
+		if byExpiry || byKeepAlive || bySwap {
 			out = append(out, store.ConnectionRef{Integration: r.Integration, Tenant: r.Tenant})
 		}
 	}
@@ -364,4 +367,21 @@ func (f *fakeStore) ActiveTenantsHolding(_ context.Context, integration, name, v
 	}
 	sort.Strings(tenants)
 	return tenants[:min(len(tenants), 2)], nil
+}
+
+// lockHookStore runs a hook before the nth LockConnection reaches the fake store, so a test can change
+// a row between two reads of it, as another replica would.
+type lockHookStore struct {
+	*fakeStore
+	nth   int
+	calls int
+	hook  func()
+}
+
+func (s *lockHookStore) LockConnection(ctx context.Context, integration, tenant string, wait bool) (store.ConnectionLock, error) {
+	s.calls++
+	if s.calls == s.nth {
+		s.hook()
+	}
+	return s.fakeStore.LockConnection(ctx, integration, tenant, wait)
 }

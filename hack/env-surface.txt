@@ -1151,6 +1151,8 @@ SUPATYPE_SITE_DIR
     struct internal/config.Config
 SUPATYPE_SITE_MAX_BYTES
     struct internal/config.Config
+SUPATYPE_SITE_REBUILD_ALLOW_PRIVATE_ADDRESSES
+    struct internal/config.Config
 SUPATYPE_SITE_SOURCE_URL
     struct internal/config.Config
 SUPATYPE_SITE_URL

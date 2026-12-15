@@ -228,6 +228,16 @@ type ShapeSpec struct {
 	ID      string            `json:"id,omitempty"`
 	Version string            `json:"version,omitempty"`
 	Map     map[string]string `json:"map,omitempty"`
+	// Children reads a source child from this answer's own layout, keyed by the child's table.
+	Children map[string]ShapeChild `json:"children,omitempty"`
+}
+
+// ShapeChild is where one child's list sits in a list or refetch answer. Path replaces the child's
+// path; ID and Map replace the child's when given and the child keeps its own when they are empty.
+type ShapeChild struct {
+	Path string            `json:"path"`
+	ID   string            `json:"id,omitempty"`
+	Map  map[string]string `json:"map,omitempty"`
 }
 
 // Refetch reads the row by id from the outside service before it is saved.

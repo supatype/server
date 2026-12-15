@@ -1,5 +1,13 @@
 # Changelog
 
+## [2.21.0](https://github.com/supatype/server/compare/v2.20.1...v2.21.0) (2026-12-14)
+
+
+### Features
+
+* **integrations:** let a list or refetch shape place a source's child rows ([#214](https://github.com/supatype/server/issues/214)) ([4aea6f7](https://github.com/supatype/server/commit/4aea6f73a860e14de4871d08aedace15b707ba38))
+* **integrations:** run a declared key swap from the renewal pass ([#215](https://github.com/supatype/server/issues/215)) ([9a5825f](https://github.com/supatype/server/commit/9a5825fd009f8a43ea24c82f057d4bda2e6bbb07))
+
 ## [2.20.1](https://github.com/supatype/server/compare/v2.20.0...v2.20.1) (2026-12-14)
 
 

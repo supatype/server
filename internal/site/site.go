@@ -46,6 +46,10 @@ type Config struct {
 	MinBackoff, MaxBackoff time.Duration
 	// Client fetches from the control plane. Nil uses a default.
 	Client *http.Client
+	// OnServed is told when a deployment that answers a content rebuild (its pointer carries a
+	// rebuild_id) becomes the served version, so the rebuild can be marked deployed. Optional. It runs
+	// on its own goroutine and must not block serving.
+	OnServed func(ref *proxy.SiteRef)
 }
 
 // Status is what the health detail reports. It never affects readiness.
@@ -259,4 +263,7 @@ func (s *Syncer) swapTo(ref *proxy.SiteRef) {
 		cache = s.cfg.Cache()
 	}
 	s.serve.Store(&served{id: ref.DeploymentID, handler: static.Handler(dir, ref.SPA, cache)})
+	if s.cfg.OnServed != nil && ref.RebuildID != "" {
+		go s.cfg.OnServed(ref)
+	}
 }

@@ -96,8 +96,12 @@ func TestEveryDeployToolHasATitleAndTheRightHints(t *testing.T) {
 		if !reads[name] && (a.DestructiveHint == nil || *a.DestructiveHint != destructive[name]) {
 			t.Errorf("%s destructiveHint = %v, want %v", name, a.DestructiveHint, destructive[name])
 		}
-		if reads[name] && a.DestructiveHint != nil {
-			t.Errorf("%s is a read and says destructiveHint", name)
+		if a.DestructiveHint == nil || a.OpenWorldHint == nil {
+			t.Errorf("%s must give explicit destructiveHint and openWorldHint booleans", name)
+		} else if reads[name] && *a.DestructiveHint {
+			t.Errorf("%s is a read and says destructiveHint true", name)
+		} else if a.OpenWorldHint != nil && *a.OpenWorldHint {
+			t.Errorf("%s openWorldHint = true, want false", name)
 		}
 	}
 }

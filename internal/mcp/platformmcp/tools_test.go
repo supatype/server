@@ -35,6 +35,9 @@ func TestEveryToolHasATitleStatedInBothPlacesAndIsReadOnly(t *testing.T) {
 		if a == nil || a.Title != tool.Title || !a.ReadOnlyHint {
 			t.Errorf("%s annotations %+v: want the same title and readOnlyHint true", tool.Name, a)
 		}
+		if a == nil || a.DestructiveHint == nil || *a.DestructiveHint || a.OpenWorldHint == nil || *a.OpenWorldHint {
+			t.Errorf("%s annotations %+v: want explicit destructiveHint false and openWorldHint false", tool.Name, a)
+		}
 	}
 	if seen != len(want) {
 		t.Fatalf("%d account tools listed, want %d", seen, len(want))

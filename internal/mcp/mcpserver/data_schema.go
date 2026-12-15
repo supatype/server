@@ -71,11 +71,12 @@ func cachedSchemaOf[T any](tool string, replace shapes) *jsonschema.Schema {
 // MCP default for a write is destructive, so a tool that is not says so.
 func annotations(readOnly, destructive bool) *sdk.ToolAnnotations {
 	closed := false
-	a := &sdk.ToolAnnotations{ReadOnlyHint: readOnly, OpenWorldHint: &closed}
-	if !readOnly {
-		a.DestructiveHint = &destructive
+	destructiveWrite := destructive && !readOnly
+	return &sdk.ToolAnnotations{
+		ReadOnlyHint:    readOnly,
+		DestructiveHint: &destructiveWrite,
+		OpenWorldHint:   &closed,
 	}
-	return a
 }
 
 // NewTool is a tool's listing: its name, the title a person sees, what it does and its hints. A

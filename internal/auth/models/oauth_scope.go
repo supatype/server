@@ -72,6 +72,9 @@ func HasAllScopes(grantedScopes, requestedScopes []string) bool {
 const (
 	ScopeMCPRead  = "mcp:read"
 	ScopeMCPWrite = "mcp:write"
+	// ScopeMCPDeploy is the platform MCP scope that allows schema, function and site deploy tools.
+	// It is not an app MCP scope: only a platform MCP resource may ask for it.
+	ScopeMCPDeploy = "mcp:deploy"
 )
 
 // IsMCPScope reports whether scope is one of the app MCP scopes.

@@ -259,6 +259,34 @@ func TestMCPConfigAnswersWithFullModelsAndConsentURL(t *testing.T) {
 	}
 }
 
+// Cloud delivers the effective app MCP settings as the full mcp_app entry, so the admin view
+// reports every setting, not only the disabled operations.
+func TestMCPConfigAnswersWithTheFullEffectiveAppMCPEntry(t *testing.T) {
+	r := newMCPRig(t)
+	r.app.Name = "Acme Tasks"
+	r.app.Instructions = "Manage tasks."
+	r.app.DynamicRegistration = nil
+	r.app.Limits = &proxy.AppMCPLimits{PerUserInFlight: 3, PerUserPerMinute: 90}
+	_, body := r.call(http.MethodGet, "")
+	if body["name"] != "Acme Tasks" || body["instructions"] != "Manage tasks." || body["dynamic_registration"] != true {
+		t.Errorf("settings = %v", body)
+	}
+	limits, _ := body["limits"].(map[string]any)
+	if limits["per_user_in_flight"] != float64(3) || limits["per_user_per_minute"] != float64(90) {
+		t.Errorf("limits = %v", body["limits"])
+	}
+	r.app.DynamicRegistration = new(bool)
+	_, body = r.call(http.MethodGet, "")
+	if body["dynamic_registration"] != false {
+		t.Errorf("explicit false dynamic_registration = %v", body["dynamic_registration"])
+	}
+	r.app.Limits = nil
+	_, body = r.call(http.MethodGet, "")
+	if body["limits"] != nil {
+		t.Errorf("absent limits = %v, want null", body["limits"])
+	}
+}
+
 // A per-project gateway answers for its own project whatever tenant header the caller sends, so a
 // forged header cannot name a project with an empty switch.
 func TestMCPConfigOnAProjectGatewayIgnoresTheTenantHeader(t *testing.T) {

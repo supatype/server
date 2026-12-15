@@ -21,6 +21,7 @@ var deployToolNames = []string{
 	"get_schema_source", "list_migrations", "plan_schema_change", "apply_schema_plan",
 	"get_function_source", "list_function_versions", "deploy_functions", "rollback_functions", "get_deploy_plan", "list_deploy_plans", "rollback_schema",
 	"stage_site_files", "publish_site", "rollback_site",
+	"get_project_settings", "update_project_setting",
 	"stage_site_source", "rebuild_site", "get_site_source", "list_site_builds", "get_site_build", "apply_site_source_plan",
 }
 
@@ -80,7 +81,7 @@ func TestAWriteGrantCallingADeployToolItIsNotShownIsRefused(t *testing.T) {
 func TestEveryDeployToolHasATitleAndTheRightHints(t *testing.T) {
 	r := newRig(t, 0)
 	listed := toolNamesOf(t, r.connect(t, mint(t, deployClaims())))
-	reads := map[string]bool{"get_schema_source": true, "list_migrations": true, "get_function_source": true, "list_function_versions": true, "get_deploy_plan": true, "list_deploy_plans": true, "get_site_source": true, "list_site_builds": true, "get_site_build": true}
+	reads := map[string]bool{"get_schema_source": true, "list_migrations": true, "get_function_source": true, "list_function_versions": true, "get_deploy_plan": true, "list_deploy_plans": true, "get_project_settings": true, "get_site_source": true, "list_site_builds": true, "get_site_build": true}
 	destructive := map[string]bool{"apply_schema_plan": true, "deploy_functions": true, "rollback_functions": true, "rollback_schema": true, "publish_site": true, "rollback_site": true, "apply_site_source_plan": true}
 	for _, name := range deployToolNames {
 		tool := listed[name]
@@ -175,6 +176,12 @@ var routeCases = []routeCase{
 	{"publish_site", map[string]any{"draft": "d-1"}, "POST", stagingDeploy + "/site/publish", `{"draft":"d-1"}`},
 	{"rollback_site", map[string]any{"to": "dep-1"}, "POST", stagingDeploy + "/site/rollback", `{"to":"dep-1"}`},
 	{"rollback_site", map[string]any{}, "POST", stagingDeploy + "/site/rollback", `{}`},
+	{"get_project_settings", map[string]any{}, "GET", stagingDeploy + "/settings", ""},
+	{"update_project_setting", map[string]any{"section": "appMcp", "key": "enabled", "value": true}, "PUT", stagingDeploy + "/settings/appMcp/enabled", `{"value":true}`},
+	{"update_project_setting", map[string]any{"section": "publishing", "key": "draftVisibility", "value": []string{"admin", "editor"}}, "PUT", stagingDeploy + "/settings/publishing/draftVisibility", `{"value":["admin","editor"]}`},
+	{"update_project_setting", map[string]any{"section": "publishing", "key": "previewDefaultTtl", "value": 900}, "PUT", stagingDeploy + "/settings/publishing/previewDefaultTtl", `{"value":900}`},
+	{"update_project_setting", map[string]any{"section": "realtime", "key": "recheckSeconds", "value": 300}, "PUT", stagingDeploy + "/settings/realtime/recheckSeconds", `{"value":300}`},
+	{"update_project_setting", map[string]any{"section": "appMcp", "key": "limits", "value": map[string]any{"perUserInFlight": 2}}, "PUT", stagingDeploy + "/settings/appMcp/limits", `{"value":{"perUserInFlight":2}}`},
 	{"stage_site_source", map[string]any{"base": "empty", "files": []map[string]any{{"path": "index.astro", "content": "<h1>hi</h1>"}}, "remove": []string{"old.astro"}, "build": map[string]any{"framework": "astro", "packageManager": "pnpm", "buildCommand": "astro build", "outputDirectory": "dist", "spa": true}},
 		"POST", stagingDeploy + "/site/source/stage",
 		`{"base":"empty","files":[{"path":"index.astro","content":"<h1>hi</h1>"}],"remove":["old.astro"],"build":{"framework":"astro","packageManager":"pnpm","buildCommand":"astro build","outputDirectory":"dist","spa":true}}`},

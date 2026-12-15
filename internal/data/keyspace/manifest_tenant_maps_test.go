@@ -131,3 +131,25 @@ func TestTenantConfigCarriesTheAppMCPEntry(t *testing.T) {
 		t.Fatalf("a tenant config with no mcp_app cleared the base entry: %+v", kept.MCPApp)
 	}
 }
+
+// Cloud syncs effective app MCP settings into the tenant config's full mcp_app entry, so every
+// setting arrives on the manifest, not only disabled operations.
+func TestTenantConfigCarriesTheFullEffectiveAppMCPEntry(t *testing.T) {
+	var tc TenantConfig
+	raw := `{"mcp_app":{"enabled":true,"name":"Acme Tasks","instructions":"Manage tasks.","consent_url":"https://app.example/consent","dynamic_registration":false,"limits":{"per_user_in_flight":3,"per_user_per_minute":90,"per_project_in_flight":12},"disabled_operations":{"Task":["delete"]},"models":[{"model":"Task","table":"task","operations":["read"],"fields":[]}]}}`
+	if err := json.Unmarshal([]byte(raw), &tc); err != nil {
+		t.Fatal(err)
+	}
+	base := &proxy.RouteManifest{Schema: "public"}
+	tc.mergeRoutingInto(base)
+	app := base.MCPApp
+	if app == nil || !app.Enabled || app.Name != "Acme Tasks" || app.Instructions != "Manage tasks." || app.ConsentURL != "https://app.example/consent" {
+		t.Fatalf("settings did not reach the manifest: %+v", app)
+	}
+	if app.DynamicRegistrationEnabled() || app.Limits == nil || app.Limits.PerUserPerMinute != 90 || app.Limits.PerProjectInFlight != 12 {
+		t.Fatalf("dynamic registration or limits did not reach the manifest: %+v", app)
+	}
+	if !app.Disabled("Task", "delete") || len(app.Models) != 1 {
+		t.Fatalf("exposure did not reach the manifest: %+v", app)
+	}
+}

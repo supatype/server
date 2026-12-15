@@ -140,6 +140,25 @@ func TestMCPAppRoundTrips(t *testing.T) {
 	}
 }
 
+func TestDynamicRegistrationDefaultsOnWhenAnEntryOmitsIt(t *testing.T) {
+	var m RouteManifest
+	if err := json.Unmarshal([]byte(`{"mcp_app":{"enabled":true,"models":[]}}`), &m); err != nil {
+		t.Fatal(err)
+	}
+	if !m.MCPApp.DynamicRegistrationEnabled() {
+		t.Error("an absent dynamic_registration must read as the default, true")
+	}
+	off := false
+	m.MCPApp.DynamicRegistration = &off
+	if m.MCPApp.DynamicRegistrationEnabled() {
+		t.Error("an explicit false dynamic_registration must read as off")
+	}
+	var absent AppMCP
+	if !absent.DynamicRegistrationEnabled() {
+		t.Error("an absent entry must read as the default, true")
+	}
+}
+
 func TestMCPAppLimitsAreReadAndAnsweredWithTheModels(t *testing.T) {
 	var m RouteManifest
 	src := `{"mcp_app":{"enabled":true,"models":[],"limits":{"per_user_in_flight":3,"per_project_in_flight":9}}}`

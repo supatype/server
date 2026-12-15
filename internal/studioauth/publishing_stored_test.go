@@ -37,6 +37,32 @@ func TestPublishingSettingsComeFromTheStoredCopyWhenThereIsNoFile(t *testing.T) 
 	}
 }
 
+// Cloud syncs the effective publishing settings into the stored admin config's publishing block.
+func TestStoredPublishingBlockCarriesEveryEffectiveSetting(t *testing.T) {
+	body := `{"publishing":{"draftVisibility":["owner","admin"],"previewDefaultTtl":120,"previewMaxRecordTtl":600,"previewMaxProjectTtl":300,"previewAllowProjectScope":false}}`
+	settings, err := storedConfig(body, nil).publishingSettings(context.Background())
+	if err != nil {
+		t.Fatalf("stored publishing block: %v", err)
+	}
+	if !settings.RoleSeesDrafts("owner") || settings.RoleSeesDrafts("editor") {
+		t.Errorf("draft visibility = %v", settings.DraftVisibility)
+	}
+	if settings.DefaultTTL != 120 || settings.MaxRecordTTL != 600 || settings.MaxProjectTTL != 300 || settings.AllowProjectScope {
+		t.Errorf("settings = %+v", settings)
+	}
+}
+
+func TestStoredPublishingBlockFromOlderCloudDefaultsMissingBounds(t *testing.T) {
+	body := `{"publishing":{"draftVisibility":["admin"]}}`
+	settings, err := storedConfig(body, nil).publishingSettings(context.Background())
+	if err != nil {
+		t.Fatalf("stored publishing block: %v", err)
+	}
+	if settings.DefaultTTL != defaultPreviewTTL || settings.MaxRecordTTL != defaultMaxRecordTTL || settings.MaxProjectTTL != defaultMaxProjectTTL || !settings.AllowProjectScope {
+		t.Errorf("defaults not applied: %+v", settings)
+	}
+}
+
 func TestRoleSeesDraftsFromTheStoredCopy(t *testing.T) {
 	c := storedConfig(storedPublishing, nil)
 	if !roleSeesDrafts(context.Background(), "editor", c) {

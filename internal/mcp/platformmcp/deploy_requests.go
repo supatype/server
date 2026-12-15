@@ -19,6 +19,8 @@ type deployRequest struct {
 	maxBody int
 	// long is a call that builds a plan, which compiles the source and may take most of a minute.
 	long bool
+	// before is a call that must succeed before this one, such as an owner unlock of a setting.
+	before *deployRequest
 }
 
 // targeted is an input that names a project and environment.

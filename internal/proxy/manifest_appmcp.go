@@ -31,6 +31,12 @@ type AppMCP struct {
 	Limits *AppMCPLimits `json:"limits,omitempty"`
 }
 
+// DynamicRegistrationEnabled reports whether dynamic client registration is on. An entry that says
+// nothing reads as the default, true, as the app MCP contract and the config both state it.
+func (a *AppMCP) DynamicRegistrationEnabled() bool {
+	return a == nil || a.DynamicRegistration == nil || *a.DynamicRegistration
+}
+
 // AppMCPLimits is `mcp_app.limits`. A key that is absent, or below 1, is the deployment default.
 type AppMCPLimits struct {
 	PerUserInFlight    int `json:"per_user_in_flight,omitempty"`

@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.23.3](https://github.com/supatype/server/compare/v2.23.2...v2.23.3) (2026-12-16)
+
+
+### Bug Fixes
+
+* **oauth:** accept loopback redirects on any port ([#225](https://github.com/supatype/server/issues/225)) ([9213fd3](https://github.com/supatype/server/commit/9213fd37d02bf54bf76e414097f5c9580b0c304a))
+
 ## [2.23.2](https://github.com/supatype/server/compare/v2.23.1...v2.23.2) (2026-12-15)
 
 

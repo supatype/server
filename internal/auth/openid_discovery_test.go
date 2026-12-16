@@ -60,7 +60,7 @@ func TestDiscoveryAdvertisesMCPScopes(t *testing.T) {
 	require.NotContains(t, models.SupportedOAuthScopes, models.ScopeMCPDeploy, "the shared list is not mutated")
 }
 
-func TestDiscoveryDoesNotAdvertiseClientIDMetadataDocuments(t *testing.T) {
+func TestDiscoveryAdvertisesClientIDMetadataDocuments(t *testing.T) {
 	cfg := &conf.GlobalConfiguration{}
 	cfg.JWT.Secret = "secret"
 	cfg.API.ExternalURL = "http://localhost:18474"
@@ -68,7 +68,7 @@ func TestDiscoveryDoesNotAdvertiseClientIDMetadataDocuments(t *testing.T) {
 
 	body, err := json.Marshal(buildOpenIDConfiguration(cfg))
 	require.NoError(t, err)
-	require.Contains(t, string(body), `"client_id_metadata_document_supported":false`)
+	require.Contains(t, string(body), `"client_id_metadata_document_supported":true`)
 }
 
 // RFC 9207: the metadata says the authorization response carries iss, so a client knows to check it.

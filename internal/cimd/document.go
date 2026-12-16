@@ -105,30 +105,45 @@ func ParseDocument(body []byte, clientIDURL string) (*Document, error) {
 }
 
 // checkAuthMembers enforces the draft's rules on secrets, authentication methods and keys. The server
-// authenticates a metadata-document client as a public client only.
+// authenticates a metadata-document client as a public client with "none" and PKCE, so the document
+// must permit "none". It may prefer a stronger method, as ChatGPT does with private_key_jwt, which
+// this server does not advertise and so does not use.
 func checkAuthMembers(raw *rawDocument, members map[string]json.RawMessage) error {
 	for _, k := range []string{"client_secret", "client_secret_expires_at"} {
 		if _, present := members[k]; present {
 			return invalid("client metadata must not contain " + k)
 		}
 	}
-	if m := raw.TokenEndpointAuthMethod; m != nil && *m != authMethodNone {
-		return invalid("client metadata token_endpoint_auth_method must be none")
-	}
-	if list := raw.TokenEndpointAuthMethods; len(list) > 0 {
-		for _, m := range list {
-			if slices.Contains(secretAuthMethods, m) {
-				return invalid("client metadata must not list " + m)
-			}
-		}
-		if !slices.Contains(list, authMethodNone) {
-			return invalid("client metadata token_endpoint_auth_methods_supported must include none")
-		}
+	if err := checkAuthMethod(raw); err != nil {
+		return err
 	}
 	if raw.JWKS != nil && raw.JWKSURI != nil {
 		return invalid("client metadata must not contain both jwks and jwks_uri")
 	}
 	return checkJWKS(raw.JWKS)
+}
+
+func checkAuthMethod(raw *rawDocument) error {
+	list := raw.TokenEndpointAuthMethods
+	for _, m := range list {
+		if slices.Contains(secretAuthMethods, m) {
+			return invalid("client metadata must not list " + m)
+		}
+	}
+	if len(list) > 0 && !slices.Contains(list, authMethodNone) {
+		return invalid("client metadata token_endpoint_auth_methods_supported must include none")
+	}
+	if raw.TokenEndpointAuthMethod == nil {
+		return nil
+	}
+	preferred := *raw.TokenEndpointAuthMethod
+	if slices.Contains(secretAuthMethods, preferred) {
+		return invalid("client metadata must not use " + preferred)
+	}
+	if preferred != authMethodNone && !slices.Contains(list, authMethodNone) {
+		return invalid("client metadata token_endpoint_auth_method must be none")
+	}
+	return nil
 }
 
 // checkJWKS refuses a key set that carries private key material.

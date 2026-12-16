@@ -34,6 +34,35 @@ func TestParseDocumentAccepts(t *testing.T) {
 	}
 }
 
+func TestParseDocumentAcceptsPreferredAuthMethodWhenNoneSupported(t *testing.T) {
+	body := doc(`"token_endpoint_auth_method":"private_key_jwt","token_endpoint_auth_methods_supported":["none","private_key_jwt"],"jwks_uri":"https://chatgpt.com/oauth/jwks.json","grant_types":["authorization_code","refresh_token","urn:ietf:params:oauth:grant-type:jwt-bearer"]`)
+	d, err := ParseDocument(body, testURL)
+	if err != nil {
+		t.Fatalf("rejected a document that permits public client auth: %v", err)
+	}
+	if d.TokenEndpointAuthMethod != authMethodNone {
+		t.Errorf("auth method = %q, want none", d.TokenEndpointAuthMethod)
+	}
+	if strings.Join(d.GrantTypes, ",") != "authorization_code,refresh_token" {
+		t.Errorf("grant types = %v", d.GrantTypes)
+	}
+}
+
+func TestParseDocumentAcceptsChatGPTMetadata(t *testing.T) {
+	const chatGPTURL = "https://chatgpt.com/oauth/client.json"
+	body := []byte(`{"client_id":"https://chatgpt.com/oauth/client.json","client_uri":"https://chatgpt.com/","redirect_uris":["https://chatgpt.com/connector_platform_oauth_redirect"],"client_name":"ChatGPT","logo_uri":"https://persistent.oaistatic.com/sonic/misc/openai-logo.png","token_endpoint_auth_method":"private_key_jwt","token_endpoint_auth_methods_supported":["none","private_key_jwt"],"grant_types":["authorization_code","refresh_token","urn:ietf:params:oauth:grant-type:jwt-bearer"],"response_types":["code"],"token_endpoint_auth_signing_alg":"RS256","jwks_uri":"https://chatgpt.com/oauth/jwks.json"}`)
+	d, err := ParseDocument(body, chatGPTURL)
+	if err != nil {
+		t.Fatalf("rejected ChatGPT metadata: %v", err)
+	}
+	if d.TokenEndpointAuthMethod != authMethodNone {
+		t.Errorf("auth method = %q, want none", d.TokenEndpointAuthMethod)
+	}
+	if !d.HasRedirectURI("https://chatgpt.com/connector_platform_oauth_redirect") {
+		t.Errorf("ChatGPT redirect URI was not kept")
+	}
+}
+
 func TestDocumentLoopbackRedirectAllowsAnyPort(t *testing.T) {
 	d, err := ParseDocument(doc(""), testURL)
 	if err != nil {
@@ -85,6 +114,7 @@ func TestParseDocumentRejects(t *testing.T) {
 		"secret post":             doc(`"token_endpoint_auth_method":"client_secret_post"`),
 		"secret jwt":              doc(`"token_endpoint_auth_method":"client_secret_jwt"`),
 		"private_key_jwt":         doc(`"token_endpoint_auth_method":"private_key_jwt"`),
+		"secret preferred":        doc(`"token_endpoint_auth_method":"client_secret_basic","token_endpoint_auth_methods_supported":["none"]`),
 		"methods lists secret":    doc(`"token_endpoint_auth_methods_supported":["client_secret_basic","none"]`),
 		"methods without none":    doc(`"token_endpoint_auth_methods_supported":["private_key_jwt"]`),
 		"jwks and jwks_uri":       doc(`"jwks":{"keys":[]},"jwks_uri":"https://a.example/jwks"`),

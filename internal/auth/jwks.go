@@ -115,6 +115,8 @@ func buildOpenIDConfiguration(config *conf.GlobalConfiguration) OpenIDConfigurat
 		idTokenAlgs = []string{"RS256", "HS256", "ES256"} // TODO :: should create this based on signing key config?
 	}
 
+	// Client ID metadata documents are accepted from clients that name themselves by URL (OpenCode),
+	// but not advertised, so clients that can fall back to dynamic registration use it.
 	response := OpenIDConfigurationResponse{
 		Issuer:                config.JWT.Issuer,
 		AuthorizationEndpoint: issuer + "/oauth/authorize",
@@ -130,7 +132,7 @@ func buildOpenIDConfiguration(config *conf.GlobalConfiguration) OpenIDConfigurat
 		IDTokenSigningAlgValuesSupported:           idTokenAlgs,
 		TokenEndpointAuthMethodsSupported:          []string{"client_secret_basic", "client_secret_post", "none"},
 		CodeChallengeMethodsSupported:              []string{"S256", "plain"},
-		ClientIDMetadataDocumentSupported:          true,
+		ClientIDMetadataDocumentSupported:          false,
 		AuthorizationResponseIssParameterSupported: true,
 		ScopesSupported:                            discoveryScopes(canSignIDTokens),
 

@@ -82,3 +82,30 @@ func ValidateSelfRegistered(uri string) error {
 	}
 	return nil
 }
+
+// Matches reports whether requested is an acceptable redirect for a registered URI. An exact string
+// match passes. For loopback URIs, RFC 8252 section 7.3 allows a native client to use any port at
+// request time, so the port is ignored when scheme, host, path and query are unchanged.
+func Matches(registered, requested string) bool {
+	if registered == requested {
+		return true
+	}
+	reg, err := url.Parse(registered)
+	if err != nil || !isLoopback(reg) {
+		return false
+	}
+	req, err := url.Parse(requested)
+	if err != nil || !isLoopback(req) {
+		return false
+	}
+	return reg.User == nil && req.User == nil &&
+		strings.EqualFold(reg.Scheme, req.Scheme) &&
+		strings.EqualFold(reg.Hostname(), req.Hostname()) &&
+		reg.EscapedPath() == req.EscapedPath() &&
+		reg.RawQuery == req.RawQuery && reg.Fragment == req.Fragment
+}
+
+func isLoopback(u *url.URL) bool {
+	host := strings.ToLower(u.Hostname())
+	return host == "localhost" || host == "127.0.0.1" || host == "::1"
+}

@@ -240,7 +240,13 @@ func sameHostHTTPS(s, clientIDURL string) string {
 	return s
 }
 
-// HasRedirectURI reports an exact match, as the draft requires.
+// HasRedirectURI reports an exact match, except that a loopback URI may use any port at request
+// time as RFC 8252 section 7.3 requires.
 func (d *Document) HasRedirectURI(uri string) bool {
-	return slices.Contains(d.RedirectURIs, uri)
+	for _, registered := range d.RedirectURIs {
+		if redirecturi.Matches(registered, uri) {
+			return true
+		}
+	}
+	return false
 }

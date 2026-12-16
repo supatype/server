@@ -14,6 +14,7 @@ import (
 	"github.com/supatype/server/internal/auth/shared"
 	"github.com/supatype/server/internal/auth/storage"
 	"github.com/supatype/server/internal/observability"
+	"github.com/supatype/server/internal/redirecturi"
 	"github.com/supatype/server/internal/utilities"
 )
 
@@ -560,10 +561,9 @@ func (s *Server) validateResourceParam(resource string) error {
 }
 
 func (s *Server) isValidRedirectURI(client *models.OAuthServerClient, redirectURI string) bool {
-	registeredURIs := client.GetRedirectURIs()
-	for _, registeredURI := range registeredURIs {
-		// exact string matching per OAuth2 spec
-		if registeredURI == redirectURI {
+	for _, registeredURI := range client.GetRedirectURIs() {
+		// Exact match, with the loopback any-port allowance RFC 8252 section 7.3 requires.
+		if redirecturi.Matches(registeredURI, redirectURI) {
 			return true
 		}
 	}

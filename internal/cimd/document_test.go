@@ -34,6 +34,16 @@ func TestParseDocumentAccepts(t *testing.T) {
 	}
 }
 
+func TestDocumentLoopbackRedirectAllowsAnyPort(t *testing.T) {
+	d, err := ParseDocument(doc(""), testURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !d.HasRedirectURI("http://127.0.0.1:65010/cb") || d.HasRedirectURI("http://127.0.0.1:65010/other") {
+		t.Errorf("loopback redirect matching is wrong")
+	}
+}
+
 func TestParseDocumentDefaults(t *testing.T) {
 	d, err := ParseDocument(doc(""), testURL)
 	if err != nil {

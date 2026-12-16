@@ -54,3 +54,27 @@ func TestValidateSelfRegistered(t *testing.T) {
 		}
 	}
 }
+
+func TestMatchesLoopbackAllowsAnyPort(t *testing.T) {
+	cases := []struct {
+		registered, requested string
+		ok                    bool
+	}{
+		{"https://app.example/cb", "https://app.example/cb", true},
+		{"https://app.example/cb", "https://app.example:8443/cb", false},
+		{"http://127.0.0.1/callback", "http://127.0.0.1:65010/callback", true},
+		{"http://127.0.0.1:33418/cb", "http://127.0.0.1:51234/cb", true},
+		{"http://localhost/callback", "http://localhost:4000/callback", true},
+		{"http://[::1]:3000/cb", "http://[::1]:4000/cb", true},
+		{"http://127.0.0.1/callback", "http://localhost:65010/callback", false},
+		{"http://127.0.0.1/callback", "http://127.0.0.1:65010/callback/", false},
+		{"http://127.0.0.1/callback", "http://127.0.0.1:65010/other", false},
+		{"http://127.0.0.1/callback?x=1", "http://127.0.0.1:65010/callback?x=2", false},
+		{"https://127.0.0.1/callback", "http://127.0.0.1:65010/callback", false},
+	}
+	for _, c := range cases {
+		if got := Matches(c.registered, c.requested); got != c.ok {
+			t.Errorf("Matches(%q, %q) = %v, want %v", c.registered, c.requested, got, c.ok)
+		}
+	}
+}

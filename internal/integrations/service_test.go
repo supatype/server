@@ -54,6 +54,7 @@ var stubRoutes = []struct {
 	serviceRole bool
 }{
 	{handoutPath, true},
+	{"/integrations/v1/connections/acme/reset", true},
 	{"/integrations/v1/events/replay", true},
 	{"/integrations/v1/first-copy", true},
 	{"/integrations/v1/first-copy/retry", true},

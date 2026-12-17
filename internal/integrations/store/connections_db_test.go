@@ -456,3 +456,28 @@ func TestStoringAConnectionAgainClearsTheKeySwapRecord(t *testing.T) {
 		t.Fatalf("stored swap = %+v, %v", got, err)
 	}
 }
+
+func TestResetConnectionClearsSecretsAndReportsWhetherARowChanged(t *testing.T) {
+	s := migratedStore(t)
+	ctx := context.Background()
+	put := putOne(t, s, "t1", "token-exchange", time.Now().Add(time.Hour))
+
+	changed, err := s.ResetConnection(ctx, "acme", "t1")
+	if err != nil || !changed {
+		t.Fatalf("first reset = %v, %v", changed, err)
+	}
+	got, err := s.GetConnection(ctx, "acme", "t1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.ID != put.ID || got.State != ConnectionRemoved || got.KeySealed != nil || got.RenewalSealed != nil || got.KeyExpiresAt != nil || got.RenewalExpiresAt != nil || got.KeyID != nil {
+		t.Errorf("reset row = %+v", got)
+	}
+	if changed, err := s.ResetConnection(ctx, "acme", "t1"); err != nil || changed {
+		t.Errorf("second reset = %v, %v; want false, nil", changed, err)
+	}
+	again := putOne(t, s, "t1", "token-exchange", time.Now().Add(time.Hour))
+	if again.ID != put.ID || again.State != ConnectionActive {
+		t.Errorf("sign-in after reset = %+v", again)
+	}
+}

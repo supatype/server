@@ -1,5 +1,13 @@
 # Changelog
 
+## [2.24.1](https://github.com/supatype/server/compare/v2.24.0...v2.24.1) (2026-12-17)
+
+
+### Bug Fixes
+
+* **integrations:** reconcile missing first-copy sync rows for existing connections ([6d1a608](https://github.com/supatype/server/commit/6d1a6084bcd843a89e96c673c20a0954c953a443))
+* **integrations:** trigger release for sync source reconciliation ([9892ff4](https://github.com/supatype/server/commit/9892ff44e56208ef0c3e5676fe7e0cc17205ff7c))
+
 ## [2.24.0](https://github.com/supatype/server/compare/v2.23.3...v2.24.0) (2026-12-17)
 
 

@@ -106,17 +106,19 @@ type copyRowState struct {
 // fakeSync is the sync_state table. A claim takes at most one due row per tenant and none for a tenant
 // that has a row running, as the real statement does.
 type fakeSync struct {
-	mu          gosync.Mutex
-	rows        []*copyRowState
-	now         time.Time
-	leader      bool
-	claimSizes  []int
-	ensured     [][]string
-	progress    []string
-	claimErr    error
-	ensureErr   error
-	progressErr error
-	writeErr    error
+	mu           gosync.Mutex
+	rows         []*copyRowState
+	now          time.Time
+	leader       bool
+	claimSizes   []int
+	ensured      [][]string
+	reconciled   [][]string
+	progress     []string
+	claimErr     error
+	ensureErr    error
+	reconcileErr error
+	progressErr  error
+	writeErr     error
 }
 
 func (f *fakeSync) add(integration, tenant, table, cursor string) *copyRowState {
@@ -156,6 +158,13 @@ func (f *fakeSync) EnsureSyncState(_ context.Context, integration, tenant string
 		}
 	}
 	return nil
+}
+
+func (f *fakeSync) EnsureMissingSyncState(_ context.Context, integration string, tables []string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.reconciled = append(f.reconciled, append([]string{integration}, tables...))
+	return f.reconcileErr
 }
 
 func (f *fakeSync) ClaimSync(_ context.Context, limit int, _ time.Duration) ([]store.SyncRow, error) {
@@ -833,6 +842,36 @@ func TestANewTenantGetsAFirstCopyOnlyForModelsThisServerCanCopy(t *testing.T) {
 	}
 	if !logged {
 		t.Error("a page style that is not built must be logged")
+	}
+}
+
+func TestTickReconcilesMissingSourcesForEveryConnectedTenant(t *testing.T) {
+	plain := listSource()
+	plain.FirstCopy = nil
+	rg := newCopyRig(copySet(map[string]spec.Source{
+		"orders": listSource(), "carts": listSource(), "notes": plain,
+	}))
+	rg.tick(t)
+	if len(rg.st.reconciled) != 1 || strings.Join(rg.st.reconciled[0], ",") != "acme,carts,orders" {
+		t.Errorf("reconciled = %v, want acme,carts,orders", rg.st.reconciled)
+	}
+}
+
+func TestAFailureToReconcileIsLoggedAndDoesNotEndTheTick(t *testing.T) {
+	rg := ordersRig(listSource())
+	rg.st.reconcileErr = errors.New("connections table locked")
+	rg.caller.reply = pagesReply(listBody(false, "", "a"))
+	row := rg.st.add("acme", testTenant, "orders", "")
+	rg.tick(t)
+	if row.status != store.SyncIdle {
+		t.Errorf("row = %s, want idle", row.status)
+	}
+	logged := false
+	for _, e := range rg.logs.AllEntries() {
+		logged = logged || (e.Message == "new sources could not be scheduled" && e.Data["status"] == "unrecorded")
+	}
+	if !logged {
+		t.Error("want the reconcile failure logged")
 	}
 }
 

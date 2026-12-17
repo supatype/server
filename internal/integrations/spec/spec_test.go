@@ -333,6 +333,25 @@ func equalJSON(a, b any) bool {
 	return string(x) == string(y)
 }
 
+func TestTheCSVFilterSplitsCommaSeparatedStrings(t *testing.T) {
+	doc := map[string]any{
+		"tags":  "sale, new ,, featured ",
+		"empty": "  ",
+		"none":  nil,
+	}
+	if got, ok := Get(doc, "tags|csv"); !ok || !equalJSON(got, []any{"sale", "new", "featured"}) {
+		t.Errorf("tags|csv = %v, %v", got, ok)
+	}
+	if got, ok := Get(doc, "empty|csv"); !ok || !equalJSON(got, []any{}) {
+		t.Errorf("empty|csv = %v, %v", got, ok)
+	}
+	for _, path := range []string{"none|csv", "missing|csv"} {
+		if got, ok := Get(doc, path); ok {
+			t.Errorf("Get(%q) = %v, want no value", path, got)
+		}
+	}
+}
+
 func TestTheTailFilterReadsThePartAfterTheLastSlash(t *testing.T) {
 	doc := map[string]any{
 		"gid":    "gid://acme/Account/1234",

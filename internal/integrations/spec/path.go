@@ -7,8 +7,9 @@ import (
 )
 
 // Get reads a value from decoded JSON (maps, slices, strings, numbers) by dotted path. A numeric
-// segment indexes an array. A path may end in a filter, "|host", "|lower" or "|tail", applied to a
-// string result. An empty path returns v itself. The second result is false when the path leads nowhere.
+// segment indexes an array. A path may end in a filter, "|host", "|lower", "|tail" or "|csv", applied
+// to a string result. "|csv" splits a comma-separated string into a JSON array of trimmed non-empty
+// strings. An empty path returns v itself. The second result is false when the path leads nowhere.
 func Get(v any, path string) (any, bool) {
 	path, filter, _ := strings.Cut(path, "|")
 	cur := v
@@ -54,6 +55,18 @@ func applyFilter(cur any, filter string) (any, bool) {
 		return hostOf(s)
 	case "tail":
 		return tailOf(s)
+	case "csv":
+		if strings.TrimSpace(s) == "" {
+			return []any{}, true
+		}
+		parts := strings.Split(s, ",")
+		out := make([]any, 0, len(parts))
+		for _, part := range parts {
+			if trimmed := strings.TrimSpace(part); trimmed != "" {
+				out = append(out, trimmed)
+			}
+		}
+		return out, true
 	}
 	return nil, false
 }

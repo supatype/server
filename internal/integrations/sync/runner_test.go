@@ -47,6 +47,23 @@ func copySet(sources map[string]spec.Source) *spec.Set {
 	}
 }
 
+// singleSource is orderSource as a first copy that reads one object from a single-object listing.
+func singleSource() spec.Source {
+	src := orderSource()
+	src.Children = nil
+	src.FirstCopy = &spec.Listing{
+		Request: spec.RequestSpec{Method: "GET", Path: "/account"},
+		Items:   "data.account",
+		Page:    spec.PageSpec{Style: spec.PageSingle},
+	}
+	return src
+}
+
+// singleBody is one order object at the single-object listing's items path.
+func singleBody(id string) string {
+	return fmt.Sprintf(`{"data":{"account":{"id":%q,"updated_at":"2026-12-01T00:00:00Z","total":5,"status":"open"}}}`, id)
+}
+
 // listBody is one page of orders: more says whether another follows, end is where it ends.
 func listBody(more bool, end string, ids ...string) string {
 	nodes := make([]string, len(ids))
@@ -297,6 +314,55 @@ func TestTheFirstCopyPagesThroughEveryPageAndSavesEachCursor(t *testing.T) {
 	}
 	if string(rg.caller.calls[2].req.Variables["after"]) != `"c2"` {
 		t.Errorf("third request = %+v", rg.caller.calls[2].req.Variables)
+	}
+}
+
+func TestASingleObjectFirstCopyFetchesOnceWithNoCursorAndSavesTheObject(t *testing.T) {
+	rg := ordersRig(singleSource())
+	rg.caller.reply = pagesReply(singleBody("a"))
+	row := rg.st.add("acme", testTenant, "orders", "stale")
+	rg.tick(t)
+	if row.status != store.SyncIdle || row.Cursor != "" {
+		t.Errorf("row = %s cursor %q, want idle with no cursor", row.status, row.Cursor)
+	}
+	if len(rg.caller.calls) != 1 {
+		t.Fatalf("calls = %d, want one", len(rg.caller.calls))
+	}
+	call := rg.caller.calls[0]
+	if len(call.req.Variables) != 0 || len(call.vars) != 0 {
+		t.Errorf("request variables = %v, placeholder vars = %v, want no cursor variable", call.req.Variables, call.vars)
+	}
+	if len(rg.st.progress) != 0 {
+		t.Errorf("cursors saved = %v, want none", rg.st.progress)
+	}
+	ins := inserts(rg.db)
+	if len(ins) != 1 || ins[0].args[1] != "a" || rg.db.commits != 1 {
+		t.Errorf("inserts = %d commits = %d %+v", len(ins), rg.db.commits, ins)
+	}
+}
+
+func TestASingleObjectFirstCopyRefusesAnAnswerWithoutAnObject(t *testing.T) {
+	for name, body := range map[string]string{
+		"missing":    `{"data":{}}`,
+		"wrong type": `{"data":{"account":[]}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			rg := ordersRig(singleSource())
+			rg.caller.reply = okBody(body)
+			row := rg.st.add("acme", testTenant, "orders", "")
+			rg.tick(t)
+			if row.status != store.SyncFailed || !strings.Contains(row.reason, "no list") || len(rg.caller.calls) != 1 || rg.db.commits != 0 {
+				t.Errorf("row = %s %q calls %d commits %d", row.status, row.reason, len(rg.caller.calls), rg.db.commits)
+			}
+		})
+	}
+}
+
+func TestANewTenantSchedulesASingleObjectFirstCopy(t *testing.T) {
+	rg := newCopyRig(copySet(map[string]spec.Source{"orders": singleSource()}))
+	rg.r.OnNewTenant(context.Background(), "acme", testTenant)
+	if len(rg.st.ensured) != 1 || strings.Join(rg.st.ensured[0], ",") != "orders" {
+		t.Errorf("ensured = %v, want orders", rg.st.ensured)
 	}
 }
 

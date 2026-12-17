@@ -67,14 +67,23 @@ func (r *Runner) followUps(src spec.Source) []followUp {
 	now := r.cfg.Now()
 	var out []followUp
 	if ch := src.Changes; ch != nil && r.built(src.Integration, ch.Style, spec.ChangesUpdatedSince) &&
-		r.built(src.Integration, ch.Page.Style, spec.PageGraphQLCursor) {
+		r.builtListing(src.Integration, store.PhaseChanges, ch.Page.Style) {
 		since := now.Add(-changesLookback).UTC().Format(time.RFC3339)
 		out = append(out, followUp{store.PhaseChanges, now.Add(r.cfg.ChangesEvery), since})
 	}
-	if fc := src.FirstCopy; fc != nil && r.built(src.Integration, fc.Page.Style, spec.PageGraphQLCursor) {
+	if fc := src.FirstCopy; fc != nil && r.builtListing(src.Integration, store.PhaseSweep, fc.Page.Style) {
 		out = append(out, followUp{store.PhaseSweep, now.Add(r.cfg.SweepEvery), ""})
 	}
 	return out
+}
+
+// builtListing says whether this server runs a listing page style for a phase, logging once when it
+// does not.
+func (r *Runner) builtListing(integration, phase, style string) bool {
+	if listingPageBuilt(phase, style) {
+		return true
+	}
+	return r.built(integration, style, spec.PageGraphQLCursor)
 }
 
 // built says whether a style is the one this server builds. A style that is not is logged once per

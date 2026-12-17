@@ -47,12 +47,16 @@ type Verify struct {
 
 // SignIn is how a user of an outside service signs in with a token that service issued.
 type SignIn struct {
-	Verify                 Verify            `json:"verify"`
-	Issuer                 string            `json:"issuer"`
-	Audience               Value             `json:"audience"`
-	Tenant                 string            `json:"tenant,omitempty"`
-	Subject                []string          `json:"subject"`
-	Claims                 map[string]string `json:"claims,omitempty"`
+	Verify   Verify            `json:"verify"`
+	Issuer   string            `json:"issuer"`
+	Audience Value             `json:"audience"`
+	Tenant   string            `json:"tenant,omitempty"`
+	Subject  []string          `json:"subject"`
+	Claims   map[string]string `json:"claims,omitempty"`
+	// FixedClaims maps app_metadata.<name> to a literal string written on every exchange, whatever
+	// the token carries. The values are the project's configuration, not token input, so role and
+	// roles may be set; a destination may not also appear in Claims.
+	FixedClaims            map[string]string `json:"fixedClaims,omitempty"`
 	SessionLifetimeSeconds int               `json:"sessionLifetimeSeconds"`
 	LeewaySeconds          int               `json:"leewaySeconds"`
 }

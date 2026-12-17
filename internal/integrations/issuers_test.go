@@ -62,6 +62,44 @@ func TestADefinitionBecomesAnIssuerEntry(t *testing.T) {
 	}
 }
 
+func TestFixedClaimsFollowTheDefinition(t *testing.T) {
+	it := definedIntegration([]string{"SIGNING"})
+	it.SignIn.FixedClaims = map[string]string{"app_metadata.role": "member"}
+	k, _ := issuerHook(it, mapSecrets{"SIGNING": currentSecret, "CLIENT_ID": "client-1"})
+	entries, unusable := k.TrustedIssuers()
+	if len(unusable) != 0 || len(entries) != 1 {
+		t.Fatalf("want one entry and none unusable, got %d and %v", len(entries), unusable)
+	}
+	if entries[0].FixedClaims["app_metadata.role"] != "member" {
+		t.Fatalf("fixed claims do not follow the definition: %+v", entries[0].FixedClaims)
+	}
+	entries[0].FixedClaims["app_metadata.role"] = "changed"
+	if it.SignIn.FixedClaims["app_metadata.role"] != "member" {
+		t.Error("a change to the entry reached the definition")
+	}
+}
+
+func TestABadFixedClaimIsUnusableAndLogsNoSecret(t *testing.T) {
+	cases := map[string]map[string]string{
+		"duplicates a mapped claim": {"app_metadata.account": "other"},
+		"reserved provider":         {"app_metadata.provider": "acme"},
+		"reserved tenant":           {"app_metadata.tenant": "acme.example.test"},
+		"user_metadata destination": {"user_metadata.plan": "pro"},
+		"empty value":               {"app_metadata.plan": ""},
+		"control character":         {"app_metadata.plan": "pro\n"},
+	}
+	for name, fixed := range cases {
+		it := definedIntegration([]string{"SIGNING"})
+		it.SignIn.FixedClaims = fixed
+		k, hook := issuerHook(it, mapSecrets{"SIGNING": currentSecret, "CLIENT_ID": "client-1"})
+		entries, unusable := k.TrustedIssuers()
+		if len(entries) != 0 || len(unusable) != 1 || unusable[0].Name != "acme" {
+			t.Fatalf("%s: want acme unusable, got %+v %v", name, entries, unusable)
+		}
+		assertNoSecretLogged(t, hook, 1)
+	}
+}
+
 func TestARotatingSecretGivesOneEntryPerValue(t *testing.T) {
 	k, _ := issuerHook(definedIntegration([]string{"SIGNING", "SIGNING_OLD"}),
 		mapSecrets{"SIGNING": currentSecret, "SIGNING_OLD": previousSecret, "CLIENT_ID": "client-1"})

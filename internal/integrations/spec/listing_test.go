@@ -25,6 +25,7 @@ func TestAFirstCopyWithAKnownPageStyleValidates(t *testing.T) {
 		{Style: PageGraphQLCursor, PageInfo: "data.page", Variable: "after"},
 		{Style: PageIDCursor, Param: "after"},
 		{Style: PageLinkHeader},
+		{Style: PageSingle},
 	} {
 		src := firstCopySource(func(l *Listing) { l.Page = page })
 		if err := src.Validate("orders"); err != nil {

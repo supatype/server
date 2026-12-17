@@ -15,10 +15,11 @@ type entry struct {
 	conf.TrustedTokenIssuer
 	issuerRe *regexp.Regexp
 	// tenantRe and tenantPath are set only when the entry names a tenant field.
-	tenantRe   *regexp.Regexp
-	tenantPath []string
-	subject    []subjectField
-	claims     []claimTarget
+	tenantRe    *regexp.Regexp
+	tenantPath  []string
+	subject     []subjectField
+	claims      []claimTarget
+	fixedClaims []fixedClaim
 }
 
 // subjectField is one field of the identity, in the order the entry lists them.
@@ -34,6 +35,13 @@ type claimTarget struct {
 	appMetadata bool
 	key         string
 	path        []string
+}
+
+// fixedClaim is one literal claim the entry writes to app_metadata on every exchange, whatever the
+// token carries. Its destination is validated as app_metadata.<key>, so only the key is kept.
+type fixedClaim struct {
+	key   string
+	value string
 }
 
 // compileEntry prepares one configured entry. An entry that does not compile is an error, never an
@@ -56,6 +64,10 @@ func compileEntry(src conf.TrustedTokenIssuer) (*entry, error) {
 	for target, source := range src.Claims {
 		area, key, _ := strings.Cut(target, ".")
 		e.claims = append(e.claims, claimTarget{appMetadata: area == "app_metadata", key: key, path: splitPath(source)})
+	}
+	for target, value := range src.FixedClaims {
+		_, key, _ := strings.Cut(target, ".")
+		e.fixedClaims = append(e.fixedClaims, fixedClaim{key: key, value: value})
 	}
 	return e, nil
 }

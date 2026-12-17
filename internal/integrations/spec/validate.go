@@ -23,23 +23,38 @@ var SignatureStyles = []string{"hmac-base64", "hmac-hex", "timestamp-hmac-hex"}
 
 // Names the compiled JSON may use. Kinds the server does not build yet still validate.
 var (
-	obtainKinds  = []string{"token-exchange", "oauth-code", "static"}
-	budgetStyles = []string{"body", "headers", "back-off"}
-	verifyAlgs   = []string{"HS256", "RS256", "ES256"}
-	pageStyles   = []string{PageGraphQLCursor, PageIDCursor, PageLinkHeader}
+	obtainKinds       = []string{"token-exchange", "oauth-code", "static"}
+	budgetStyles      = []string{"body", "headers", "back-off"}
+	verifyAlgs        = []string{"HS256", "RS256", "ES256"}
+	pageStyles        = []string{PageGraphQLCursor, PageIDCursor, PageLinkHeader, PageSingle}
+	changesPageStyles = []string{PageGraphQLCursor, PageIDCursor, PageLinkHeader}
 )
 
-// Page styles of a listing. Only the first is built; the others validate and are skipped with a log
-// line (contract section 0).
+// Page styles of a listing. graphql-cursor and single are built; the others validate and are
+// skipped with a log line (contract section 0).
 const (
 	PageGraphQLCursor = "graphql-cursor"
 	PageIDCursor      = "id-cursor"
 	PageLinkHeader    = "link-header"
+	// PageSingle reads one object at the items path once, with no page info and no cursor.
+	PageSingle = "single"
 )
 
-// validateListing checks the parts of a paged read the server relies on.
+// validateListing checks the parts of a first copy listing the server relies on.
 func validateListing(name string, req RequestSpec, items string, page PageSpec) error {
-	if !slices.Contains(pageStyles, page.Style) {
+	return validateListingStyles(name, req, items, page, pageStyles)
+}
+
+// validateChangesListing checks the parts of a changes listing the server relies on.
+func validateChangesListing(name string, req RequestSpec, items string, page PageSpec) error {
+	return validateListingStyles(name, req, items, page, changesPageStyles)
+}
+
+func validateListingStyles(name string, req RequestSpec, items string, page PageSpec, styles []string) error {
+	if !slices.Contains(styles, page.Style) {
+		if page.Style == PageSingle {
+			return fmt.Errorf("%s.page: single is only available for a first copy", name)
+		}
 		return fmt.Errorf("%s.page: unknown style %q", name, page.Style)
 	}
 	if req.Path == "" && req.GraphQL == "" {
@@ -361,7 +376,7 @@ func (ch *Changes) validate() error {
 	default:
 		return fmt.Errorf("changes: unknown style %q", ch.Style)
 	}
-	return validateListing("changes", ch.Request, ch.Items, ch.Page)
+	return validateChangesListing("changes", ch.Request, ch.Items, ch.Page)
 }
 
 func countSet(values ...string) int {

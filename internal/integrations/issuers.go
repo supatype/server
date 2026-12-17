@@ -60,7 +60,8 @@ func issuerEntries(it spec.Integration, secrets spec.Secrets) (conf.TrustedToken
 	base := conf.TrustedTokenIssuer{
 		Name: it.Name, Alg: s.Verify.Alg, JWKSURL: s.Verify.JWKSURL, Issuer: s.Issuer, Audience: audience,
 		Subject: slices.Clone(s.Subject), Tenant: s.Tenant, TenantPattern: it.TenantPattern,
-		Claims: maps.Clone(s.Claims), ClockSkewSeconds: s.LeewaySeconds, SessionLifetimeSeconds: s.SessionLifetimeSeconds,
+		Claims: maps.Clone(s.Claims), FixedClaims: maps.Clone(s.FixedClaims),
+		ClockSkewSeconds: s.LeewaySeconds, SessionLifetimeSeconds: s.SessionLifetimeSeconds,
 	}
 	if s.Verify.Secret == nil {
 		return conf.TrustedTokenIssuers{base}, nil

@@ -131,6 +131,22 @@ func (s *Store) HasConnection(ctx context.Context, integration, tenant string) (
 	return exists, nil
 }
 
+// ResetConnection marks an integration tenant's connection removed and clears its sealed secrets,
+// so the next token-exchange sign-in obtains and stores a fresh key. It reports whether a connection
+// existed and was not already removed.
+func (s *Store) ResetConnection(ctx context.Context, integration, tenant string) (bool, error) {
+	tag, err := s.pool.Exec(ctx,
+		`update integrations.connections set
+			state = $1, key_sealed = null, key_expires_at = null, renewal_sealed = null,
+			renewal_expires_at = null, key_id = null, key_swap = null, updated_at = now()
+		 where integration = $2 and tenant = $3 and state <> $1`,
+		ConnectionRemoved, integration, tenant)
+	if err != nil {
+		return false, fmt.Errorf("integrations store: reset connection: %w", err)
+	}
+	return tag.RowsAffected() > 0, nil
+}
+
 // PutConnection stores or replaces the key for an integration and tenant and returns the row. The row
 // is claimed first, so its id is settled before anything is sealed with it, and two callers racing on
 // a new pair end up sealing against the same row. A replaced row becomes active again.

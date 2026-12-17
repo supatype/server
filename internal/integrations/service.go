@@ -123,6 +123,7 @@ type Service struct {
 	reason     string
 	loggedHash string
 	store      *store.Store
+	resetConn  func(ctx context.Context, integration, tenant string) (bool, error)
 	manager    *connections.Manager
 	worker     eventWorker
 	syncer     syncWorker
@@ -252,6 +253,7 @@ func (s *Service) prepare(ctx context.Context) bool {
 	manager.WithOnConnected(syncer.OnNewTenant)
 	s.mu.Lock()
 	s.store = st
+	s.resetConn = st.ResetConnection
 	s.manager = manager
 	s.pacer = pacer
 	s.worker = s.buildWorker(st, pacer)
@@ -402,6 +404,7 @@ func (s *Service) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /events/v1/{integration}", s.eventsRoute())
 	mux.HandleFunc("POST /integrations/v1/connections/{integration}/key", s.handout)
+	mux.HandleFunc("POST /integrations/v1/connections/{integration}/reset", s.resetConnection)
 	mux.HandleFunc("POST /integrations/v1/events/replay", s.replay)
 	mux.HandleFunc("POST /integrations/v1/first-copy", s.firstCopy)
 	mux.HandleFunc("POST /integrations/v1/first-copy/retry", s.retryCopies)

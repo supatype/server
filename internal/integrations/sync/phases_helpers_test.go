@@ -140,6 +140,7 @@ func (f *fakePhases) add(phase, tenant, table, cursor string) *phaseRow {
 }
 
 func (f *fakePhases) EnsureSyncState(context.Context, string, string, []string) error { return nil }
+func (f *fakePhases) EnsureMissingSyncState(context.Context, string, []string) error  { return nil }
 func (f *fakePhases) ClaimSync(context.Context, int, time.Duration) ([]store.SyncRow, error) {
 	return nil, nil
 }

@@ -101,6 +101,35 @@ func TestEnsuringSyncStateInsertsDueRowsAndPullsAWaitingOneForward(t *testing.T)
 	}
 }
 
+func TestReconcilingSyncStateOnlyAddsMissingRowsForStoredConnections(t *testing.T) {
+	q := &syncQuerier{}
+	if err := reconcileSync(context.Background(), q, "acme", []string{"orders", "carts"}); err != nil {
+		t.Fatal(err)
+	}
+	sql := strings.ToLower(q.calls[0].sql)
+	for _, want := range []string{"from integrations.connections c", "cross join unnest($2::text[])", "c.integration = $1", "c.state <> 'removed'",
+		"on conflict (integration, tenant, source_table, phase) do nothing"} {
+		if !strings.Contains(sql, want) {
+			t.Errorf("reconcile SQL lacks %q", want)
+		}
+	}
+	for _, unwanted := range []string{"do update", "due_at = now()", "attempts = 0"} {
+		if strings.Contains(sql, unwanted) {
+			t.Errorf("reconcile SQL must leave existing rows alone, found %q", unwanted)
+		}
+	}
+	if q.calls[0].args[0] != "acme" {
+		t.Errorf("integration arg = %v", q.calls[0].args[0])
+	}
+	if tables := q.calls[0].args[1].([]string); len(tables) != 2 || tables[0] != "orders" || tables[1] != "carts" {
+		t.Errorf("tables arg = %v", q.calls[0].args[1])
+	}
+	q.execErr = errors.New("down")
+	if err := reconcileSync(context.Background(), q, "acme", nil); err == nil {
+		t.Error("want an error")
+	}
+}
+
 func TestClaimingSyncTakesOneDueRowPerTenantAndSkipsABusyTenant(t *testing.T) {
 	q := &syncQuerier{rows: [][]any{
 		{"acme", "t1", "orders", PhaseFirstCopy, "c4", 2},

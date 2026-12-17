@@ -38,6 +38,7 @@ const (
 // SyncStore is the sync_state table as the runner uses it. *store.Store is the real one.
 type SyncStore interface {
 	EnsureSyncState(ctx context.Context, integration, tenant string, tables []string) error
+	EnsureMissingSyncState(ctx context.Context, integration string, tables []string) error
 	ClaimSync(ctx context.Context, limit int, lease time.Duration) ([]store.SyncRow, error)
 	SaveSyncProgress(ctx context.Context, k store.SyncKey, cursor string) error
 	FinishSync(ctx context.Context, k store.SyncKey) error
@@ -165,9 +166,31 @@ func (r *Runner) copyTables(integration string) []string {
 // never two at once.
 func (r *Runner) Tick(ctx context.Context) (bool, error) {
 	return r.cfg.Store.WithLeader(ctx, func(ctx context.Context) error {
+		r.reconcileSources(ctx)
 		r.schedule(ctx)
 		return r.drain(ctx)
 	})
+}
+
+// reconcileSources gives every stored connection the first copy of any copyable model it has no sync
+// state for yet, so a model a push adds to an integration already connected is copied without waiting
+// for a new sign-in. It never fails the tick: a failure is logged and the next pass tries again.
+func (r *Runner) reconcileSources(ctx context.Context) {
+	seen := make(map[string]bool)
+	for _, src := range r.cfg.Set().Sources {
+		if seen[src.Integration] {
+			continue
+		}
+		seen[src.Integration] = true
+		tables := r.copyTables(src.Integration)
+		if len(tables) == 0 {
+			continue
+		}
+		if err := r.cfg.Store.EnsureMissingSyncState(ctx, src.Integration, tables); err != nil && ctx.Err() == nil {
+			r.cfg.Log.WithFields(logrus.Fields{"integration": src.Integration, "status": "unrecorded"}).
+				Error("new sources could not be scheduled")
+		}
+	}
 }
 
 // claim takes the due first copies, and with the room left the due periodic runs.

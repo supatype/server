@@ -47,6 +47,16 @@ const (
 		   set due_at = now(), attempts = 0, updated_at = now()
 		 where integrations.sync_state.status = 'due' and integrations.sync_state.due_at > now()`
 
+	// reconcileSyncSQL adds the first copy of each table for every connection of an integration that
+	// has no row yet. Existing rows keep their state, cursor and clock, so a deferred retry is not
+	// pulled forward and a finished copy is not repeated.
+	reconcileSyncSQL = `insert into integrations.sync_state (integration, tenant, source_table, phase)
+		select c.integration, c.tenant, t.source_table, 'first_copy'
+		  from integrations.connections c
+		  cross join unnest($2::text[]) as t(source_table)
+		 where c.integration = $1 and c.state <> 'removed'
+		on conflict (integration, tenant, source_table, phase) do nothing`
+
 	// claimTemplate picks the first due row of each tenant that has no sync running (of any phase), and
 	// marks it running. A running row not touched for a lease is a sync whose worker died: it is due
 	// again. Callers hold the leader lock, so no row locks are needed. {phase} is the filter on the
@@ -91,6 +101,20 @@ var (
 // EnsureSyncState makes the first copy of tables due now for a tenant that just got a connection.
 func (s *Store) EnsureSyncState(ctx context.Context, integration, tenant string, tables []string) error {
 	return ensureSync(ctx, s.pool, integration, tenant, tables)
+}
+
+// EnsureMissingSyncState inserts the first copy of each table for every stored connection of an
+// integration that has no row for it yet. Existing rows are left as they are, including their cursor,
+// backoff and finished state.
+func (s *Store) EnsureMissingSyncState(ctx context.Context, integration string, tables []string) error {
+	return reconcileSync(ctx, s.pool, integration, tables)
+}
+
+func reconcileSync(ctx context.Context, q querier, integration string, tables []string) error {
+	if _, err := q.Exec(ctx, reconcileSyncSQL, integration, tables); err != nil {
+		return fmt.Errorf("integrations store: reconcile sync state: %w", err)
+	}
+	return nil
 }
 
 func ensureSync(ctx context.Context, q querier, integration, tenant string, tables []string) error {

@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.24.0](https://github.com/supatype/server/compare/v2.23.3...v2.24.0) (2026-12-17)
+
+
+### Features
+
+* **integrations:** support fixed sign-in claims and single-object first copies ([f418906](https://github.com/supatype/server/commit/f41890692c765f4986fe44e46988344dc4bad751))
+
 ## [2.23.3](https://github.com/supatype/server/compare/v2.23.2...v2.23.3) (2026-12-16)
 
 

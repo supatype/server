@@ -1,5 +1,13 @@
 # Changelog
 
+## [2.25.0](https://github.com/supatype/server/compare/v2.24.1...v2.25.0) (2026-12-17)
+
+
+### Features
+
+* **integrations:** add connection reset API ([904c48b](https://github.com/supatype/server/commit/904c48bb961b56f990447f31ea46d599527e8f99))
+* **integrations:** add connection reset API ([e3e29ba](https://github.com/supatype/server/commit/e3e29ba9856cc08bb9f6b7b9d71ad072cc22315e))
+
 ## [2.24.1](https://github.com/supatype/server/compare/v2.24.0...v2.24.1) (2026-12-17)
 
 

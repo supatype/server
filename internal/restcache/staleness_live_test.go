@@ -189,3 +189,85 @@ func TestLiveAWriteToATableAPolicyReadsLeavesNoStaleAnswer(t *testing.T) {
 		t.Errorf("statuses = %s, %s, %s; want MISS, HIT, MISS", s1, s2, s3)
 	}
 }
+
+// PostgREST joins through a junction table that select= never names, so a write to the junction alone
+// changes the answer.
+func TestLiveAWriteToAJunctionTableLeavesNoStaleAnswer(t *testing.T) {
+	fx := liveEnv(t)
+	post, tag, junction, probe := uniqueName("rcl_post"), uniqueName("rcl_tag"), uniqueName("rcl_pt"), uniqueName("rcl_probe")
+	fx.exec(t, "create table "+post+" (id int primary key)")
+	fx.exec(t, "create table "+tag+" (id int primary key, name text)")
+	fx.exec(t, "create table "+junction+" (post_id int references "+post+"(id), tag_id int references "+tag+"(id), primary key (post_id, tag_id))")
+	fx.exec(t, "create table "+probe+" (id int primary key)")
+	fx.exec(t, "insert into "+post+" values (1)")
+	fx.exec(t, "insert into "+tag+" values (1, 'red'), (2, 'blue')")
+	fx.exec(t, "insert into "+junction+" values (1, 1)")
+	t.Cleanup(func() {
+		for _, tbl := range []string{junction, post, tag, probe} {
+			fx.exec(t, "drop table if exists "+tbl)
+		}
+	})
+	query := func(req *http.Request) string {
+		if strings.HasPrefix(req.URL.Path, "/"+post) {
+			return "select p.id, (select json_agg(t.name) from " + junction + " j join " + tag + " t on t.id = j.tag_id where j.post_id = p.id) as tags from " + post + " p"
+		}
+		return pathQuery(req)
+	}
+	p := newPipeline(t, fx, query, post, tag, probe)
+	ctx, stop := context.WithCancel(context.Background())
+	t.Cleanup(stop)
+	fx.pub.heartbeat(ctx)
+	waitLive(t, p, "/"+probe)
+	get := p.get("/" + post + "?select=*," + tag + "(*)")
+
+	s1, _ := get()
+	s2, _ := get()
+	fx.exec(t, "insert into "+junction+" values (1, 2)")
+	fx.pub.publish("public." + junction)
+	s3, b3 := eventually(t, 3*time.Second, get, "blue")
+
+	if !strings.Contains(b3, "blue") {
+		t.Fatalf("a write to the junction table left a stale answer: statuses %s, %s, %s; body %s", s1, s2, s3, b3)
+	}
+}
+
+// A select item that is not a column is a computed field, a function of the row that can read anything.
+func TestLiveAComputedFieldIsNotCachedOnTheStrengthOfItsOwnTable(t *testing.T) {
+	fx := liveEnv(t)
+	person, other, probe := uniqueName("rcl_person"), uniqueName("rcl_other"), uniqueName("rcl_probe")
+	fx.exec(t, "create table "+person+" (id int primary key)")
+	fx.exec(t, "create table "+other+" (id int primary key, name text)")
+	fx.exec(t, "create table "+probe+" (id int primary key)")
+	fx.exec(t, "insert into "+person+" values (1)")
+	fx.exec(t, "insert into "+other+" values (1, 'before')")
+	fn := uniqueName("full_name")
+	fx.exec(t, "create function public."+fn+"(r "+person+") returns text language sql stable as $$ select name from "+other+" where id = 1 $$")
+	t.Cleanup(func() {
+		fx.exec(t, "drop function if exists public."+fn+"("+person+")")
+		for _, tbl := range []string{person, other, probe} {
+			fx.exec(t, "drop table if exists "+tbl)
+		}
+	})
+	query := func(req *http.Request) string {
+		if req.URL.Path == "/"+person {
+			return "select id, (select name from " + other + " where id = 1) as " + fn + " from " + person
+		}
+		return pathQuery(req)
+	}
+	p := newPipeline(t, fx, query, person, other, probe)
+	ctx, stop := context.WithCancel(context.Background())
+	t.Cleanup(stop)
+	fx.pub.heartbeat(ctx)
+	waitLive(t, p, "/"+probe)
+	get := p.get("/" + person + "?select=id," + fn)
+
+	s1, _ := get()
+	s2, _ := get()
+	fx.exec(t, "update "+other+" set name = 'after' where id = 1")
+	fx.pub.publish("public." + other)
+	s3, b3 := eventually(t, 3*time.Second, get, "after")
+
+	if !strings.Contains(b3, "after") {
+		t.Fatalf("a computed field read another table and its write left a stale answer: statuses %s, %s, %s; body %s", s1, s2, s3, b3)
+	}
+}

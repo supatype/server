@@ -845,3 +845,26 @@ func assertNeverCached(t *testing.T, name, authorization string) {
 		t.Errorf("%s: upstream calls %d, keys %v: want every request upstream and nothing kept", name, next.calls, cache.Keys())
 	}
 }
+
+// A client may name another schema with Accept-Profile, and PostgREST then answers from it, while the
+// key says the resolved schema. Sharing an entry between the two would serve one schema's rows as the
+// other's.
+func TestARequestForAnotherProfileIsNotCached(t *testing.T) {
+	cache, next := keyspacetest.New(), &upstream{}
+	d := deps(cache, staticStore{cfg: cachingConfig(false)})
+	for _, header := range []string{"Accept-Profile", "Content-Profile"} {
+		req := request("/posts", "max-age=30")
+		req.Header.Set(header, "other")
+		first := serve(d, next, req)
+		second := serve(d, next, req)
+		if first.Header().Get(statusHeader) != "BYPASS" || second.Header().Get(statusHeader) != "BYPASS" {
+			t.Errorf("%s: statuses %q, %q; want BYPASS for both", header,
+				first.Header().Get(statusHeader), second.Header().Get(statusHeader))
+		}
+	}
+	same := request("/posts", "max-age=30")
+	same.Header.Set("Accept-Profile", "public")
+	if got := serve(d, next, same).Header().Get(statusHeader); got != "MISS" {
+		t.Errorf("a profile equal to the resolved schema = %q, want MISS", got)
+	}
+}

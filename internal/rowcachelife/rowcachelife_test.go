@@ -51,6 +51,7 @@ type database struct {
 	mu         sync.Mutex
 	registered map[string]bool
 	asked      [][]string
+	schemas    []string
 }
 
 func newDatabase() *database { return &database{registered: map[string]bool{}} }
@@ -61,10 +62,12 @@ func (d *database) Query(_ context.Context, sql string, args ...any) (pgx.Rows, 
 	switch {
 	case strings.Contains(sql, "unnest"):
 		tables := append([]string(nil), args[1].([]string)...)
+		schema := args[0].(string)
 		d.asked = append(d.asked, tables)
+		d.schemas = append(d.schemas, schema)
 		var out [][]any
 		for _, t := range tables {
-			out = append(out, []any{t, "public." + t, true})
+			out = append(out, []any{t, schema + "." + t, true})
 		}
 		return &rows{data: out}, nil
 	case strings.Contains(sql, "rowcache_reg r"):
@@ -94,6 +97,15 @@ func (d *database) registeredTables() []string {
 	return out
 }
 
+func (d *database) lastSchema() string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if len(d.schemas) == 0 {
+		return ""
+	}
+	return d.schemas[len(d.schemas)-1]
+}
+
 func (d *database) lastAsked() []string {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -106,9 +118,16 @@ func (d *database) lastAsked() []string {
 // ─── a manifest holder that behaves like the gateway's ───────────────────────
 
 type holder struct {
-	mu    sync.Mutex
-	m     *proxy.RouteManifest
-	hooks []func()
+	mu       sync.Mutex
+	m        *proxy.RouteManifest
+	hooks    []func()
+	notReady bool
+}
+
+func (h *holder) Ready() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return !h.notReady
 }
 
 func (h *holder) OnInstalled(fn func()) { h.mu.Lock(); h.hooks = append(h.hooks, fn); h.mu.Unlock() }
@@ -263,4 +282,54 @@ func TestTheExplicitReconcileReportsAManifestItCannotRead(t *testing.T) {
 	if _, err := lc.ReconcileNow(context.Background()); err == nil {
 		t.Error("an unreadable manifest was reported as success")
 	}
+}
+
+// The REST path serves the schema the stored configuration overrides to, else the manifest's. Registering
+// in another schema registers tables nobody reads.
+func TestTablesAreRegisteredInTheSchemaTheRESTPathServes(t *testing.T) {
+	for _, c := range []struct {
+		name, manifest, stored, want string
+	}{
+		{"the manifest's schema when nothing overrides it", "app", "public", "app"},
+		{"the stored override when it is not the default", "app", "custom", "custom"},
+		{"public when neither says", "", "", "public"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			db := newDatabase()
+			m := declaring("company")
+			m.Schema = c.manifest
+			h := &holder{m: m}
+			lc := New(Config{
+				Manifests: h, DB: func() rowcache.DB { return db },
+				Schema: func() string { return c.stored }, Every: time.Hour,
+			}, false, true)
+			start(t, lc)
+			eventually(t, "a pass", func() bool { return db.lastSchema() != "" })
+			if got := db.lastSchema(); got != c.want {
+				t.Errorf("registered in schema %q, want %q", got, c.want)
+			}
+		})
+	}
+}
+
+// A managed gateway whose keyspace is down at boot holds only the file manifest, which may declare
+// nothing. Reconciling against it would unregister every table.
+func TestNothingIsReconciledBeforeTheMergedManifestHasInstalled(t *testing.T) {
+	db := newDatabase()
+	db.registered["public.company"] = true
+	h := &holder{m: declaring(), notReady: true}
+	start(t, lifecycleFor(h, db, ""))
+
+	time.Sleep(150 * time.Millisecond)
+	if got := strings.Join(db.registeredTables(), ","); got != "company" {
+		t.Fatalf("registrations = %q: a pass ran against the unmerged manifest and unregistered them", got)
+	}
+
+	h.mu.Lock()
+	h.notReady = false
+	h.mu.Unlock()
+	h.Install(declaring("job_post"))
+	eventually(t, "the merged manifest to be reconciled", func() bool {
+		return strings.Join(db.registeredTables(), ",") == "job_post"
+	})
 }

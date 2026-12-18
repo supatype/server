@@ -137,6 +137,10 @@ func (r *redialing) Subscribe(ctx context.Context, channel string, onSubscribed,
 	return r.client().Subscribe(ctx, channel, onSubscribed, onMessage)
 }
 
+func (r *redialing) SubscribeMessages(ctx context.Context, channel string, onSubscribed func(), onMessage func(payload string)) error {
+	return r.client().SubscribeMessages(ctx, channel, onSubscribed, onMessage)
+}
+
 // Close stops the redial, waits for a dial in progress to finish, and closes what it connected.
 func (r *redialing) Close() {
 	r.stopped.Do(func() {

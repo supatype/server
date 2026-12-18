@@ -54,6 +54,9 @@ type Client interface {
 	// runs for every message and must not block. Returns the error that ended the subscription; a
 	// cancelled ctx returns ctx.Err().
 	Subscribe(ctx context.Context, channel string, onSubscribed, onMessage func()) error
+	// SubscribeMessages is Subscribe for a listener that needs what was published: onMessage is
+	// given each message's payload, and must not block.
+	SubscribeMessages(ctx context.Context, channel string, onSubscribed func(), onMessage func(payload string)) error
 	Close()
 }
 
@@ -98,6 +101,10 @@ func (u unavailableClient) AddToExpiringSet(context.Context, string, string, tim
 }
 
 func (u unavailableClient) Subscribe(context.Context, string, func(), func()) error {
+	return u.err
+}
+
+func (u unavailableClient) SubscribeMessages(context.Context, string, func(), func(string)) error {
 	return u.err
 }
 

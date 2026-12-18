@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/sirupsen/logrus"
@@ -14,6 +15,7 @@ import (
 	"github.com/supatype/server/internal/data/keyspace"
 	"github.com/supatype/server/internal/proxy"
 	"github.com/supatype/server/internal/studioctx"
+	"github.com/supatype/server/internal/tablefeed"
 )
 
 // statusHeader tells the caller what the cache did: HIT, MISS, or BYPASS when
@@ -73,7 +75,7 @@ type Invalidation interface {
 	// Dependencies is the part of the cache key for an answer read from these tables of schema. When
 	// the answer must not come from, or go to, the cache it returns an empty part and the reason.
 	// It must answer from memory: it runs on every cacheable request, hits included.
-	Dependencies(schema string, tables []string) (part, reason string)
+	Dependencies(schema string, read tablefeed.Read) (part, reason string)
 }
 
 // declaredCache is this request's ceiling, or nil when there is none to read.
@@ -230,7 +232,8 @@ func (d Deps) planFor(req *http.Request) (p plan, cacheable, bypassed bool) {
 
 // dependencyPart is the part of the key that changes when a table the answer was read from changes.
 //
-// The tables are the one in the path and every one the select embeds. A path that names no table
+// What is read is the path's table, every table the select embeds, and every column name used. A request for
+// a profile other than the one the key is for is answered from another schema. A path that names no table
 // (an rpc call, whose body can read anything) or a select that cannot be read is not cacheable.
 func (d Deps) dependencyPart(req *http.Request, schema, table string) (part, reason string) {
 	if d.Invalidation == nil {
@@ -239,11 +242,16 @@ func (d Deps) dependencyPart(req *http.Request, schema, table string) (part, rea
 	if table == "" {
 		return "", ReasonSelectNotCacheable
 	}
-	embedded, ok := EmbeddedTables(req.URL.RawQuery)
+	for _, h := range []string{"Accept-Profile", "Content-Profile"} {
+		if p := strings.TrimSpace(req.Header.Get(h)); p != "" && p != schema {
+			return "", ReasonProfileMismatch
+		}
+	}
+	read, ok := ReadOf(table, req.URL.RawQuery)
 	if !ok {
 		return "", ReasonSelectNotCacheable
 	}
-	return d.Invalidation.Dependencies(schema, append(embedded, table))
+	return d.Invalidation.Dependencies(schema, read)
 }
 
 // publicScope decides whether one cache entry may be shared across callers.

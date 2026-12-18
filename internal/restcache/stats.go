@@ -59,6 +59,13 @@ const (
 	// ReasonInvalidationUnknownTable is a table the server has no record of as a base table (a view,
 	// a function result, or one created since it last looked).
 	ReasonInvalidationUnknownTable = tablefeed.ReasonUnknownTable
+	// ReasonInvalidationUnresolvedRelationship is an embed with no direct foreign key to its parent.
+	ReasonInvalidationUnresolvedRelationship = tablefeed.ReasonUnresolvedRelationship
+	// ReasonInvalidationUnknownColumn is a name that is not a column of its table: a computed field.
+	ReasonInvalidationUnknownColumn = tablefeed.ReasonUnknownColumn
+	// ReasonProfileMismatch is a request naming a schema other than the one resolved for it, with
+	// Accept-Profile or Content-Profile.
+	ReasonProfileMismatch = "profile_mismatch"
 )
 
 // The caps that keep the counter's memory bounded.

@@ -4,6 +4,8 @@ import (
 	"net/url"
 	"sort"
 	"strings"
+
+	"github.com/supatype/server/internal/tablefeed"
 )
 
 // maxEmbedDepth bounds how deep a select= is followed. PostgREST has no limit of its own, and a
@@ -14,6 +16,14 @@ const maxEmbedDepth = 8
 // like an embed and read no other table.
 var aggregates = map[string]bool{"sum": true, "avg": true, "max": true, "min": true, "count": true}
 
+// node is one level of a select: a table, the name it is embedded under, and what is read from it.
+type node struct {
+	table, alias string
+	hints        []string
+	children     []*node
+	cols         []string
+}
+
 // EmbeddedTables returns the tables a request reads through select= embedding, sorted and without
 // repeats. A select is read as PostgREST reads it: `name(...)` embeds a table, `alias:name(...)` embeds
 // it under another name, `name!hint(...)` and `name!inner(...)` pick the relationship and the join, and
@@ -23,16 +33,19 @@ var aggregates = map[string]bool{"sum": true, "avg": true, "max": true, "min": t
 // empty item, a name with anything but letters, digits and underscores. Such a request must not be
 // cached, because a table missed here is a table whose writes would never clear the answer.
 func EmbeddedTables(rawQuery string) (tables []string, ok bool) {
-	values, err := url.ParseQuery(rawQuery)
-	if err != nil {
+	root, ok := parseSelects(rawQuery, "")
+	if !ok {
 		return nil, false
 	}
 	set := map[string]bool{}
-	for _, list := range values["select"] {
-		if !collectEmbeds(list, 0, set) {
-			return nil, false
+	var walk func(n *node)
+	walk = func(n *node) {
+		for _, c := range n.children {
+			set[c.table] = true
+			walk(c)
 		}
 	}
+	walk(root)
 	tables = make([]string, 0, len(set))
 	for t := range set {
 		tables = append(tables, t)
@@ -41,8 +54,53 @@ func EmbeddedTables(rawQuery string) (tables []string, ok bool) {
 	return tables, true
 }
 
-// collectEmbeds reads one select list into set.
-func collectEmbeds(list string, depth int, set map[string]bool) bool {
+// ReadOf is everything a GET reads that the request itself names: the tables it embeds, and every column
+// name in its select, filters and ordering. ok is false when any of it cannot be read with certainty.
+func ReadOf(table, rawQuery string) (tablefeed.Read, bool) {
+	root, ok := parseSelects(rawQuery, table)
+	if !ok {
+		return tablefeed.Read{}, false
+	}
+	values, err := url.ParseQuery(rawQuery)
+	if err != nil {
+		return tablefeed.Read{}, false
+	}
+	read := tablefeed.Read{Table: table}
+	flatten(root, &read)
+	uses, ok := filterColumns(root, values)
+	if !ok {
+		return tablefeed.Read{}, false
+	}
+	read.Columns = append(read.Columns, uses...)
+	return read, true
+}
+
+func flatten(n *node, r *tablefeed.Read) {
+	for _, c := range n.cols {
+		r.Columns = append(r.Columns, tablefeed.ColumnUse{Table: n.table, Name: c})
+	}
+	for _, c := range n.children {
+		r.Embeds = append(r.Embeds, tablefeed.Embed{Parent: n.table, Table: c.table, Hints: c.hints})
+		flatten(c, r)
+	}
+}
+
+func parseSelects(rawQuery, table string) (*node, bool) {
+	values, err := url.ParseQuery(rawQuery)
+	if err != nil {
+		return nil, false
+	}
+	root := &node{table: table}
+	for _, list := range values["select"] {
+		if !collectEmbeds(list, 0, root) {
+			return nil, false
+		}
+	}
+	return root, true
+}
+
+// collectEmbeds reads one select list into parent.
+func collectEmbeds(list string, depth int, parent *node) bool {
 	if depth > maxEmbedDepth {
 		return false
 	}
@@ -54,7 +112,7 @@ func collectEmbeds(list string, depth int, set map[string]bool) bool {
 		return false
 	}
 	for _, item := range items {
-		if !collectItem(strings.TrimSpace(item), depth, set) {
+		if !collectItem(strings.TrimSpace(item), depth, parent) {
 			return false
 		}
 	}
@@ -91,32 +149,59 @@ func splitTopLevel(list string) ([]string, bool) {
 }
 
 // collectItem reads one item of a select list: a column, an aggregate, or an embed.
-func collectItem(item string, depth int, set map[string]bool) bool {
+func collectItem(item string, depth int, parent *node) bool {
 	if item == "" {
 		return false
 	}
 	open := strings.IndexByte(item, '(')
 	if open < 0 {
-		return !strings.ContainsAny(item, ")")
+		return !strings.ContainsAny(item, ")") && addColumn(parent, stripAlias(item))
 	}
 	closeAt := matchingClose(item, open)
 	if closeAt < 0 {
 		return false
 	}
 	head, inner, tail := item[:open], item[open+1:closeAt], item[closeAt+1:]
-	head = stripAlias(head)
+	alias, head := splitAlias(head)
 	if inner == "" && isAggregate(head) {
-		return tail == "" || strings.HasPrefix(tail, "::")
+		if tail != "" && !strings.HasPrefix(tail, "::") {
+			return false
+		}
+		if head == "count" {
+			return true
+		}
+		return addColumn(parent, head[:strings.LastIndexByte(head, '.')])
 	}
 	if tail != "" {
 		return false
 	}
-	name, ok := embedName(head)
+	name, hints, ok := embedName(head)
 	if !ok {
 		return false
 	}
-	set[name] = true
-	return collectEmbeds(inner, depth+1, set)
+	child := &node{table: name, alias: alias, hints: hints}
+	parent.children = append(parent.children, child)
+	return collectEmbeds(inner, depth+1, child)
+}
+
+// addColumn records a name read from a table. The cast and the json path are not part of the name.
+func addColumn(n *node, raw string) bool {
+	name := cutAt(cutAt(raw, "::"), "->")
+	if name == "*" {
+		return true
+	}
+	if !plainIdent(name) {
+		return false
+	}
+	n.cols = append(n.cols, name)
+	return true
+}
+
+func cutAt(s, sep string) string {
+	if i := strings.Index(s, sep); i >= 0 {
+		return s[:i]
+	}
+	return s
 }
 
 // matchingClose is the index of the bracket that closes the one at open, or -1.
@@ -136,18 +221,23 @@ func matchingClose(s string, open int) int {
 	return -1
 }
 
-// stripAlias removes `alias:` from the front of a name. A `::` is a cast, not an alias.
-func stripAlias(head string) string {
+// splitAlias separates `alias:` from the front of a name. A `::` is a cast, not an alias.
+func splitAlias(head string) (alias, rest string) {
 	for i := 0; i < len(head); i++ {
 		if head[i] != ':' {
 			continue
 		}
 		if i+1 < len(head) && head[i+1] == ':' {
-			return head
+			return "", head
 		}
-		return head[i+1:]
+		return strings.TrimSpace(head[:i]), head[i+1:]
 	}
-	return head
+	return "", head
+}
+
+func stripAlias(head string) string {
+	_, rest := splitAlias(head)
+	return rest
 }
 
 // isAggregate reports whether head is `count` or ends in `.sum`, `.avg` and the like.
@@ -159,17 +249,20 @@ func isAggregate(head string) bool {
 	return dot > 0 && aggregates[head[dot+1:]]
 }
 
-// embedName is the table a head embeds: it drops a `...` spread and any `!hint` or `!inner`, and
-// accepts only a plain identifier.
-func embedName(head string) (string, bool) {
+// embedName is the table a head embeds and the hints after it: it drops a `...` spread and accepts only
+// plain identifiers.
+func embedName(head string) (name string, hints []string, ok bool) {
 	head = strings.TrimPrefix(strings.TrimSpace(head), "...")
 	parts := strings.Split(head, "!")
 	for _, p := range parts {
 		if !plainIdent(p) {
-			return "", false
+			return "", nil, false
 		}
 	}
-	return parts[0], true
+	if len(parts) == 1 {
+		return parts[0], nil, true
+	}
+	return parts[0], parts[1:], true
 }
 
 func plainIdent(s string) bool {

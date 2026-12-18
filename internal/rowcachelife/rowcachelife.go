@@ -6,6 +6,11 @@
 // that a write to one of them clears the answers that depended on it (tablefeed.Tracker). Both need the
 // project's own database, so neither runs on the shared multi-tenant gateway, which has none.
 //
+// A policy, foreign key or column changed by hand outside a push is not announced by anything the server
+// hears. It is noticed by comparing a fingerprint of the catalogue every few seconds (Config.PolicyCheckEvery),
+// so until then, a window of that length, an answer keyed without the new dependency can outlive a write to the
+// table a new policy reads. A push goes through a manifest install, which reads at once.
+//
 // It is a package of its own, and takes the manifest holder as an interface, so that what it does when a
 // manifest goes live can be tested without a gateway.
 package rowcachelife
@@ -17,6 +22,7 @@ import (
 	"time"
 
 	"github.com/sirupsen/logrus"
+	"github.com/supatype/server/internal/apiconfig"
 	"github.com/supatype/server/internal/cacheceiling"
 	"github.com/supatype/server/internal/proxy"
 	"github.com/supatype/server/internal/rowcache"
@@ -25,6 +31,9 @@ import (
 
 // policyRefreshTimeout bounds one read of the policy catalogue.
 const policyRefreshTimeout = 30 * time.Second
+
+// defaultPolicyCheck is how often the catalogue fingerprint is compared.
+const defaultPolicyCheck = 10 * time.Second
 
 // ErrManifest is why an explicit reconcile could not re-read the manifest.
 var ErrManifest = errors.New("the route manifest could not be re-read")
@@ -37,6 +46,10 @@ type Manifests interface {
 	Served() *proxy.RouteManifest
 	// ReloadFile re-reads the manifest file and applies it.
 	ReloadFile(path string) error
+	// Ready reports whether Served is the manifest to act on. A managed gateway that merges what the
+	// control plane publishes is not ready until a merged manifest has installed: before that it holds
+	// only the file, which may declare nothing, and reconciling against it would unregister every table.
+	Ready() bool
 }
 
 // Config is what a lifecycle needs.
@@ -45,7 +58,8 @@ type Config struct {
 	ManifestPath string
 	// DB is the project's Postgres, resolved when used. Nil, or a nil result, is "no database".
 	DB func() rowcache.DB
-	// Schema is the schema the REST API serves.
+	// Schema is the schema the stored REST configuration overrides to, or empty. The REST path serves
+	// that when it is not the default, and otherwise the manifest's schema, and registrations follow it.
 	Schema func() string
 	// Database is the name of the database the SQL connection string names, which the table-change feed's
 	// messages must name to be heard. Empty means the response cache has no way to learn of a write.
@@ -54,6 +68,9 @@ type Config struct {
 	Feed tablefeed.Source
 	// Every is the interval of the periodic work. Zero means rowcache.DefaultEvery.
 	Every time.Duration
+	// PolicyCheckEvery is how often the catalogue is asked whether a policy, foreign key or column changed,
+	// which is how a change made by hand outside a push is noticed. Zero means 10 seconds.
+	PolicyCheckEvery time.Duration
 	// Retry paces a failing reconcile. The zero value means rowcache.DefaultBackoff.
 	Retry rowcache.Backoff
 	// FeedTiming paces the feed subscription. The zero value means tablefeed.DefaultTiming.
@@ -65,6 +82,8 @@ type Lifecycle struct {
 	cfg     Config
 	syncer  *rowcache.Syncer
 	tracker *tablefeed.Tracker
+	// refresh asks the policy worker for a fresh read. One slot: a burst is one read.
+	refresh chan struct{}
 }
 
 // New builds a lifecycle, or returns nil where it does not apply: the shared multi-tenant gateway has no
@@ -79,10 +98,14 @@ func New(cfg Config, perTenantManifest, hasDatabase bool) *Lifecycle {
 	if cfg.FeedTiming.RetryFirst <= 0 {
 		cfg.FeedTiming = tablefeed.DefaultTiming
 	}
-	lc := &Lifecycle{cfg: cfg}
+	if cfg.PolicyCheckEvery <= 0 {
+		cfg.PolicyCheckEvery = defaultPolicyCheck
+	}
+	lc := &Lifecycle{cfg: cfg, refresh: make(chan struct{}, 1)}
 	lc.syncer = rowcache.NewSyncer(rowcache.SyncerConfig{
 		DB:     cfg.DB,
-		Schema: cfg.Schema,
+		Schema: lc.restSchema,
+		Ready:  cfg.Manifests.Ready,
 		Tables: func() []string { return cacheceiling.RowCacheTables(cfg.Manifests.Served().Cache) },
 		Every:  cfg.Every,
 		Retry:  cfg.Retry,
@@ -106,7 +129,7 @@ func (lc *Lifecycle) Start(ctx context.Context, wg *sync.WaitGroup) {
 		if lc.cfg.Feed != nil {
 			spawn(wg, func() { lc.tracker.Run(ctx, lc.cfg.Feed, lc.cfg.FeedTiming) })
 		}
-		spawn(wg, func() { lc.refreshPoliciesEvery(ctx) })
+		spawn(wg, func() { lc.policyWorker(ctx) })
 	}
 	lc.manifestInstalled(ctx)()
 }
@@ -125,31 +148,87 @@ func (lc *Lifecycle) manifestInstalled(ctx context.Context) func() {
 	return func() {
 		lc.syncer.Trigger()
 		if lc.tracker != nil {
-			go lc.refreshPolicies(ctx)
+			select {
+			case lc.refresh <- struct{}{}:
+			default:
+			}
 		}
 	}
 }
 
-// refreshPoliciesEvery re-reads the policies on a tick, which is what notices a policy changed in the
-// database by hand rather than by a push.
-func (lc *Lifecycle) refreshPoliciesEvery(ctx context.Context) {
-	tick := time.NewTicker(lc.cfg.Every)
-	defer tick.Stop()
+// restSchema is the schema the REST path serves: the stored override when it is not the default, else
+// the manifest's, else the default. Registering anywhere else registers tables nobody reads.
+func (lc *Lifecycle) restSchema() string {
+	def := apiconfig.DefaultApiConfig().Rest.Schema
+	if lc.cfg.Schema != nil {
+		if s := lc.cfg.Schema(); s != "" && s != def {
+			return s
+		}
+	}
+	if s := lc.cfg.Manifests.Served().Schema; s != "" {
+		return s
+	}
+	return def
+}
+
+// Pass reconciles a declared set and schema the caller names, in the same turn as every other
+// reconcile. The admin API's PATCH uses it, so it cannot run against a pass the lifecycle is making.
+func (lc *Lifecycle) Pass(ctx context.Context, schema string, tables []string) (rowcache.Outcome, error) {
+	return lc.syncer.PassWith(ctx, schema, tables)
+}
+
+// policyWorker reads the policy picture when asked, when the catalogue's fingerprint says something
+// changed, and every Every regardless. It is the only reader, so reads never overlap and the picture
+// in place is always from the latest read to finish.
+//
+// A policy, foreign key or column changed by hand outside a push is noticed by the fingerprint within
+// PolicyCheckEvery. Until then an answer keyed without the new dependency can be served after a write to
+// the table the new policy reads: a window of that length, not of Every.
+func (lc *Lifecycle) policyWorker(ctx context.Context) {
+	check := time.NewTicker(lc.cfg.PolicyCheckEvery)
+	defer check.Stop()
+	full := time.NewTicker(lc.cfg.Every)
+	defer full.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-tick.C:
+		case <-lc.refresh:
 			lc.refreshPolicies(ctx)
+		case <-full.C:
+			lc.refreshPolicies(ctx)
+		case <-check.C:
+			lc.refreshIfChanged(ctx)
 		}
 	}
 }
 
-func (lc *Lifecycle) refreshPolicies(ctx context.Context) {
-	var db rowcache.DB
-	if lc.cfg.DB != nil {
-		db = lc.cfg.DB()
+func (lc *Lifecycle) database() rowcache.DB {
+	if lc.cfg.DB == nil {
+		return nil
 	}
+	return lc.cfg.DB()
+}
+
+func (lc *Lifecycle) refreshIfChanged(ctx context.Context) {
+	db := lc.database()
+	if db == nil {
+		return
+	}
+	rctx, cancel := context.WithTimeout(ctx, policyRefreshTimeout)
+	defer cancel()
+	changed, err := lc.tracker.PoliciesChanged(rctx, db)
+	if err != nil {
+		logrus.WithError(err).Debug("rowcachelife: checking the catalogue for changes failed")
+		return
+	}
+	if changed {
+		lc.refreshPolicies(ctx)
+	}
+}
+
+func (lc *Lifecycle) refreshPolicies(ctx context.Context) {
+	db := lc.database()
 	if db == nil {
 		return
 	}

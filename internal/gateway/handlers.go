@@ -92,6 +92,7 @@ func buildAdminAPI(d *Deps) http.Handler {
 		MCPSwitch:         d.MCPSwitch,
 		MCPApp:            d.pushedAppMCP,
 		RowCacheReconcile: d.RowCacheReconcile,
+		RowCacheSync:      d.RowCacheSync,
 		// Read when asked, since the listener is supplied by option after the handler is built.
 		HookDeadLetters: func() *changelog.DeadLetters { return d.AfterHookListener.DeadLetters() },
 	})

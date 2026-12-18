@@ -283,3 +283,52 @@ func TestAPassWithNoDatabaseIsUnavailable(t *testing.T) {
 		t.Errorf("err = %v, want ErrUnavailable", err)
 	}
 }
+
+// The admin API's own reconcile takes the same turn as the lifecycle's.
+func TestAPassForANamedSetNeverOverlapsAnother(t *testing.T) {
+	db := newSyncDB("public")
+	db.slow = 30 * time.Millisecond
+	s := syncerFor(db, "company")
+	var wg sync.WaitGroup
+	for i := range 6 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			var err error
+			if i%2 == 0 {
+				_, err = s.Pass(context.Background())
+			} else {
+				_, err = s.PassWith(context.Background(), "public", []string{"company"})
+			}
+			if err != nil {
+				t.Errorf("pass: %v", err)
+			}
+		}()
+	}
+	wg.Wait()
+	if got := db.overlapped.Load(); got != 0 {
+		t.Errorf("%d passes ran while another was in progress", got)
+	}
+}
+
+func TestNothingIsReconciledUntilTheSyncerIsReady(t *testing.T) {
+	db := newSyncDB("public", "company")
+	var ready atomic.Bool
+	s := NewSyncer(SyncerConfig{
+		DB:     func() DB { return db },
+		Schema: func() string { return "public" },
+		Tables: func() []string { return nil },
+		Ready:  ready.Load,
+	})
+	if _, err := s.Pass(context.Background()); !errors.Is(err, ErrNotReady) {
+		t.Fatalf("err = %v, want ErrNotReady", err)
+	}
+	if got := db.wanted.Load(); got != 0 || !db.has("public.company") {
+		t.Errorf("a pass that was not ready touched the database (asked %d times, company registered: %v)", got, db.has("public.company"))
+	}
+	ready.Store(true)
+	out, err := s.Pass(context.Background())
+	if err != nil || len(out.Unregistered) != 1 {
+		t.Errorf("a ready pass: %+v, %v; want company unregistered", out, err)
+	}
+}

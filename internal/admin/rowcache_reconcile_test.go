@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"testing"
 
 	"github.com/supatype/server/internal/config"
@@ -99,5 +100,35 @@ func TestTheReconcileEndpointTakesPostOnlyAndTheServiceRole(t *testing.T) {
 	}
 	if ran != 0 {
 		t.Errorf("a refused call still reconciled %d times", ran)
+	}
+}
+
+// A PATCH of the allowlist reconciles through the lifecycle's own turn, not around it.
+func TestAPatchReconcilesThroughTheSharedTurn(t *testing.T) {
+	ks := keyspacetest.New()
+	var gotSchema string
+	var gotTables []string
+	h := Handler(Deps{
+		Store: newMemStore(), Config: &config.Config{Mode: "standalone", ServiceRoleKey: serviceKey},
+		Cache: ks, Platform: ks, Stats: restcache.NewCounter(), Declared: permissiveCeiling,
+		RowCacheSync: func(_ context.Context, schema string, tables []string) (rowcache.Outcome, error) {
+			gotSchema, gotTables = schema, tables
+			return rowcache.Outcome{Registered: tables}, nil
+		},
+	})
+	rec := call(t, h, http.MethodPatch, "/config/rest", serviceKey, `{"cache_tables":{"posts":{"enabled":true}}}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
+	}
+	if gotSchema != "public" || !slices.Contains(gotTables, "posts") {
+		t.Errorf("sync saw schema %q tables %v, want public with posts", gotSchema, gotTables)
+	}
+	var body struct {
+		RowCache struct {
+			Registered []string `json:"registered"`
+		} `json:"row_cache"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil || len(body.RowCache.Registered) != len(gotTables) {
+		t.Errorf("the outcome did not reach the response: %s", rec.Body.String())
 	}
 }

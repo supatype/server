@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"context"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sirupsen/logrus"
@@ -27,7 +28,7 @@ func newRowCacheLifecycle(cfg *config.Config, resources *data.Resources, live *l
 		Manifests:    live,
 		ManifestPath: cfg.ManifestPath,
 		DB:           func() rowcache.DB { return poolOf(resources) },
-		Schema:       func() string { return restSchema(store) },
+		Schema:       func() string { return storedSchema(store) },
 		Database:     databaseName(cfg),
 		Feed:         feed,
 	}, perTenantManifest, resources.HasDatabase())
@@ -39,7 +40,7 @@ func lifecycleOptions(lc *rowcachelife.Lifecycle) []DepsOption {
 	if lc == nil {
 		return nil
 	}
-	return []DepsOption{WithInvalidation(lc.Tracker()), WithRowCacheReconcile(lc.ReconcileNow)}
+	return []DepsOption{WithInvalidation(lc.Tracker()), WithRowCacheReconcile(lc.ReconcileNow), WithRowCacheSync(lc.Pass)}
 }
 
 // poolOf is the admin pool as the narrow interface the lifecycle reads through, or nil with no database.
@@ -68,10 +69,17 @@ func databaseName(cfg *config.Config) string {
 	return pc.Database
 }
 
-// restSchema is the schema the REST API serves, as the PATCH path reads it.
-func restSchema(store apiconfig.Store) string {
+// storedReadTimeout bounds a read of the stored configuration. A keyspace that hangs must not hold a
+// reconcile pass, which holds the turn every other pass waits for.
+const storedReadTimeout = 5 * time.Second
+
+// storedSchema is the schema the stored REST configuration names, or the default when it cannot be read.
+// The lifecycle prefers it only when it is not the default, as the REST path does.
+func storedSchema(store apiconfig.Store) string {
 	def := apiconfig.DefaultApiConfig().Rest.Schema
-	api, err := store.Get(context.Background())
+	ctx, cancel := context.WithTimeout(context.Background(), storedReadTimeout)
+	defer cancel()
+	api, err := store.Get(ctx)
 	if err != nil || api.Rest.Schema == "" {
 		return def
 	}

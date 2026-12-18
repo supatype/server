@@ -5,6 +5,8 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/supatype/server/internal/proxy"
@@ -234,5 +236,47 @@ func TestServedIsWhatTheDeploymentIsAnsweredFrom(t *testing.T) {
 	live.Reapply(&proxy.RouteManifest{Schema: "public"})
 	if got := live.Served().Schema; got != "merged" {
 		t.Fatalf("Served() = %q, want the merged manifest the requests are answered from", got)
+	}
+}
+
+// What follows the manifest (the row cache registrations, the policy picture) is told every time one goes
+// live, and only then.
+func TestInstalledHooksRunWhenAManifestGoesLive(t *testing.T) {
+	live := newLiveManifests(&proxy.RouteManifest{Schema: "public"})
+	told := 0
+	live.OnInstalled(func() { told++ })
+	live.Reapply(&proxy.RouteManifest{Schema: "app"})
+	live.Reapply(&proxy.RouteManifest{Schema: "app"})
+	if told != 2 {
+		t.Errorf("told %d times, want once per install", told)
+	}
+}
+
+// An explicit reconcile must apply what is on disk, which the watcher may never have delivered.
+func TestReloadFileAppliesTheFileOnDisk(t *testing.T) {
+	live := newLiveManifests(&proxy.RouteManifest{Schema: "public"})
+	path := filepath.Join(t.TempDir(), "manifest.json")
+	if err := os.WriteFile(path, []byte(`{"schema":"app"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	told := 0
+	live.OnInstalled(func() { told++ })
+	if err := live.ReloadFile(path); err != nil {
+		t.Fatalf("ReloadFile: %v", err)
+	}
+	if got := live.Served().Schema; got != "app" {
+		t.Errorf("served schema = %q, want the file's", got)
+	}
+	if told != 1 {
+		t.Errorf("hooks ran %d times, want 1", told)
+	}
+	if err := os.WriteFile(path, []byte(`{not json`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := live.ReloadFile(path); err == nil {
+		t.Error("an unreadable file was applied")
+	}
+	if got := live.Served().Schema; got != "app" {
+		t.Errorf("an unreadable file changed what is served: %q", got)
 	}
 }

@@ -262,6 +262,13 @@ func NewWithApp(ctx context.Context) (http.Handler, http.Handler, func(), error)
 		logrus.WithError(watchErr).Debug("serve: manifest file events unavailable, polling for changes instead")
 	}
 
+	// What follows the manifest in the database: the row cache registrations, and the policy picture the
+	// response cache invalidates by. Nil on the shared multi-tenant gateway, which has no tenant database.
+	lifecycle := newRowCacheLifecycle(srvCfg, resources, live, perTenantManifest)
+	if lifecycle != nil {
+		lifecycle.Start(ctx, &wg)
+	}
+
 	// Start Deno edge functions subprocess when no external worker URL is configured.
 	// The functions admin API still mounts when DenoFunctionsDir is set (Studio list).
 	workerURL := strings.TrimSpace(srvCfg.FunctionsWorkerURL)
@@ -336,11 +343,13 @@ func NewWithApp(ctx context.Context) (http.Handler, http.Handler, func(), error)
 	// auth schema on the auth service's own connection, so every replica and every restart read the
 	// same one.
 	corsPolicy := DefaultCORSPolicy(srvCfg, corsorigins.DBStore{DB: db}, authCfg.SiteURL)
-	outerMux := buildOuterMux(srvCfg, live.For, healthProbes, ah, dm, utilities.Version, resources, sendEmailHook,
+	outerOpts := append([]DepsOption{
 		WithCORSPolicy(corsPolicy), WithAfterHookListener(afterHooks), WithIntegrations(integ), WithSchedules(sched), WithSiteRebuilds(rebuilds), WithAPIExternalURL(authCfg.API.ExternalURL), WithSiteURL(authCfg.SiteURL),
 		WithSessionCheck(sessioncheck.New(sessioncheck.DBStore{DB: db}, authCfg.Sessions, time.Now)),
 		WithAppMCP(DBMCPKeyStore{DB: db}, authCfg.JWT.Issuer), WithAppMCPHosts(authCfg.OAuthServer.AllowedResources),
-		WithConsentCaptcha(func() *conf.CaptchaConfiguration { return &authCfg.Security.Captcha }))
+		WithConsentCaptcha(func() *conf.CaptchaConfiguration { return &authCfg.Security.Captcha }),
+	}, lifecycleOptions(lifecycle)...)
+	outerMux := buildOuterMux(srvCfg, live.For, healthProbes, ah, dm, utilities.Version, resources, sendEmailHook, outerOpts...)
 
 	// ── background workers (stop on ctx cancel; drained by the returned func) ──
 	wrkLog := logrus.WithField("component", "apiworker")

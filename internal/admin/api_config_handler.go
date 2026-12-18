@@ -110,6 +110,9 @@ type Deps struct {
 	// HookDeadLetters resolves the after-hook dead-letter service, or nil where this server keeps
 	// none. Nil answers /hooks/dead-letters with 503.
 	HookDeadLetters func() *changelog.DeadLetters
+	// RowCacheReconcile serves POST /cache/rowcache/reconcile. Nil answers 503: a gateway with no database
+	// of its own has no row cache to register.
+	RowCacheReconcile ReconcileRowCache
 }
 
 func Handler(d Deps) http.Handler {
@@ -130,6 +133,7 @@ func Handler(d Deps) http.Handler {
 	mountHookDeadLetterRoutes(mux, d.HookDeadLetters)
 	mountCacheRoutes(mux, cfg, vc, platform, stats)
 	mountKeyspaceStatsRoutes(mux, cfg, d.Monitor)
+	mountRowCacheReconcile(mux, d.RowCacheReconcile)
 
 	return RequireServiceRole(cfg, mux)
 }

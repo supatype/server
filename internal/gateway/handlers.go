@@ -81,16 +81,17 @@ func badGateway(w http.ResponseWriter, message string) {
 
 func buildAdminAPI(d *Deps) http.Handler {
 	return admin.Handler(admin.Deps{
-		Store:     d.APIStore,
-		Config:    d.Config,
-		Cache:     d.Cache,
-		Platform:  d.PlatformCache,
-		Stats:     d.CacheStats,
-		Monitor:   d.KeyspaceMonitor(),
-		Declared:  d.DeclaredCache,
-		Site:      d.SiteSettings,
-		MCPSwitch: d.MCPSwitch,
-		MCPApp:    d.pushedAppMCP,
+		Store:             d.APIStore,
+		Config:            d.Config,
+		Cache:             d.Cache,
+		Platform:          d.PlatformCache,
+		Stats:             d.CacheStats,
+		Monitor:           d.KeyspaceMonitor(),
+		Declared:          d.DeclaredCache,
+		Site:              d.SiteSettings,
+		MCPSwitch:         d.MCPSwitch,
+		MCPApp:            d.pushedAppMCP,
+		RowCacheReconcile: d.RowCacheReconcile,
 		// Read when asked, since the listener is supplied by option after the handler is built.
 		HookDeadLetters: func() *changelog.DeadLetters { return d.AfterHookListener.DeadLetters() },
 	})
@@ -218,6 +219,7 @@ func buildREST(d *Deps) http.Handler {
 				IdentityScoped: d.IdentityScopedTables,
 				Declared:       d.DeclaredCache,
 				Stats:          d.CacheStats,
+				Invalidation:   d.Invalidation,
 			},
 			d.Hooks(restProxyHandler(d)),
 		),

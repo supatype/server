@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/supatype/server/internal/envparse"
+	"github.com/supatype/server/internal/jwtsecret"
 	"github.com/supatype/server/internal/mcpproof"
 	"github.com/supatype/server/internal/utilities"
 )
@@ -306,6 +307,11 @@ type Config struct {
 	// the gateway verifies tokens the auth service issues, so a second secret
 	// would mean the gateway rejecting its own service's tokens.
 	JWTSecret string `envconfig:"SUPATYPE_JWT_SECRET"`
+
+	// JWTSecretPrevious is the secret JWTSecret replaced, as "<unix expiry>:<secret>" (jwtsecret). Until
+	// the expiry a verifier accepts a signature made with it as well as with JWTSecret; nothing is ever
+	// signed with it. Unset outside a rotation window.
+	JWTSecretPrevious string `envconfig:"SUPATYPE_JWT_SECRET_PREVIOUS"`
 
 	// JWTAud is the user audience the auth service issues tokens with, the same variable it reads.
 	// A token that names another audience and not this one (an MCP token) is refused everywhere
@@ -769,4 +775,10 @@ func (c *Config) VerifiesTenantHeader() bool {
 		}
 	}
 	return false
+}
+
+// JWTSecrets is the secret to verify tokens against: JWTSecret, plus JWTSecretPrevious while its
+// rotation window is open. Sign with JWTSecrets().Current(), never with the previous secret.
+func (c *Config) JWTSecrets() jwtsecret.Set {
+	return jwtsecret.New(c.JWTSecret, c.JWTSecretPrevious, nil)
 }

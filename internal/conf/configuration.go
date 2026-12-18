@@ -212,7 +212,10 @@ const DefaultOAuthAccessTokenExp = 600
 // JWTConfiguration holds all the JWT related configuration.
 type JWTConfiguration struct {
 	Secret string `json:"secret" required:"true"`
-	Exp    int    `json:"exp"`
+	// SecretPrevious is the shared secret Secret replaced, as "<unix expiry>:<secret>" (jwtsecret). Until the
+	// expiry a token signed with it still verifies (KeyFuncs); nothing is signed with it.
+	SecretPrevious string `json:"-" split_words:"true"`
+	Exp            int    `json:"exp"`
 	// OAuthExp is the lifetime in seconds of an access token issued through the OAuth
 	// server for a resource (an MCP sign-in). Such a token is also a valid user token
 	// on the project API, so it is kept short and refreshed. Zero means 600.

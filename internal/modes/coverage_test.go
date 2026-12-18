@@ -2,6 +2,7 @@ package modes
 
 import (
 	"crypto/tls"
+	"github.com/supatype/server/internal/jwtsecret"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -72,7 +73,7 @@ func TestAPIKeyRoleFromToken(t *testing.T) {
 		"a role claim that is not a name": {numericRole, secret, ""},
 		"a role PostgREST does not know":  {unknownRole, secret, ""},
 	} {
-		if got := APIKeyRoleFromToken(tc.token, tc.secret); got != tc.want {
+		if got := APIKeyRoleFromToken(tc.token, jwtsecret.Just(tc.secret)); got != tc.want {
 			t.Errorf("%s: role = %q, want %q", name, got, tc.want)
 		}
 	}
@@ -84,7 +85,7 @@ func TestAPIKeyRoleFromTokenAcceptsEveryProjectRole(t *testing.T) {
 	const secret = "project-secret"
 	for _, role := range []string{"anon", "authenticated", "service_role"} {
 		token := signed(t, secret, jwt.SigningMethodHS256, jwt.MapClaims{"role": role})
-		if got := APIKeyRoleFromToken(token, secret); got != role {
+		if got := APIKeyRoleFromToken(token, jwtsecret.Just(secret)); got != role {
 			t.Errorf("role %q came back as %q", role, got)
 		}
 	}

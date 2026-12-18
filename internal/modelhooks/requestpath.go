@@ -5,7 +5,10 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
+	"errors"
 	"strings"
+
+	"github.com/supatype/server/internal/jwtsecret"
 )
 
 // RequestPathHeader tells the database, and through the actor marker the change-log listener, that
@@ -19,22 +22,31 @@ const RequestPathHeader = "X-Supatype-After-Path"
 // unsigned claim. Keyed from the JWT secret, which every replica shares, so a mark minted on one
 // replica verifies on the one holding the reader lock.
 type RequestPathMarks struct {
-	key []byte
+	secrets jwtsecret.Set
 }
 
-// NewRequestPathMarks derives the key from secret, separated from the secret's other uses.
+// NewRequestPathMarks marks with secret alone.
 func NewRequestPathMarks(secret string) *RequestPathMarks {
-	if secret == "" {
-		return &RequestPathMarks{}
-	}
+	return NewRequestPathMarksFor(jwtsecret.Just(secret))
+}
+
+// NewRequestPathMarksFor mints with the current secret and verifies against the current one and,
+// while its rotation window is open, the previous one. The key is derived from the secret, separated
+// from the secret's other uses.
+func NewRequestPathMarksFor(secrets jwtsecret.Set) *RequestPathMarks {
+	return &RequestPathMarks{secrets: secrets}
+}
+
+// keyFor derives the mark key of one secret.
+func keyFor(secret string) []byte {
 	mac := hmac.New(sha256.New, []byte(secret))
 	mac.Write([]byte("supatype.after-path"))
-	return &RequestPathMarks{key: mac.Sum(nil)}
+	return mac.Sum(nil)
 }
 
 // Mint returns a mark for table, or "" when there is no key to sign it with.
 func (m *RequestPathMarks) Mint(table string) string {
-	if m == nil || len(m.key) == 0 {
+	if m == nil || m.secrets.Empty() {
 		return ""
 	}
 	nonce := make([]byte, 12)
@@ -42,16 +54,25 @@ func (m *RequestPathMarks) Mint(table string) string {
 	_, _ = rand.Read(nonce)
 	t := base64.RawURLEncoding.EncodeToString([]byte(table))
 	n := base64.RawURLEncoding.EncodeToString(nonce)
-	return t + "." + n + "." + m.sign(t, n)
+	return t + "." + n + "." + sign(keyFor(m.secrets.Current()), t, n)
 }
 
 // Verify returns the table a genuine mark names.
 func (m *RequestPathMarks) Verify(token string) (string, bool) {
-	if m == nil || len(m.key) == 0 {
+	if m == nil || m.secrets.Empty() {
 		return "", false
 	}
 	parts := strings.Split(token, ".")
-	if len(parts) != 3 || !hmac.Equal([]byte(parts[2]), []byte(m.sign(parts[0], parts[1]))) {
+	if len(parts) != 3 {
+		return "", false
+	}
+	genuine := m.secrets.Try(func(secret string) error {
+		if hmac.Equal([]byte(parts[2]), []byte(sign(keyFor(secret), parts[0], parts[1]))) {
+			return nil
+		}
+		return errBadMark
+	}) == nil
+	if !genuine {
 		return "", false
 	}
 	table, err := base64.RawURLEncoding.DecodeString(parts[0])
@@ -61,8 +82,10 @@ func (m *RequestPathMarks) Verify(token string) (string, bool) {
 	return string(table), true
 }
 
-func (m *RequestPathMarks) sign(table, nonce string) string {
-	mac := hmac.New(sha256.New, m.key)
+var errBadMark = errors.New("mark does not verify")
+
+func sign(key []byte, table, nonce string) string {
+	mac := hmac.New(sha256.New, key)
 	mac.Write([]byte(table + "." + nonce))
 	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
 }

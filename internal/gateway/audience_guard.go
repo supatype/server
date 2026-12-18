@@ -9,6 +9,7 @@ import (
 	"time"
 
 	jwt "github.com/golang-jwt/jwt/v5"
+	"github.com/supatype/server/internal/jwtsecret"
 	"github.com/supatype/server/internal/mcpproof"
 	"github.com/supatype/server/internal/modes"
 	"github.com/supatype/server/internal/origins"
@@ -137,7 +138,7 @@ func isAppDataPath(path string) bool {
 func audienceGuard(d *Deps) Middleware {
 	cfg := d.Config
 	g := tokenGuard{
-		want: tokenaud.Want(cfg.JWTAud), secret: cfg.JWTSecret, mcpKey: cfg.MCPGatewayKey.Reveal(), keyVersion: cfg.KeyVersion(), replay: mcpproof.NewReplayCache(0), now: time.Now,
+		want: tokenaud.Want(cfg.JWTAud), secrets: cfg.JWTSecrets(), mcpKey: cfg.MCPGatewayKey.Reveal(), keyVersion: cfg.KeyVersion(), replay: mcpproof.NewReplayCache(0), now: time.Now,
 		app: d.appMCP(),
 	}
 	return g.middleware
@@ -145,9 +146,9 @@ func audienceGuard(d *Deps) Middleware {
 
 // tokenGuard judges the project tokens a request carries.
 type tokenGuard struct {
-	want   string
-	secret string
-	mcpKey string
+	want    string
+	secrets jwtsecret.Set
+	mcpKey  string
 	// keyVersion is the tenant key version this gateway holds. It is told to a caller whose proof
 	// does not verify (refusedProof), so the shared MCP can derive the key for it.
 	keyVersion int
@@ -212,7 +213,7 @@ func dropProofUnlessConsumed(r *http.Request) {
 // provider's), which a function or the app may take, passes untouched. With no secret to tell them
 // apart, every foreign audience is refused.
 func (g tokenGuard) foreign(token string) bool {
-	return tokenaud.Foreign(token, g.want) && (g.secret == "" || tokenaud.SignedWith(token, g.secret))
+	return tokenaud.Foreign(token, g.want) && (g.secrets.Empty() || tokenaud.SignedWith(token, g.secrets))
 }
 
 // carriesForeignToken reports whether any value in r that could be a token, other than except, is

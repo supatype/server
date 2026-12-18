@@ -10,6 +10,8 @@ import (
 	"slices"
 
 	jwt "github.com/golang-jwt/jwt/v5"
+
+	"github.com/supatype/server/internal/jwtsecret"
 )
 
 // Default is the user audience when SUPATYPE_JWT_AUD is not set, the same default the auth
@@ -76,13 +78,12 @@ func Foreign(token, want string) bool {
 	return !AcceptsClaims(claims, want)
 }
 
-// SignedWith reports whether token carries a valid HS256 signature under secret. Its claims are
+// SignedWith reports whether token carries a valid HS256 signature under any secret in secrets (the current one, or the previous while its rotation window is open). Its claims are
 // not checked: an expired token is still one the project issued. An empty secret signs nothing.
-func SignedWith(token, secret string) bool {
-	if secret == "" {
-		return false
-	}
+func SignedWith(token string, secrets jwtsecret.Set) bool {
 	p := jwt.NewParser(jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()}), jwt.WithoutClaimsValidation())
-	_, err := p.Parse(token, func(*jwt.Token) (any, error) { return []byte(secret), nil })
-	return err == nil
+	return secrets.Try(func(secret string) error {
+		_, err := p.Parse(token, func(*jwt.Token) (any, error) { return []byte(secret), nil })
+		return err
+	}) == nil
 }

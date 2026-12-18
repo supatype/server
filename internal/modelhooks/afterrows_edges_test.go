@@ -127,7 +127,7 @@ func TestByKeysAsksForTheRequestSchema(t *testing.T) {
 func TestAMarkNamingNoValidTableDoesNotVerify(t *testing.T) {
 	m := NewRequestPathMarks("s")
 	for _, table := range []string{"!!", ""} {
-		token := table + ".n." + m.sign(table, "n")
+		token := table + ".n." + sign(keyFor("s"), table, "n")
 		if _, ok := m.Verify(token); ok {
 			t.Fatalf("a signed mark whose table is %q must not verify", table)
 		}

@@ -13,6 +13,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"path/filepath"
 	"strings"
@@ -21,6 +22,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/sirupsen/logrus"
+	"github.com/supatype/server/internal/jwtsecret"
 	"github.com/supatype/server/internal/utilities"
 )
 
@@ -33,7 +35,15 @@ import (
 // The handler is designed to be mounted with http.StripPrefix("/storage/v1")
 // so all routes below are relative to that prefix.
 func Handler(storageRoot, jwtSecret string) http.Handler {
+	return HandlerWithPrevious(storageRoot, jwtSecret, "")
+}
+
+// HandlerWithPrevious is Handler that also accepts tokens and signed URLs made with the secret
+// jwtSecret replaced, until the expiry in previousSpec ("<unix expiry>:<secret>", see jwtsecret).
+// Everything it signs uses jwtSecret.
+func HandlerWithPrevious(storageRoot, jwtSecret, previousSpec string) http.Handler {
 	h := openStore(storageRoot, jwtSecret)
+	h.previousSpec = previousSpec
 	r := chi.NewRouter()
 
 	// Who may reach a route is stated once, at the mount, rather than as the
@@ -78,7 +88,9 @@ func (s *store) objectRoutes(r chi.Router) {
 type store struct {
 	root      string
 	jwtSecret []byte
-	mu        *sync.RWMutex
+	// previousSpec is the replaced secret and its expiry, "<unix expiry>:<secret>". It only verifies.
+	previousSpec string
+	mu           *sync.RWMutex
 	// rules are the naming rules of the file system holding root, with case
 	// folding probed when the store opens.
 	rules nameRules
@@ -182,9 +194,7 @@ func (s *store) parseJWT(token string) *jwtClaims {
 	if err != nil {
 		return nil
 	}
-	mac := hmac.New(sha256.New, s.jwtSecret)
-	mac.Write([]byte(parts[0] + "." + parts[1]))
-	if !hmac.Equal(mac.Sum(nil), sigBytes) {
+	if !s.macVerifies(parts[0]+"."+parts[1], sigBytes) {
 		return nil
 	}
 
@@ -206,3 +216,18 @@ func (s *store) parseJWT(token string) *jwtClaims {
 func isServiceRole(c *jwtClaims) bool {
 	return c != nil && c.Role == "service_role"
 }
+
+// macVerifies reports whether sig is the HMAC-SHA256 of data under the current secret or, while its
+// rotation window is open, the previous one.
+func (s *store) macVerifies(data string, sig []byte) bool {
+	return jwtsecret.New(string(s.jwtSecret), s.previousSpec, nil).Try(func(secret string) error {
+		mac := hmac.New(sha256.New, []byte(secret))
+		mac.Write([]byte(data))
+		if hmac.Equal(mac.Sum(nil), sig) {
+			return nil
+		}
+		return errMacMismatch
+	}) == nil
+}
+
+var errMacMismatch = errors.New("signature does not match")

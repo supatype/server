@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"github.com/supatype/server/internal/jwtsecret"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -49,7 +50,7 @@ func bearer(value string) *http.Request {
 // keeps a refreshed token reading its own cache entry rather than starting a
 // new one.
 func TestIdentityForCacheFromAVerifiedToken(t *testing.T) {
-	secret := []byte(jwtSecret)
+	secret := jwtsecret.Just(jwtSecret)
 
 	for name, tc := range map[string]struct {
 		claims jwtClaims
@@ -71,7 +72,7 @@ func TestIdentityForCacheFromAVerifiedToken(t *testing.T) {
 // unrelated callers would share an entry. Hashing the token gives each one its
 // own scope without believing anything it says.
 func TestAnUntrustedTokenGetsItsOwnScope(t *testing.T) {
-	secret := []byte(jwtSecret)
+	secret := jwtsecret.Just(jwtSecret)
 	mine := token(t, jwtSecret, jwtClaims{Role: "authenticated", Sub: "user-1"})
 
 	for name, value := range map[string]string{
@@ -104,7 +105,7 @@ func TestAnUntrustedTokenGetsItsOwnScope(t *testing.T) {
 // A signature that is not valid base64 cannot be compared, so the token is not
 // verified.
 func TestASignatureThatIsNotBase64(t *testing.T) {
-	if claims := parseVerifiedJWT("header.payload.!!!", []byte(jwtSecret)); claims != nil {
+	if claims := parseVerifiedJWT("header.payload.!!!", jwtsecret.Just(jwtSecret)); claims != nil {
 		t.Error("a token whose signature cannot be decoded was accepted")
 	}
 }
@@ -114,7 +115,7 @@ func TestASignatureThatIsNotBase64(t *testing.T) {
 // key is not an authorization decision.
 func TestWithNoSecretTheClaimsAreReadUnverified(t *testing.T) {
 	value := token(t, "any-secret", jwtClaims{Role: "authenticated", Sub: "user-1"})
-	if got := IdentityForCache(bearer(value), nil, false); got != "authenticated:user-1" {
+	if got := IdentityForCache(bearer(value), jwtsecret.Set{}, false); got != "authenticated:user-1" {
 		t.Errorf("identity = %q", got)
 	}
 }
@@ -138,7 +139,7 @@ func TestParseJWTUnsafeRefusesWhatItCannotRead(t *testing.T) {
 // A token carrying no subject cannot identify anyone, so it falls through to
 // the hash rather than putting every such caller in one scope.
 func TestATokenWithNoSubjectFallsBackToTheHash(t *testing.T) {
-	secret := []byte(jwtSecret)
+	secret := jwtsecret.Just(jwtSecret)
 	first := IdentityForCache(bearer(token(t, jwtSecret, jwtClaims{Role: "authenticated"})), secret, false)
 	second := IdentityForCache(bearer(token(t, jwtSecret, jwtClaims{Role: "service_role"})), secret, false)
 
@@ -154,7 +155,7 @@ func TestATokenWithNoSubjectFallsBackToTheHash(t *testing.T) {
 // shares that scope, which is correct: they are indistinguishable.
 func TestAnUnauthenticatedRequestIsAnon(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/posts", nil)
-	if got := IdentityForCache(req, []byte(jwtSecret), false); got != "anon" {
+	if got := IdentityForCache(req, jwtsecret.Just(jwtSecret), false); got != "anon" {
 		t.Errorf("identity = %q", got)
 	}
 }
@@ -162,7 +163,7 @@ func TestAnUnauthenticatedRequestIsAnon(t *testing.T) {
 // The public scope is one entry for everybody, whatever credential was sent.
 func TestPublicScopeIgnoresTheCredential(t *testing.T) {
 	value := token(t, jwtSecret, jwtClaims{Role: "authenticated", Sub: "user-1"})
-	if got := IdentityForCache(bearer(value), []byte(jwtSecret), true); got != "global" {
+	if got := IdentityForCache(bearer(value), jwtsecret.Just(jwtSecret), true); got != "global" {
 		t.Errorf("identity = %q, want global", got)
 	}
 }

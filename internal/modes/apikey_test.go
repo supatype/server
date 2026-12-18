@@ -1,6 +1,7 @@
 package modes
 
 import (
+	"github.com/supatype/server/internal/jwtsecret"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -38,7 +39,7 @@ func okHandler() http.Handler {
 }
 
 func TestAPIKeyMiddlewareRejectsUnkeyedDataPlaneRequest(t *testing.T) {
-	h := APIKeyMiddleware(testSecret, okHandler())
+	h := APIKeyMiddleware(jwtsecret.Just(testSecret), okHandler())
 	rec := serve(h, httptest.NewRequest(http.MethodGet, "/rest/v1/posts?limit=1", nil))
 	if rec.Code != http.StatusUnauthorized {
 		t.Fatalf("expected 401 without a key, got %d", rec.Code)
@@ -46,7 +47,7 @@ func TestAPIKeyMiddlewareRejectsUnkeyedDataPlaneRequest(t *testing.T) {
 }
 
 func TestAPIKeyMiddlewareAcceptsValidKeyFromEitherHeader(t *testing.T) {
-	h := APIKeyMiddleware(testSecret, okHandler())
+	h := APIKeyMiddleware(jwtsecret.Just(testSecret), okHandler())
 	key := signKey(t, testSecret, "anon")
 
 	req := httptest.NewRequest(http.MethodGet, "/rest/v1/posts", nil)
@@ -65,7 +66,7 @@ func TestAPIKeyMiddlewareAcceptsValidKeyFromEitherHeader(t *testing.T) {
 // A browser cannot set headers on a WebSocket upgrade, so Realtime passes the
 // key in the query string.
 func TestAPIKeyMiddlewareAcceptsQueryParam(t *testing.T) {
-	h := APIKeyMiddleware(testSecret, okHandler())
+	h := APIKeyMiddleware(jwtsecret.Just(testSecret), okHandler())
 	key := signKey(t, testSecret, "anon")
 	req := httptest.NewRequest(http.MethodGet, "/realtime/v1/websocket?apikey="+key, nil)
 	if rec := serve(h, req); rec.Code != http.StatusOK {
@@ -74,7 +75,7 @@ func TestAPIKeyMiddlewareAcceptsQueryParam(t *testing.T) {
 }
 
 func TestAPIKeyMiddlewareRejectsKeyFromAnotherProject(t *testing.T) {
-	h := APIKeyMiddleware(testSecret, okHandler())
+	h := APIKeyMiddleware(jwtsecret.Just(testSecret), okHandler())
 	req := httptest.NewRequest(http.MethodGet, "/rest/v1/posts", nil)
 	req.Header.Set("apikey", signKey(t, "a-different-projects-secret-value-32chars", "anon"))
 	if rec := serve(h, req); rec.Code != http.StatusUnauthorized {
@@ -83,7 +84,7 @@ func TestAPIKeyMiddlewareRejectsKeyFromAnotherProject(t *testing.T) {
 }
 
 func TestAPIKeyMiddlewareRejectsUnexpectedRole(t *testing.T) {
-	h := APIKeyMiddleware(testSecret, okHandler())
+	h := APIKeyMiddleware(jwtsecret.Just(testSecret), okHandler())
 	req := httptest.NewRequest(http.MethodGet, "/rest/v1/posts", nil)
 	// Correctly signed, but not a PostgREST role.
 	req.Header.Set("apikey", signKey(t, testSecret, "editor"))
@@ -94,7 +95,7 @@ func TestAPIKeyMiddlewareRejectsUnexpectedRole(t *testing.T) {
 
 // Each exemption is a caller that cannot send a header at all.
 func TestAPIKeyMiddlewareExemptions(t *testing.T) {
-	h := APIKeyMiddleware(testSecret, okHandler())
+	h := APIKeyMiddleware(jwtsecret.Just(testSecret), okHandler())
 	cases := []struct {
 		name   string
 		method string
@@ -117,7 +118,7 @@ func TestAPIKeyMiddlewareExemptions(t *testing.T) {
 
 // Misconfiguration must not silently disable the gate.
 func TestAPIKeyMiddlewareFailsClosedWithoutSecret(t *testing.T) {
-	h := APIKeyMiddleware("", okHandler())
+	h := APIKeyMiddleware(jwtsecret.Just(""), okHandler())
 	rec := serve(h, httptest.NewRequest(http.MethodGet, "/rest/v1/posts", nil))
 	if rec.Code != http.StatusInternalServerError {
 		t.Fatalf("expected 500 when no secret is configured, got %d", rec.Code)
@@ -127,7 +128,7 @@ func TestAPIKeyMiddlewareFailsClosedWithoutSecret(t *testing.T) {
 // @supatype/client opens `/realtime/v1?token=<jwt>` and a browser cannot set
 // a header on that upgrade, so the realtime path must accept `token` too.
 func TestAPIKeyMiddlewareAcceptsTokenQueryOnRealtime(t *testing.T) {
-	h := APIKeyMiddleware(testSecret, okHandler())
+	h := APIKeyMiddleware(jwtsecret.Just(testSecret), okHandler())
 	key := signKey(t, testSecret, "authenticated")
 	for _, path := range []string{"/realtime/v1", "/realtime/v1/", "/realtime/v1/websocket"} {
 		req := httptest.NewRequest(http.MethodGet, path+"?token="+key, nil)
@@ -138,7 +139,7 @@ func TestAPIKeyMiddlewareAcceptsTokenQueryOnRealtime(t *testing.T) {
 }
 
 func TestAPIKeyMiddlewareIgnoresTokenQueryOffRealtime(t *testing.T) {
-	h := APIKeyMiddleware(testSecret, okHandler())
+	h := APIKeyMiddleware(jwtsecret.Just(testSecret), okHandler())
 	key := signKey(t, testSecret, "anon")
 	for _, path := range []string{"/rest/v1/posts", "/storage/v1/bucket", "/functions/v1/hello"} {
 		req := httptest.NewRequest(http.MethodGet, path+"?token="+key, nil)
@@ -150,7 +151,7 @@ func TestAPIKeyMiddlewareIgnoresTokenQueryOffRealtime(t *testing.T) {
 }
 
 func TestAPIKeyMiddlewareRejectsBadTokenQueryOnRealtime(t *testing.T) {
-	h := APIKeyMiddleware(testSecret, okHandler())
+	h := APIKeyMiddleware(jwtsecret.Just(testSecret), okHandler())
 	bad := map[string]string{
 		"garbage":       "not-a-jwt",
 		"other project": signKey(t, "a-different-projects-secret-value-32chars", "anon"),

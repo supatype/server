@@ -349,7 +349,7 @@ func storageServer(d *Deps) func(http.ResponseWriter, *http.Request, *proxy.Rout
 	if d.Config.StorageProvider == "local" && d.Config.StoragePath != "" {
 		logrus.WithField("path", d.Config.StoragePath).
 			Info("mux: local storage handler mounted at /storage/v1")
-		local := objstore.Handler(d.Config.StoragePath, d.Config.JWTSecret)
+		local := objstore.HandlerWithPrevious(d.Config.StoragePath, d.Config.JWTSecret, d.Config.JWTSecretPrevious)
 		return func(w http.ResponseWriter, req *http.Request, _ *proxy.RouteManifest) { local.ServeHTTP(w, req) }
 	}
 	logrus.Info("mux: Storage proxy mounted at /storage/v1")
@@ -517,7 +517,7 @@ func newHookOptions(d *Deps) modelhooks.Options {
 			// with, or to none, which is a 503 on every write to a hooked table.
 			return hookUpstreamURL(d.Config, d.ManifestFor(req), function, d.Deno != nil)
 		},
-		Claims:    modelhooks.ClaimsFromBearer(d.Config.JWTSecret),
+		Claims:    modelhooks.ClaimsFromBearer(d.Config.JWTSecrets()),
 		RequestID: func(req *http.Request) string { return utilities.GetRequestID(req.Context()) },
 		Callback:  d.HookCallback,
 		AfterRows: newAfterRows(d),

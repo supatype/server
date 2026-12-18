@@ -9,6 +9,11 @@ const (
 	ReasonUnconfigured = "invalidation_unconfigured"
 	ReasonFeedDown     = "invalidation_feed_down"
 	ReasonUnknownTable = "invalidation_unknown_table"
+	// ReasonUnresolvedRelationship is an embed with no direct foreign key to its parent, which PostgREST
+	// may join through a junction table the request never names.
+	ReasonUnresolvedRelationship = "invalidation_unresolved_relationship"
+	// ReasonUnknownColumn is a name that is not a column of its table: a computed field.
+	ReasonUnknownColumn = "invalidation_unknown_column"
 )
 
 // Tracker answers the one question the response cache has: what, if anything, must be true of the
@@ -36,25 +41,25 @@ func (t *Tracker) RefreshPolicies(ctx context.Context, q Querier) error {
 	return t.policies.Refresh(ctx, q)
 }
 
-// Dependencies is the part of a cache key for an answer read from these tables of schema: the tables
-// are the one in the path and every one embedded through select=. part is empty and reason says why
-// when the answer must not come from, or go to, the cache. It never waits on anything: it reads
-// memory.
-func (t *Tracker) Dependencies(schema string, tables []string) (part, reason string) {
+// Dependencies is the part of a cache key for an answer read as r says, from schema. part is empty and
+// reason says why when the answer must not come from, or go to, the cache. It never waits on anything:
+// it reads memory.
+func (t *Tracker) Dependencies(schema string, r Read) (part, reason string) {
 	if !t.feed.Live() {
 		return "", ReasonFeedDown
 	}
-	keys := make([]string, 0, len(tables))
-	for _, name := range tables {
-		keys = append(keys, Key(schema, name))
+	keys, everything, reason := t.policies.Check(schema, r)
+	if reason != "" {
+		return "", reason
 	}
-	resolved, everything, ok := t.policies.Resolve(keys)
-	if !ok {
-		return "", ReasonUnknownTable
-	}
-	part, live := t.feed.Part(resolved, everything)
+	part, live := t.feed.Part(keys, everything)
 	if !live {
 		return "", ReasonFeedDown
 	}
 	return part, ""
+}
+
+// PoliciesChanged reports whether the catalogue differs from what the policy picture was read from.
+func (t *Tracker) PoliciesChanged(ctx context.Context, q Querier) (bool, error) {
+	return t.policies.Changed(ctx, q)
 }

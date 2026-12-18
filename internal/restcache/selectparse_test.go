@@ -2,7 +2,11 @@ package restcache
 
 import (
 	"reflect"
+	"sort"
+	"strings"
 	"testing"
+
+	"github.com/supatype/server/internal/tablefeed"
 )
 
 func TestEmbeddedTablesReadsWhatPostgRESTEmbeds(t *testing.T) {
@@ -81,4 +85,80 @@ func TestEmbeddedTablesRefusesWhatItCannotRead(t *testing.T) {
 			t.Errorf("EmbeddedTables(%q) = %v, want it refused", query, got)
 		}
 	}
+}
+
+func TestReadOfNamesEveryColumnAndEmbedARequestUses(t *testing.T) {
+	cases := []struct {
+		name, query string
+		embeds      []tablefeed.Embed
+		cols        []tablefeed.ColumnUse
+	}{
+		{"nothing named", "", nil, nil},
+		{"select columns, casts and json paths", "select=id,n:name::text,data->a->>b",
+			nil, uses("post:id", "post:name", "post:data")},
+		{"an aggregate names its column", "select=price.sum(),count()", nil, uses("post:price")},
+		{"nested embeds carry their parent", "select=id,company(name,country(code))",
+			[]tablefeed.Embed{{Parent: "post", Table: "company"}, {Parent: "company", Table: "country"}},
+			uses("post:id", "company:name", "country:code")},
+		{"hints are kept", "select=company!fk!inner(name)",
+			[]tablefeed.Embed{{Parent: "post", Table: "company", Hints: []string{"fk", "inner"}}}, uses("company:name")},
+		{"a filter names a column", "select=id&status=eq.live&limit=5&offset=2", nil, uses("post:id", "post:status")},
+		{"a filter on an alias is the aliased table's", "select=boss:company(name)&boss.name=eq.x",
+			[]tablefeed.Embed{{Parent: "post", Table: "company"}}, uses("company:name", "company:name")},
+		{"order terms", "select=id&order=created_at.desc.nullsfirst,company(name).asc&select=company(name)",
+			[]tablefeed.Embed{{Parent: "post", Table: "company"}}, uses("post:id", "company:name", "post:created_at", "company:name")},
+		{"a logical group", "select=id&or=(a.eq.1,and(b.gt.2,c.is.null))", nil, uses("post:id", "post:a", "post:b", "post:c")},
+		{"an embedded name in a group", "select=company(name)&or=(company.name.eq.x,a.in.(1,2))",
+			[]tablefeed.Embed{{Parent: "post", Table: "company"}}, uses("company:name", "company:name", "post:a")},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got, ok := ReadOf("post", c.query)
+			if !ok {
+				t.Fatalf("ReadOf(%q) refused", c.query)
+			}
+			if !reflect.DeepEqual(got.Embeds, c.embeds) {
+				t.Errorf("embeds = %+v, want %+v", got.Embeds, c.embeds)
+			}
+			if !sameUses(got.Columns, c.cols) {
+				t.Errorf("columns = %v, want %v", got.Columns, c.cols)
+			}
+		})
+	}
+}
+
+func TestReadOfRefusesNamesItCannotPlace(t *testing.T) {
+	for _, q := range []string{
+		"nope.name=eq.x",
+		"select=id&or=a.eq.1",
+		"select=id&or=(a)",
+		`select=id&order=company(name)`,
+		"select=id&bad-name=eq.1",
+		"select=id&and=(x.eq.1",
+	} {
+		if got, ok := ReadOf("post", q); ok {
+			t.Errorf("ReadOf(%q) = %+v, want it refused", q, got)
+		}
+	}
+}
+
+func uses(pairs ...string) []tablefeed.ColumnUse {
+	var out []tablefeed.ColumnUse
+	for _, p := range pairs {
+		table, name, _ := strings.Cut(p, ":")
+		out = append(out, tablefeed.ColumnUse{Table: table, Name: name})
+	}
+	return out
+}
+
+func sameUses(a, b []tablefeed.ColumnUse) bool {
+	key := func(u []tablefeed.ColumnUse) []string {
+		var out []string
+		for _, x := range u {
+			out = append(out, x.Table+":"+x.Name)
+		}
+		sort.Strings(out)
+		return out
+	}
+	return reflect.DeepEqual(key(a), key(b))
 }

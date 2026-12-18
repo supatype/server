@@ -42,6 +42,8 @@ func Run(ctx context.Context, f *Feed, src Source, t Timing) {
 	for ctx.Err() == nil {
 		var confirmed atomic.Bool
 		err := src.SubscribeMessages(ctx, Channel, func() { confirmed.Store(true); f.Subscribed() }, f.Message)
+		// Before anything else, and before the wait: the gap has started.
+		f.Dropped()
 		if ctx.Err() != nil {
 			return
 		}

@@ -34,6 +34,10 @@ const Channel = "supacache:table_changes"
 // minWindow is the shortest time the feed may be quiet before it counts as down.
 const minWindow = 5 * time.Second
 
+// maxVersions bounds the per-table counts. Past it the generation moves and the counts start again, which
+// is safe because the generation is part of every key.
+const maxVersions = 4096
+
 // message is one drain pass, as the worker publishes it.
 type message struct {
 	V          int      `json:"v"`
@@ -82,6 +86,11 @@ func (f *Feed) Subscribed() {
 	f.lastSeq = 0
 	f.heard = false
 }
+
+// Dropped records that the subscription ended. Whatever was published while it was down is gone, so
+// every answer kept so far stops matching and the feed is not live until it is subscribed again and
+// heard from.
+func (f *Feed) Dropped() { f.Subscribed() }
 
 // Message applies one published message. A message for another database is ignored. One that cannot be
 // read is treated as a message that was lost, since it may have named a table.
@@ -139,6 +148,10 @@ func (f *Feed) record(m message) {
 		if !ok {
 			f.gen++
 			continue
+		}
+		if _, seen := f.versions[key]; !seen && len(f.versions) >= maxVersions {
+			f.gen++
+			f.versions = map[string]uint64{}
 		}
 		f.versions[key]++
 		f.total++

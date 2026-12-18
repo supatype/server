@@ -17,6 +17,7 @@ import (
 	"github.com/supatype/server/internal/data/keyspace/keyspacetest"
 	"github.com/supatype/server/internal/proxy"
 	"github.com/supatype/server/internal/restcache"
+	"github.com/supatype/server/internal/restcache/invalidationtest"
 	"github.com/supatype/server/internal/txwrite"
 )
 
@@ -198,6 +199,7 @@ func TestLiveT26BulkWritesLeaveTheCacheAsRESTWritesDo(t *testing.T) {
 			yes := true
 			return map[string]proxy.TableCache{"task": {Enabled: &yes, Public: &yes}}
 		},
+		Invalidation: invalidationtest.Static{},
 	}, upstream)
 	get := func() string {
 		req := httptest.NewRequest(http.MethodGet, "/task", nil)

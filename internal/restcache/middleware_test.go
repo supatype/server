@@ -17,6 +17,7 @@ import (
 	"github.com/supatype/server/internal/data/keyspace"
 	"github.com/supatype/server/internal/data/keyspace/keyspacetest"
 	"github.com/supatype/server/internal/proxy"
+	"github.com/supatype/server/internal/restcache/invalidationtest"
 	"github.com/supatype/server/internal/studioctx"
 )
 
@@ -87,7 +88,8 @@ func deps(cache keyspace.Client, store apiconfig.Store) Deps {
 		},
 		// The schema permits the cached table everything, so these tests exercise the runtime
 		// rules rather than the ceiling. The ceiling has its own tests below.
-		Declared: declaring(proxy.TableCache{Enabled: boolp(true), Public: boolp(true)}),
+		Declared:     declaring(proxy.TableCache{Enabled: boolp(true), Public: boolp(true)}),
+		Invalidation: invalidationtest.Static{},
 	}
 }
 

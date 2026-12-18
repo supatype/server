@@ -6,6 +6,14 @@
 // changed. The cache mixes that string into its key, so a write makes the old answers stop matching.
 // A cache hit costs no round trip: the counts are read from memory.
 //
+// How stale an answer can be: a write is visible to the cache once the worker has applied its pass and the
+// message has been delivered, so an answer can be served for up to one worker pass plus delivery after the
+// commit that made it stale. That is the same bound the row cache has. It is a bound, not zero, and it is
+// not hidden: a read that must see its own write should not ask to be cached.
+//
+// When the feed cannot be trusted (no database name, not subscribed, quiet for longer than a few passes) the
+// cache bypasses rather than guess.
+//
 // The format of the messages is a contract with pg_keyspace, written down in the plan for the feed.
 // The rules the state machine in Feed follows are that contract's subscriber rules.
 package tablefeed

@@ -116,6 +116,10 @@ func (tc *TenantConfig) mergeRoutingInto(m *proxy.RouteManifest) {
 	if tc.Schedules != nil {
 		m.Schedules = schedspec.CloneSchedules(tc.Schedules)
 	}
+	// Wholesale, for the same reason: a webhook removed from the schema has to stop firing.
+	if tc.Webhooks != nil {
+		m.Webhooks = proxy.CloneWebhooks(tc.Webhooks)
+	}
 	// Wholesale, as the file manifest's overlay does: a validator removed from the schema has to
 	// stop running.
 	if tc.Validators != nil {

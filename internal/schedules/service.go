@@ -85,6 +85,13 @@ type Deps struct {
 	Now func() time.Time
 	// Tick is how often due jobs are looked for. Zero means DefaultTick.
 	Tick time.Duration
+	// DSN is the project database where run history is stored. Empty and Runs nil means this
+	// service keeps results in memory only (tests use a RunStore instead).
+	DSN string
+	// Runs is a pre-opened run store, or nil to open one from DSN when Run starts.
+	Runs RunStore
+	// DefaultRetentionDays is how long self-host keeps history when no plan limit says otherwise.
+	DefaultRetentionDays int
 }
 
 // state is the clock's view of one job while this replica leads.
@@ -116,6 +123,10 @@ type Service struct {
 	running map[string]bool
 	results map[string]LastResult
 	wg      sync.WaitGroup
+
+	runsMu    sync.Mutex
+	runs      RunStore
+	lastPrune time.Time
 }
 
 // New builds the service. It does nothing until Run.
@@ -132,13 +143,17 @@ func New(deps Deps) *Service {
 	if deps.Off == "" && (deps.Leader == nil || deps.Invoker == nil) {
 		deps.Off = "no leader election or no way to call functions"
 	}
-	return &Service{
+	svc := &Service{
 		deps:    deps,
 		log:     logrus.WithField("component", "schedules"),
 		states:  map[string]*state{},
 		running: map[string]bool{},
 		results: map[string]LastResult{},
 	}
+	if deps.Runs != nil {
+		svc.runs = deps.Runs
+	}
+	return svc
 }
 
 // Off is why timed jobs are not running on this server, or "" when they are.
@@ -152,6 +167,11 @@ func (s *Service) Run(ctx context.Context) {
 		<-ctx.Done()
 		return
 	}
+	if s.runStore() == nil && s.deps.DSN != "" {
+		if !s.openRuns(ctx) {
+			return
+		}
+	}
 	tick := time.NewTicker(s.deps.Tick)
 	defer tick.Stop()
 	for {
@@ -163,6 +183,25 @@ func (s *Service) Run(ctx context.Context) {
 		case <-tick.C:
 		}
 	}
+}
+
+// openRuns opens the project database and applies the integrations migrations, retrying until it
+// succeeds or the server stops. Timed jobs do not run until history can be stored.
+func (s *Service) openRuns(ctx context.Context) bool {
+	for ctx.Err() == nil {
+		st, err := OpenPgRunStore(ctx, s.deps.DSN)
+		if err == nil {
+			s.setRunStore(st)
+			return true
+		}
+		s.log.WithError(err).Warn("timed jobs: run history store is not available yet")
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(10 * time.Second):
+		}
+	}
+	return false
 }
 
 // stop waits for the runs in flight and gives the leadership back.
@@ -181,10 +220,14 @@ func (s *Service) stop() {
 // Step is one pass of the clock: take or keep the leadership, follow the manifest, and start each job
 // that is due. It is what Run does every tick.
 func (s *Service) Step(ctx context.Context) {
+	if s.runStore() == nil && s.deps.DSN != "" {
+		return
+	}
 	if !s.lead(ctx) {
 		return
 	}
 	now := s.deps.Now()
+	s.pruneRuns(ctx, now)
 	s.follow(s.currentJobs(), now)
 	for _, name := range slices.Sorted(maps.Keys(s.states)) {
 		st := s.states[name]
@@ -270,7 +313,7 @@ func (s *Service) follow(jobs []*spec.Job, now time.Time) {
 // launch starts one run unless the job's previous run is still going.
 func (s *Service) launch(ctx context.Context, job *spec.Job, due time.Time) {
 	if !s.begin(job.Name) {
-		s.skip(job.Name, TriggerTimer)
+		s.skip(ctx, job.Name, TriggerTimer)
 		return
 	}
 	s.wg.Add(1)
@@ -278,11 +321,20 @@ func (s *Service) launch(ctx context.Context, job *spec.Job, due time.Time) {
 }
 
 // skip notes a run that was not made because the job's previous run is still going.
-func (s *Service) skip(name, trigger string) LastResult {
+func (s *Service) skip(ctx context.Context, name, trigger string) LastResult {
 	s.log.WithField("schedule", name).Warn("timed jobs: run skipped, the previous run is still going")
+	now := s.deps.Now()
+	reason := "the previous run is still going"
 	res := LastResult{
-		Result:  Result{Outcome: OutcomeSkipped, Reason: "the previous run is still going"},
-		Trigger: trigger, At: s.deps.Now(),
+		Result:  Result{Outcome: OutcomeSkipped, Reason: reason},
+		Trigger: trigger, At: now,
+	}
+	if st := s.runStore(); st != nil {
+		storeCtx, cancel := detachedContext(ctx)
+		if err := st.RecordSkipped(storeCtx, name, trigger, now, reason); err != nil {
+			s.log.WithError(err).Warn("timed jobs: could not record a skipped run")
+		}
+		cancel()
 	}
 	s.record(name, res)
 	return res
@@ -316,11 +368,35 @@ func (s *Service) execute(ctx context.Context, job *spec.Job, due time.Time) {
 // long it took. The caller holds the job's running mark.
 func (s *Service) run(ctx context.Context, job *spec.Job, due time.Time, trigger string) LastResult {
 	start := s.deps.Now()
+	st := s.runStore()
+	var runID int64
+	if st != nil {
+		storeCtx, cancel := detachedContext(ctx)
+		id, err := st.StartRun(storeCtx, job.Name, trigger, start)
+		cancel()
+		if err != nil {
+			s.log.WithError(err).Warn("timed jobs: could not record the start of a run")
+		} else {
+			runID = id
+		}
+	}
 	last := LastResult{Result: s.deps.Invoker.Invoke(ctx, job, due), Trigger: trigger, At: start}
 	last.DurationMs = s.deps.Now().Sub(start).Milliseconds()
+	if st != nil && runID != 0 {
+		storeCtx, cancel := detachedContext(ctx)
+		if err := st.FinishRun(storeCtx, runID, s.deps.Now(), last.Result, last.DurationMs); err != nil {
+			s.log.WithError(err).Warn("timed jobs: could not record the end of a run")
+		}
+		cancel()
+	}
 	s.record(job.Name, last)
 	s.logRun(job, last)
 	return last
+}
+
+// detachedContext records history even when the run's context was cancelled by a shutdown.
+func detachedContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 }
 
 // logRun logs one run's outcome. It never logs what was sent or answered.
@@ -352,6 +428,8 @@ var (
 	ErrNoSuchJob = errors.New("no such scheduled job")
 	// ErrOff is a server where timed jobs cannot run; the reason is in Off.
 	ErrOff = errors.New("timed jobs are off on this server")
+	// ErrHistoryOff is a server with no run history store open.
+	ErrHistoryOff = errors.New("job run history is not available on this server")
 )
 
 // RunNow runs one job once, the way the timer does: the same call, with the same internal token and
@@ -374,7 +452,7 @@ func (s *Service) RunNow(ctx context.Context, name string) (LastResult, error) {
 		return LastResult{}, ErrNoSuchJob
 	}
 	if !s.begin(name) {
-		return s.skip(name, TriggerManual), nil
+		return s.skip(ctx, name, TriggerManual), nil
 	}
 	defer s.finish(name)
 	return s.run(ctx, job, s.deps.Now(), TriggerManual), nil

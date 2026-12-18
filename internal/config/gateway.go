@@ -452,6 +452,15 @@ type Config struct {
 	// Off by default. Cloud never sets it: the control plane sends there.
 	SiteRebuildAllowPrivateAddresses bool `envconfig:"SUPATYPE_SITE_REBUILD_ALLOW_PRIVATE_ADDRESSES" default:"false"`
 
+	// JobRunRetentionDays and WebhookDeliveryRetentionDays are the self-host defaults for stored
+	// history. Cloud overrides them through the tenant config's plan limits.
+	JobRunRetentionDays          int `envconfig:"SUPATYPE_JOB_RUN_RETENTION_DAYS" default:"30"`
+	WebhookDeliveryRetentionDays int `envconfig:"SUPATYPE_WEBHOOK_DELIVERY_RETENTION_DAYS" default:"30"`
+
+	// WebhookAllowPrivateAddresses turns off the https requirement and address guard on outbound
+	// schema-declared webhooks, for a self-host receiver on the project's own network. Off by default.
+	WebhookAllowPrivateAddresses bool `envconfig:"SUPATYPE_WEBHOOK_ALLOW_PRIVATE_ADDRESSES" default:"false"`
+
 	// DatabaseURL is the generic DSN fallback. The auth service reads the same
 	// variable through its own configuration, which is one of the connection
 	// paths this refactor collapses.

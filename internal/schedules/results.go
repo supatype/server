@@ -1,6 +1,7 @@
 package schedules
 
 import (
+	"context"
 	"maps"
 	"time"
 
@@ -16,8 +17,7 @@ const (
 	TriggerManual = "manual"
 )
 
-// LastResult is how a job's most recent run came out, as this process saw it. It is held in memory
-// only, so it starts empty when the server does, and it never carries what the function answered.
+// LastResult is how a job's most recent run came out. It never carries what the function answered.
 type LastResult struct {
 	Result
 	Trigger    string    `json:"trigger"`
@@ -72,8 +72,9 @@ func (s *Service) Listing() Listing {
 	out := Listing{Leader: s.leading.Load(), Off: s.deps.Off, Jobs: []JobInfo{}}
 	// Not currentJobs: that reports a bad entry through state the clock's goroutine owns.
 	jobs, _ := s.compiledJobs()
+	ctx := context.Background()
 	for _, job := range jobs {
-		out.Jobs = append(out.Jobs, s.info(job, now))
+		out.Jobs = append(out.Jobs, s.info(ctx, job, now))
 	}
 	return out
 }
@@ -110,18 +111,36 @@ func (s *Service) compiledJobs() ([]*spec.Job, []error) {
 	return s.compiled.jobs, s.compiled.errs
 }
 
-// info describes one job.
-func (s *Service) info(job *spec.Job, now time.Time) JobInfo {
+// info describes one job. The stored latest run wins over this process's memory so a restart or a
+// different replica still shows it.
+func (s *Service) info(ctx context.Context, job *spec.Job, now time.Time) JobInfo {
 	info := JobInfo{
 		Name:      job.Name,
 		Function:  job.Schedule.Function,
 		Every:     job.Schedule.Every,
 		Cron:      job.Schedule.Cron,
 		TimeoutMs: job.Schedule.TimeoutMs(),
-		Last:      s.lastResult(job.Name),
+		Last:      s.lastFor(ctx, job.Name),
 	}
 	if next := job.Next(now); s.deps.Off == "" && !next.IsZero() {
 		info.Next = &next
 	}
 	return info
+}
+
+// lastFor prefers the stored latest run, falling back to the in-memory result when no store is
+// open or the read fails.
+func (s *Service) lastFor(ctx context.Context, name string) *LastResult {
+	if st := s.runStore(); st != nil {
+		readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+		defer cancel()
+		last, err := st.LastRun(readCtx, name)
+		if err == nil && last != nil {
+			return last
+		}
+		if err != nil {
+			s.log.WithError(err).Warn("timed jobs: could not read the last run from history")
+		}
+	}
+	return s.lastResult(name)
 }

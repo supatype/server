@@ -470,12 +470,18 @@ func (c *conn) recordSuccess() {
 // The circuit breaker is not consulted: it sheds request load, and a subscription is one long-lived
 // connection whose failure the caller answers by subscribing again.
 func (c *conn) Subscribe(ctx context.Context, channel string, onSubscribed, onMessage func()) error {
+	return c.SubscribeMessages(ctx, channel, onSubscribed, func(string) { onMessage() })
+}
+
+// SubscribeMessages is Subscribe for a listener that needs what was published, not only that
+// something was. onMessage is given each message's payload and must not block.
+func (c *conn) SubscribeMessages(ctx context.Context, channel string, onSubscribed func(), onMessage func(payload string)) error {
 	dc, release := c.vc.Dedicate()
 	defer release()
 	// Closed before it is released: a connection still subscribed must not go back to the pool.
 	defer dc.Close()
 	ended := dc.SetPubSubHooks(vkgo.PubSubHooks{
-		OnMessage: func(vkgo.PubSubMessage) { onMessage() },
+		OnMessage: func(m vkgo.PubSubMessage) { onMessage(m.Message) },
 	})
 	// The reply to SUBSCRIBE is the confirmation. pg_keyspace's never reaches OnSubscription (seen
 	// against a real one), so the hook is not relied on for it.

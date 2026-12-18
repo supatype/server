@@ -298,12 +298,17 @@ func (c *Client) AddToExpiringSet(_ context.Context, key, member string, expireA
 // subscriber is one Subscribe call that has not returned.
 type subscriber struct {
 	channel   string
-	onMessage func()
+	onMessage func(payload string)
 	dropped   chan error
 }
 
 // Subscribe registers a listener on channel and blocks until ctx is done or Drop ends it.
 func (c *Client) Subscribe(ctx context.Context, channel string, onSubscribed, onMessage func()) error {
+	return c.SubscribeMessages(ctx, channel, onSubscribed, func(string) { onMessage() })
+}
+
+// SubscribeMessages is Subscribe for a listener that wants the payload.
+func (c *Client) SubscribeMessages(ctx context.Context, channel string, onSubscribed func(), onMessage func(payload string)) error {
 	c.mu.Lock()
 	if c.SubscribeErr != nil {
 		err := c.SubscribeErr
@@ -335,10 +340,13 @@ func (c *Client) remove(sub *subscriber) {
 	}
 }
 
-// Publish delivers a message to every subscriber of channel and reports how many heard it.
-func (c *Client) Publish(channel string) int {
+// Publish delivers an empty message to every subscriber of channel and reports how many heard it.
+func (c *Client) Publish(channel string) int { return c.PublishPayload(channel, "") }
+
+// PublishPayload delivers payload to every subscriber of channel and reports how many heard it.
+func (c *Client) PublishPayload(channel, payload string) int {
 	c.mu.Lock()
-	var heard []func()
+	var heard []func(string)
 	for _, s := range c.subscribers {
 		if s.channel == channel {
 			heard = append(heard, s.onMessage)
@@ -346,7 +354,7 @@ func (c *Client) Publish(channel string) int {
 	}
 	c.mu.Unlock()
 	for _, fn := range heard {
-		fn()
+		fn(payload)
 	}
 	return len(heard)
 }

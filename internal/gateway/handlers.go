@@ -269,7 +269,11 @@ func buildGraphQL(d *Deps) http.Handler {
 			badGateway(w, "bad gateway")
 			return
 		}
-		upstreamProxy(u, readOnlyRefusal).ServeHTTP(w, rewriteToGraphQLRPC(req))
+		limits := d.graphQLLimits(req)
+		if !checkGraphQLRequest(w, req, limits) {
+			return
+		}
+		upstreamProxy(u, readOnlyRefusal, graphQLRowCap(limits.MaxRows)).ServeHTTP(w, rewriteToGraphQLRPC(req))
 	})
 }
 
@@ -316,6 +320,8 @@ func rewriteToGraphQLRPC(req *http.Request) *http.Request {
 	rpc.URL.Path = "/rpc/graphql"
 	rpc.URL.RawPath = ""
 	rpc.Header.Set("Content-Profile", "graphql_public")
+	// The row cap reads the response, which it cannot do if upstream compresses it for the caller.
+	rpc.Header.Del("Accept-Encoding")
 	return rpc
 }
 

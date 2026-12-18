@@ -2,8 +2,11 @@ package gateway
 
 import (
 	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -206,4 +209,68 @@ func TestGraphQLLimitsTakeEffectWithoutARestart(t *testing.T) {
 func TestGraphQLUnparseableQueryIsRefusedNotForwarded(t *testing.T) {
 	g := newGraphQLLimitsRig(t)
 	requireRefused(t, g, g.post(`{ a { `), "graphql_invalid_query")
+}
+
+// A store that cannot be read enforces the defaults, not nothing.
+func TestGraphQLLimitsFallBackToDefaultsWhenTheStoreCannotBeRead(t *testing.T) {
+	g := newGraphQLLimitsRig(t)
+	g.set(t, func(c *apiconfig.GraphQLConfig) { c.Introspection = true })
+	path := g.d.Config.ApiConfigPath
+	if err := os.WriteFile(path, []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	l := g.d.graphQLLimits(httptest.NewRequest(http.MethodPost, "/graphql/v1", nil))
+	want := apiconfig.DefaultApiConfig().GraphQL
+	if !l.Introspection || l.MaxDepth != want.MaxQueryDepth || l.MaxRows != want.MaxRows {
+		t.Errorf("limits = %+v, want the defaults %+v", l, want)
+	}
+}
+
+type failingReadCloser struct{}
+
+func (failingReadCloser) Read([]byte) (int, error) { return 0, io.ErrUnexpectedEOF }
+func (failingReadCloser) Close() error             { return nil }
+
+func jsonResponse(body io.ReadCloser) *http.Response {
+	h := http.Header{}
+	h.Set("Content-Type", "application/json")
+	return &http.Response{StatusCode: http.StatusOK, Header: h, Body: body}
+}
+
+func TestGraphQLRowCapChainsAndReportsFailures(t *testing.T) {
+	t.Run("an earlier hook's error wins", func(t *testing.T) {
+		want := errors.New("earlier hook")
+		o := proxy.ProxyOpts{ModifyResponse: func(*http.Response) error { return want }}
+		graphQLRowCap(2)(&o)
+		if err := o.ModifyResponse(jsonResponse(io.NopCloser(strings.NewReader(`{}`)))); !errors.Is(err, want) {
+			t.Errorf("err = %v, want the earlier hook's", err)
+		}
+	})
+	t.Run("an unreadable body is an error", func(t *testing.T) {
+		var o proxy.ProxyOpts
+		graphQLRowCap(2)(&o)
+		if err := o.ModifyResponse(jsonResponse(failingReadCloser{})); err == nil {
+			t.Error("want an error")
+		}
+	})
+	t.Run("a zero cap leaves the response alone", func(t *testing.T) {
+		var o proxy.ProxyOpts
+		graphQLRowCap(0)(&o)
+		resp := jsonResponse(io.NopCloser(strings.NewReader(`{"edges":[1,2,3]}`)))
+		if err := o.ModifyResponse(resp); err != nil {
+			t.Fatal(err)
+		}
+		if b, _ := io.ReadAll(resp.Body); string(b) != `{"edges":[1,2,3]}` {
+			t.Errorf("body = %s", b)
+		}
+	})
+}
+
+func TestGraphQLRequestWithAnUnreadableBodyIsRefused(t *testing.T) {
+	g := newGraphQLLimitsRig(t)
+	req := httptest.NewRequest(http.MethodPost, "/graphql/v1", strings.NewReader("not json"))
+	req.Header.Set("Content-Type", "application/json")
+	rr := httptest.NewRecorder()
+	g.handler.ServeHTTP(rr, req)
+	requireRefused(t, g, rr, "graphql_invalid_query")
 }

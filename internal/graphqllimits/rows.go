@@ -24,10 +24,8 @@ func CapRows(body []byte, max int) []byte {
 	if !capNode(doc, max) {
 		return body
 	}
-	out, err := json.Marshal(doc)
-	if err != nil {
-		return body
-	}
+	// A value decoded from JSON always encodes again.
+	out, _ := json.Marshal(doc)
 	return out
 }
 

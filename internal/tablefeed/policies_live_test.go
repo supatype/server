@@ -178,3 +178,51 @@ func TestInheritanceParentsAreNotKnownButPartitionedParentsAre(t *testing.T) {
 		}
 	}
 }
+
+// A policy added by hand is noticed by the fingerprint, without reading the whole catalogue again.
+func TestACatalogueChangeMadeByHandChangesTheFingerprint(t *testing.T) {
+	pool := livePool(t)
+	ctx := context.Background()
+	n := time.Now().UnixNano() % 1_000_000_000
+	a, b := fmt.Sprintf("tf_fa_%d", n), fmt.Sprintf("tf_fb_%d", n)
+	t.Cleanup(func() {
+		for _, tbl := range []string{a, b} {
+			_, _ = pool.Exec(ctx, "drop table if exists "+tbl+" cascade")
+		}
+	})
+	for _, s := range []string{
+		"create table " + a + " (id int primary key)",
+		"create table " + b + " (id int primary key)",
+		"alter table " + a + " enable row level security",
+	} {
+		if _, err := pool.Exec(ctx, s); err != nil {
+			t.Fatalf("%s: %v", s, err)
+		}
+	}
+	var p Policies
+	if err := p.Refresh(ctx, pool); err != nil {
+		t.Fatalf("Refresh: %v", err)
+	}
+	if changed, err := p.Changed(ctx, pool); err != nil || changed {
+		t.Fatalf("Changed on an untouched catalogue = %v, %v; want false", changed, err)
+	}
+	for _, s := range []string{
+		"create policy p on " + a + " using (exists (select 1 from " + b + "))",
+	} {
+		if _, err := pool.Exec(ctx, s); err != nil {
+			t.Fatalf("%s: %v", s, err)
+		}
+	}
+	if changed, err := p.Changed(ctx, pool); err != nil || !changed {
+		t.Errorf("Changed after a hand-made policy = %v, %v; want true", changed, err)
+	}
+	if err := p.Refresh(ctx, pool); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, "alter table "+b+" add column extra int"); err != nil {
+		t.Fatal(err)
+	}
+	if changed, _ := p.Changed(ctx, pool); !changed {
+		t.Error("a new column was not noticed")
+	}
+}

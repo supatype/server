@@ -1,41 +1,31 @@
-// Package rowcache keeps pg_keyspace's row-cache registrations in step with the
-// REST cache allowlist.
+// Package rowcache keeps pg_keyspace's row-cache registrations in step with
+// the tables the schema declares `rows: true` for.
 //
-// §12.2 asked whether Mode B should ride the existing `cache_tables` allowlist
-// or get a toggle of its own, and chose one switch: two would mean explaining
-// the difference between two caches to someone who wants one. So a table with
-// `enabled` in `cache_tables` is registered for the row cache, and a table
-// without it is not.
-//
-// The two caches are still different things, and the difference shows up here
+// The two caches are different things, and the difference shows up here
 // rather than in the UI. The response cache will take any table; the row cache
 // needs a primary key, because its key IS the primary key. A table that cannot
 // be registered therefore still gets the response cache, and reconciliation
-// reports it rather than failing — refusing the whole allowlist because one
-// table has no primary key would turn a partial win into an error message.
+// reports it rather than failing: refusing the whole set because one table has
+// no primary key would turn a partial win into an error message.
 //
-// # Why this runs on a write and not at startup
+// # What decides the set, and when it runs
 //
-// Reconcile is declarative: give it the intended set and it converges. The
-// obvious next step is to call it when the process starts, so a database and a
-// config that have drifted line up again without anyone noticing the drift.
+// The set comes from the schema (the route manifest's cache declarations, read
+// through cacheceiling.RowCacheTables), not from the runtime allowlist in
+// api-config. Mode B is a design-time choice and not a switch an operator
+// flips, because whether a table tolerates a read returning its previous row is
+// something the schema's author knows. So the allowlist file being empty after
+// a restart, which is what a pod without a volume sees, changes nothing here:
+// the declaration is in the manifest, and the manifest is always there.
 //
-// That would be destructive here, and not hypothetically. The allowlist lives
-// in .supatype/api-config.json (config.ApiConfigPath), and the Cloud
-// tenant-gateway manifest mounts no volume for it — so the file is on the
-// container's filesystem and an ordinary pod restart brings the process back
-// with an empty allowlist. A reconcile at that moment reads "no tables enabled"
-// and faithfully unregisters every one of them: the row cache silently turns
-// itself off for the whole project, on a restart that changed nothing.
+// Because the set does not depend on anything a restart can lose, reconciling
+// is safe whenever the server knows its manifest and can reach the database.
+// Syncer does it when a manifest goes live (the first boot included), when
+// asked, and every few minutes, so a database restored from a backup or
+// recreated under a running server converges with no restart and no request.
 //
-// So registration follows an affirmative write and nothing else. A PATCH that
-// sets cache_tables is somebody saying what they want; a process that has just
-// started knows only what it managed to keep, which is not the same claim.
-//
-// (The allowlist not surviving a restart is a problem in its own right, and it
-// is older and wider than the row cache — it turns the response cache off too.
-// Fixing where that config is stored is the fix; a reconcile here would only
-// spread the consequences.)
+// Reconcile is declarative: give it the intended set and it converges.
+
 package rowcache
 
 import (
@@ -119,7 +109,7 @@ const (
 //
 // Declarative, not a delta: it is given the whole intended set and works out
 // what to add and what to remove. That is what lets it be the recovery path as
-// well as the update path — a database restored from a backup, or a config file
+// well as the update path; a database restored from a backup, or a config file
 // restored without one, converges on the next call rather than needing somebody
 // to notice the drift.
 func Reconcile(ctx context.Context, db DB, schema string, enabled []string) (Outcome, error) {

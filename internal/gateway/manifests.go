@@ -59,6 +59,10 @@ type liveManifests struct {
 	// onInstall, when set, is told of every manifest that becomes live, under mu. The site syncer
 	// follows merged.Site through it. Nil when nothing follows installs.
 	onInstall func(merged *proxy.RouteManifest)
+
+	// installed are told, after onInstall and under mu, that a manifest became live. They must not wait
+	// on anything: the row cache lifecycle asks for its work and returns.
+	installed []func()
 }
 
 func newLiveManifests(file *proxy.RouteManifest) *liveManifests {
@@ -135,6 +139,9 @@ func (l *liveManifests) installLocked(merged *proxy.RouteManifest, sum []byte) {
 	if l.onInstall != nil {
 		l.onInstall(merged)
 	}
+	for _, fn := range l.installed {
+		fn()
+	}
 }
 
 // manifestHash identifies a manifest by its content. A manifest that cannot be encoded has no hash,
@@ -182,4 +189,25 @@ func (l *liveManifests) For(req *http.Request) *proxy.RouteManifest {
 		}
 	}
 	return l.live.Load().(*proxy.RouteManifest)
+}
+
+// OnInstalled registers fn to run whenever a manifest becomes live. Call it before installs begin.
+func (l *liveManifests) OnInstalled(fn func()) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.installed = append(l.installed, fn)
+}
+
+// ReloadFile re-reads the manifest file and applies it, which is what an explicit request to reconcile
+// needs: the file watcher can miss a change (a bind mount on Docker Desktop delivers no events), so
+// the copy in memory may be older than the one on disk. A server that merges what the control plane
+// published has the keyspace read again too. A file that does not exist reads as an empty manifest,
+// as it does at boot.
+func (l *liveManifests) ReloadFile(path string) error {
+	file, err := proxy.Load(path)
+	if err != nil {
+		return err
+	}
+	l.Reapply(file)
+	return nil
 }

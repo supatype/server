@@ -1,6 +1,7 @@
 package tokenaud
 
 import (
+	"github.com/supatype/server/internal/jwtsecret"
 	"testing"
 
 	jwt "github.com/golang-jwt/jwt/v5"
@@ -51,13 +52,13 @@ func TestForeign(t *testing.T) {
 func TestSignedWith(t *testing.T) {
 	project, err := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{"aud": "x", "exp": 1}).SignedString([]byte("project-secret"))
 	require.NoError(t, err)
-	require.True(t, SignedWith(project, "project-secret"), "an expired token is still the project's")
-	require.False(t, SignedWith(project, "another-secret"))
-	require.False(t, SignedWith(project, ""))
-	require.False(t, SignedWith("not-a-jwt", "project-secret"))
+	require.True(t, SignedWith(project, jwtsecret.Just("project-secret")), "an expired token is still the project's")
+	require.False(t, SignedWith(project, jwtsecret.Just("another-secret")))
+	require.False(t, SignedWith(project, jwtsecret.Just("")))
+	require.False(t, SignedWith("not-a-jwt", jwtsecret.Just("project-secret")))
 	none, err := jwt.NewWithClaims(jwt.SigningMethodNone, jwt.MapClaims{"aud": "x"}).SignedString(jwt.UnsafeAllowNoneSignatureType)
 	require.NoError(t, err)
-	require.False(t, SignedWith(none, "project-secret"))
+	require.False(t, SignedWith(none, jwtsecret.Just("project-secret")))
 }
 
 func TestAcceptsClaimsReadsEveryAudienceShape(t *testing.T) {

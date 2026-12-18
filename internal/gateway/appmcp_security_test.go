@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"github.com/supatype/server/internal/jwtsecret"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -57,7 +58,7 @@ func TestAFunctionIsCalledWithATokenNamingItsToolAndScopes(t *testing.T) {
 // H1: only a function tool's token names a tool. The token a SQL tool becomes request.jwt.claims from, and
 // the one every data call is made with, are the user's own claims.
 func TestOnlyAFunctionToolTokenNamesATool(t *testing.T) {
-	a := &appMCP{secret: testJWTSecret, wantAud: "authenticated", now: time.Now}
+	a := &appMCP{secret: testJWTSecret, verify: jwtsecret.Just(testJWTSecret), wantAud: "authenticated", now: time.Now}
 	caller := appCaller{claims: jwt.MapClaims{"sub": "u1", "role": "authenticated", "exp": time.Now().Add(time.Hour).Unix()}, scopes: []string{"mcp:read"}}
 	for kind, wantClaim := range map[string]bool{proxy.ToolBackingFunction: true, proxy.ToolBackingSQL: false} {
 		token, err := a.mintToolToken(proxy.AppMCPTool{Name: "t", Backing: proxy.AppMCPToolBacking{Kind: kind}}, caller)
@@ -119,7 +120,7 @@ func TestTheToolClaimIsInertOnTheDataPlaneAndEveryOtherReservedClaimIsRefused(t 
 // route sees it, whichever route it is. The two routes that take no bearer check the proof themselves, so
 // they keep it.
 func TestTheGuardStripsEveryMCPHeaderOnEveryRoute(t *testing.T) {
-	g := tokenGuard{want: "authenticated", secret: testJWTSecret, now: time.Now}
+	g := tokenGuard{want: "authenticated", secrets: jwtsecret.Just(testJWTSecret), now: time.Now}
 	var seen http.Header
 	h := g.middleware(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { seen = r.Header.Clone() }))
 	kept := map[string]bool{"/app-mcp/auth/key": true, "/app-mcp/origins": true}

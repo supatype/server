@@ -7,6 +7,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	jwt "github.com/golang-jwt/jwt/v5"
+	"github.com/supatype/server/internal/jwtsecret"
 	"github.com/supatype/server/internal/modelhooks"
 	"github.com/supatype/server/internal/proxy"
 	"github.com/supatype/server/internal/tokenaud"
@@ -29,7 +30,7 @@ const nestedAPIPrefix = "/nested/v1/"
 
 // nestedAPI answers POST /nested/v1/{table}.
 type nestedAPI struct {
-	secret      string
+	secrets     jwtsecret.Set
 	wantAud     string
 	manifestFor func(*http.Request) *proxy.RouteManifest
 	restSchema  func(*http.Request) string
@@ -39,7 +40,7 @@ type nestedAPI struct {
 
 func buildNested(d *Deps) http.Handler {
 	return nestedAPI{
-		secret: d.Config.JWTSecret, wantAud: tokenaud.Want(d.Config.JWTAud), manifestFor: d.ManifestFor,
+		secrets: d.Config.JWTSecrets(), wantAud: tokenaud.Want(d.Config.JWTAud), manifestFor: d.ManifestFor,
 		restSchema: d.RestSchema, writes: d.txExecutor, now: time.Now,
 	}.handler()
 }
@@ -90,9 +91,13 @@ func (n nestedAPI) signedIn(r *http.Request) (jwt.MapClaims, *appRefusal) {
 		return nil, signInRequired()
 	}
 	claims := jwt.MapClaims{}
-	_, err := jwt.NewParser(jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()}), jwt.WithTimeFunc(n.now)).
-		ParseWithClaims(token, claims, func(*jwt.Token) (any, error) { return []byte(n.secret), nil })
-	if err != nil || n.secret == "" || !tokenaud.AcceptsClaims(claims, n.wantAud) {
+	err := n.secrets.Try(func(secret string) error {
+		claims = jwt.MapClaims{}
+		_, err := jwt.NewParser(jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()}), jwt.WithTimeFunc(n.now)).
+			ParseWithClaims(token, claims, func(*jwt.Token) (any, error) { return []byte(secret), nil })
+		return err
+	})
+	if err != nil || !tokenaud.AcceptsClaims(claims, n.wantAud) {
 		return nil, unauthorized("The token is not valid for this project")
 	}
 	if role, _ := claims["role"].(string); role != txwrite.AppRole {

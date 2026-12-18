@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"github.com/supatype/server/internal/jwtsecret"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -83,7 +84,7 @@ func TestClaimsFromBearer(t *testing.T) {
 			req.Header.Set("Authorization", tc.header)
 		}
 
-		got := ClaimsFromBearer(tc.secret)(req)
+		got := ClaimsFromBearer(jwtsecret.Just(tc.secret))(req)
 		switch {
 		case tc.want == nil && got != nil:
 			t.Errorf("%s: got %+v, want an anonymous caller", name, got)
@@ -107,7 +108,7 @@ func TestATokenWithOnlyASubject(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/posts", nil)
 	req.Header.Set("Authorization", "Bearer "+signed)
 
-	got := ClaimsFromBearer(hookSecret)(req)
+	got := ClaimsFromBearer(jwtsecret.Just(hookSecret))(req)
 	if got == nil || got.Sub != "user-1" || got.Role != "" {
 		t.Errorf("claims = %+v", got)
 	}

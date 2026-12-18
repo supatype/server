@@ -73,12 +73,26 @@ func (a *API) extractBearerToken(r *http.Request) (string, error) {
 	return matches[1], nil
 }
 
+func parseWithKeyFuncs(p *jwt.Parser, bearer string, keyFuncs []jwt.Keyfunc) (*jwt.Token, error) {
+	var firstErr error
+	for i, keyFunc := range keyFuncs {
+		token, err := p.ParseWithClaims(bearer, &AccessTokenClaims{}, keyFunc)
+		if err == nil {
+			return token, nil
+		}
+		if i == 0 {
+			firstErr = err
+		}
+	}
+	return nil, firstErr
+}
+
 func (a *API) parseJWTClaims(bearer string, r *http.Request) (context.Context, error) {
 	ctx := r.Context()
 	config := a.config
 
 	p := jwt.NewParser(jwt.WithValidMethods(config.JWT.ValidMethods))
-	token, err := p.ParseWithClaims(bearer, &AccessTokenClaims{}, config.JWT.KeyFunc())
+	token, err := parseWithKeyFuncs(p, bearer, config.JWT.KeyFuncs())
 	if err != nil {
 		return nil, apierrors.NewForbiddenError(apierrors.ErrorCodeBadJWT, "invalid JWT: unable to parse or verify signature, %v", err).WithInternalError(err)
 	}

@@ -721,9 +721,7 @@ func (s *store) verifyToken(token string) (*signedPayload, bool) {
 	if err != nil {
 		return nil, false
 	}
-	mac := hmac.New(sha256.New, s.jwtSecret)
-	mac.Write([]byte(encoded))
-	if !hmac.Equal(mac.Sum(nil), sigBytes) {
+	if !s.macVerifies(encoded, sigBytes) {
 		return nil, false
 	}
 

@@ -66,7 +66,7 @@ func (g tokenGuard) refusesUnadmittedRelay(r *http.Request) bool {
 
 // relayMarked reports whether token is one this project signed that carries the relay marker.
 func (g tokenGuard) relayMarked(token string) bool {
-	if !tokenaud.SignedWith(token, g.secret) {
+	if !tokenaud.SignedWith(token, g.secrets) {
 		return false
 	}
 	// SignedWith has just parsed and verified this token, so reading its claims cannot fail here; on any

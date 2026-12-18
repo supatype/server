@@ -6,6 +6,8 @@ import (
 	"strings"
 
 	jwt "github.com/golang-jwt/jwt/v5"
+
+	"github.com/supatype/server/internal/jwtsecret"
 )
 
 // Data-plane prefixes that require a project API key. Every route the gateway
@@ -76,17 +78,22 @@ func isRealtimePath(path string) bool {
 // APIKeyRoleFromToken verifies a key against the project's JWT secret and
 // returns its role. An unverifiable key, or one whose role is not a PostgREST
 // role, yields "".
-func APIKeyRoleFromToken(token, jwtSecret string) string {
-	if token == "" || strings.TrimSpace(jwtSecret) == "" {
+func APIKeyRoleFromToken(token string, secrets jwtsecret.Set) string {
+	if token == "" || secrets.Empty() {
 		return ""
 	}
 	claims := jwt.MapClaims{}
-	if _, err := jwt.ParseWithClaims(token, claims, func(t *jwt.Token) (interface{}, error) {
-		if t.Method != jwt.SigningMethodHS256 {
-			return nil, jwt.ErrSignatureInvalid
-		}
-		return []byte(jwtSecret), nil
-	}); err != nil {
+	err := secrets.Try(func(secret string) error {
+		claims = jwt.MapClaims{}
+		_, err := jwt.ParseWithClaims(token, claims, func(t *jwt.Token) (interface{}, error) {
+			if t.Method != jwt.SigningMethodHS256 {
+				return nil, jwt.ErrSignatureInvalid
+			}
+			return []byte(secret), nil
+		})
+		return err
+	})
+	if err != nil {
 		return ""
 	}
 
@@ -106,7 +113,7 @@ func APIKeyRoleFromToken(token, jwtSecret string) string {
 // API key. Without it, an unkeyed request reaches PostgREST and is executed as
 // the anon role, leaving the whole API surface reachable by anyone who knows the
 // project ref, unattributable and impossible to rate limit or revoke.
-func APIKeyMiddleware(jwtSecret string, next http.Handler) http.Handler {
+func APIKeyMiddleware(secrets jwtsecret.Set, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !apiKeyRequired(r) {
 			next.ServeHTTP(w, r)
@@ -114,7 +121,7 @@ func APIKeyMiddleware(jwtSecret string, next http.Handler) http.Handler {
 		}
 
 		// Fail closed on misconfiguration rather than waving traffic through.
-		if strings.TrimSpace(jwtSecret) == "" {
+		if secrets.Empty() {
 			writeJSONError(w, http.StatusInternalServerError, "misconfigured",
 				"API key verification is not configured on this gateway")
 			return
@@ -126,7 +133,7 @@ func APIKeyMiddleware(jwtSecret string, next http.Handler) http.Handler {
 				"No API key found in request. Pass the project anon key as the `apikey` header.")
 			return
 		}
-		if APIKeyRoleFromToken(key, jwtSecret) == "" {
+		if APIKeyRoleFromToken(key, secrets) == "" {
 			writeJSONError(w, http.StatusUnauthorized, "invalid_api_key",
 				"Invalid API key for this project.")
 			return

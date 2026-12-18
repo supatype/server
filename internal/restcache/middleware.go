@@ -193,7 +193,7 @@ func (d Deps) planFor(req *http.Request) (p plan, cacheable, bypassed bool) {
 			Method:   req.Method,
 			Path:     req.URL.Path,
 			RawQuery: req.URL.RawQuery,
-			AuthHash: IdentityForCache(req, []byte(d.Config.JWTSecret), usePublic),
+			AuthHash: IdentityForCache(req, d.Config.JWTSecrets(), usePublic),
 			Accept:   req.Header.Get("Accept"),
 			Range:    req.Header.Get("Range"),
 			Language: req.Header.Get("Accept-Language"),

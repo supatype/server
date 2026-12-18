@@ -140,3 +140,41 @@ func sortedStrings(in []string) []string {
 	}
 	return out
 }
+
+// The worker names a written partition and its partitioned ancestors, but not the parent of a plain
+// inheritance child, so a read of an inheritance parent cannot be cleared by a write to a child.
+func TestInheritanceParentsAreNotKnownButPartitionedParentsAre(t *testing.T) {
+	pool := livePool(t)
+	ctx := context.Background()
+	n := time.Now().UnixNano() % 1_000_000_000
+	parent, child := fmt.Sprintf("tf_ihp_%d", n), fmt.Sprintf("tf_ihc_%d", n)
+	pparent, pleaf := fmt.Sprintf("tf_pp_%d", n), fmt.Sprintf("tf_pl_%d", n)
+	t.Cleanup(func() {
+		for _, tbl := range []string{child, parent, pleaf, pparent} {
+			_, _ = pool.Exec(ctx, "drop table if exists "+tbl+" cascade")
+		}
+	})
+	for _, s := range []string{
+		"create table " + parent + " (id int)",
+		"create table " + child + " () inherits (" + parent + ")",
+		"create table " + pparent + " (id int) partition by range (id)",
+		"create table " + pleaf + " partition of " + pparent + " for values from (0) to (100)",
+	} {
+		if _, err := pool.Exec(ctx, s); err != nil {
+			t.Fatalf("%s: %v", s, err)
+		}
+	}
+	var p Policies
+	if err := p.Refresh(ctx, pool); err != nil {
+		t.Fatalf("Refresh: %v", err)
+	}
+	known := func(tbl string) bool { _, _, ok := p.Resolve([]string{Key("public", tbl)}); return ok }
+	if known(parent) {
+		t.Error("an inheritance parent was treated as known: a write to its child is never named by the feed")
+	}
+	for _, tbl := range []string{child, pparent, pleaf} {
+		if !known(tbl) {
+			t.Errorf("%s should be known", tbl)
+		}
+	}
+}

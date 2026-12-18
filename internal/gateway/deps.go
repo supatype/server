@@ -104,6 +104,9 @@ type Deps struct {
 	// RowCacheReconcile re-reads the manifest and reconciles the row cache against it. Nil on a gateway
 	// with no database of its own. Set by WithRowCacheReconcile.
 	RowCacheReconcile func(context.Context) (rowcache.Outcome, error)
+	// RowCacheSync reconciles a named set in the lifecycle's own turn, for the allowlist PATCH. Set by
+	// WithRowCacheSync.
+	RowCacheSync admin.RowCacheSync
 	// Baseline is the manifest with no request in hand, used by the mounts whose
 	// existence is decided once at startup rather than per tenant.
 	Baseline *proxy.RouteManifest
@@ -457,6 +460,11 @@ func WithInvalidation(t *tablefeed.Tracker) DepsOption {
 			d.Invalidation = t
 		}
 	}
+}
+
+// WithRowCacheSync routes the allowlist PATCH's reconcile through fn.
+func WithRowCacheSync(fn admin.RowCacheSync) DepsOption {
+	return func(d *Deps) { d.RowCacheSync = fn }
 }
 
 // WithRowCacheReconcile serves POST /admin/v1/cache/rowcache/reconcile with fn.

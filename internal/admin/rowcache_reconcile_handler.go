@@ -45,3 +45,20 @@ func rowCacheReconcileHandler(reconcile ReconcileRowCache) http.HandlerFunc {
 		}
 	}
 }
+
+// RowCacheSync reconciles the named set in the named schema, taking its turn behind any pass in progress.
+type RowCacheSync func(ctx context.Context, schema string, tables []string) (rowcache.Outcome, error)
+
+// rowCacheAccess is how a PATCH reaches the row cache: through sync when the server has a lifecycle, and
+// straight to the database otherwise.
+type rowCacheAccess struct {
+	db   rowcache.DB
+	sync RowCacheSync
+}
+
+func (a rowCacheAccess) reconcile(ctx context.Context, schema string, tables []string) (rowcache.Outcome, error) {
+	if a.sync != nil {
+		return a.sync(ctx, schema, tables)
+	}
+	return rowcache.Reconcile(ctx, a.db, schema, tables)
+}

@@ -63,6 +63,10 @@ type liveManifests struct {
 	// installed are told, after onInstall and under mu, that a manifest became live. They must not wait
 	// on anything: the row cache lifecycle asks for its work and returns.
 	installed []func()
+
+	// merged is set once a manifest has been installed. On a server that merges what the control plane
+	// published, the file manifest alone is not the truth, so nothing acts on it until this is set.
+	merged atomic.Bool
 }
 
 func newLiveManifests(file *proxy.RouteManifest) *liveManifests {
@@ -135,6 +139,7 @@ func (l *liveManifests) installLocked(merged *proxy.RouteManifest, sum []byte) {
 		l.tenant.Flush()
 	}
 	l.live.Store(merged)
+	l.merged.Store(true)
 	l.applied = sum
 	if l.onInstall != nil {
 		l.onInstall(merged)
@@ -211,3 +216,8 @@ func (l *liveManifests) ReloadFile(path string) error {
 	l.Reapply(file)
 	return nil
 }
+
+// Ready reports whether Served is the manifest to act on. A standalone server is ready at once, since
+// the file is its truth. One that merges what the control plane published is ready after its first
+// merged install: until then Served is the file alone, which may declare nothing.
+func (l *liveManifests) Ready() bool { return l.merge == nil || l.merged.Load() }

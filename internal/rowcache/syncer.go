@@ -16,6 +16,11 @@ import (
 // or recreated under a running server with no restart.
 const DefaultEvery = 5 * time.Minute
 
+// ErrNotReady means the server does not yet know what to reconcile against: a managed gateway whose
+// merged manifest has not installed holds only the file manifest, which may declare nothing, and
+// reconciling against it would unregister everything.
+var ErrNotReady = errors.New("the route manifest has not been merged yet")
+
 // Backoff paces the attempts at one pass while the database is not accepting connections yet, which
 // is the ordinary state for the first seconds of a boot.
 type Backoff struct {
@@ -37,6 +42,9 @@ type SyncerConfig struct {
 	// Tables is the declared set: the tables whose schema says `rows: true`, read when the pass runs
 	// so it is always the live manifest's.
 	Tables func() []string
+	// Ready reports whether the declared set can be trusted yet. Nil means always. A pass made before it
+	// says so does nothing and answers ErrNotReady.
+	Ready func() bool
 	// Every is the interval of the periodic pass. Zero means DefaultEvery.
 	Every time.Duration
 	// Retry paces a failing pass. The zero value means DefaultBackoff.
@@ -98,7 +106,7 @@ func (s *Syncer) passWithRetry(ctx context.Context) {
 	wait := s.cfg.Retry.First
 	for attempt := 1; ; attempt++ {
 		_, err := s.Pass(ctx)
-		if err == nil || errors.Is(err, ErrUnavailable) || ctx.Err() != nil {
+		if err == nil || errors.Is(err, ErrUnavailable) || errors.Is(err, ErrNotReady) || ctx.Err() != nil {
 			return
 		}
 		if attempt >= s.cfg.Retry.Attempts {
@@ -117,13 +125,23 @@ func (s *Syncer) passWithRetry(ctx context.Context) {
 // Pass makes one reconcile of the declared set, and reports what it did. One at a time: a pass waits for
 // the one in progress. This is also what an explicit request for a reconcile calls.
 func (s *Syncer) Pass(ctx context.Context) (Outcome, error) {
+	return s.PassWith(ctx, s.cfg.Schema(), s.cfg.Tables())
+}
+
+// PassWith is Pass for a declared set and schema the caller names, which the admin API does when it
+// saves a change. It takes the same turn as every other pass, so two never run at once.
+func (s *Syncer) PassWith(ctx context.Context, schema string, tables []string) (Outcome, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.cfg.Ready != nil && !s.cfg.Ready() {
+		logrus.Debug("rowcache: waiting for the merged manifest, nothing reconciled")
+		return Outcome{}, ErrNotReady
+	}
 	var db DB
 	if s.cfg.DB != nil {
 		db = s.cfg.DB()
 	}
-	out, err := Reconcile(ctx, db, s.cfg.Schema(), s.cfg.Tables())
+	out, err := Reconcile(ctx, db, schema, tables)
 	s.report(out, err)
 	return out, err
 }

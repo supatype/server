@@ -280,3 +280,21 @@ func TestReloadFileAppliesTheFileOnDisk(t *testing.T) {
 		t.Errorf("an unreadable file changed what is served: %q", got)
 	}
 }
+
+// A merging server is not ready until a merged manifest has installed, so a control plane that is
+// unreachable at boot cannot make the row cache act on the file manifest alone.
+func TestAMergingManifestStoreIsNotReadyUntilItHasInstalled(t *testing.T) {
+	l := &liveManifests{merge: func(_ context.Context, file *proxy.RouteManifest) (*proxy.RouteManifest, error) { return file, nil }}
+	if l.Ready() {
+		t.Fatal("ready before any install")
+	}
+	l.mu.Lock()
+	l.installLocked(&proxy.RouteManifest{}, []byte("x"))
+	l.mu.Unlock()
+	if !l.Ready() {
+		t.Fatal("not ready after an install")
+	}
+	if !(&liveManifests{}).Ready() {
+		t.Fatal("a standalone server is ready at once")
+	}
+}

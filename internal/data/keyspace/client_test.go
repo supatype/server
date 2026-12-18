@@ -649,3 +649,30 @@ func TestSubscriptionEndedAlwaysCarriesAnError(t *testing.T) {
 		t.Errorf("with a cause = %v, want it to wrap %v", err, cause)
 	}
 }
+
+// SubscribeMessages hands the listener what was published, which is how the table-change feed learns
+// which tables changed.
+func TestSubscribeMessagesDeliversThePayload(t *testing.T) {
+	c := connectedClient(t)
+	var subscribed atomic.Int32
+	got := make(chan string, 1)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		_ = c.SubscribeMessages(ctx, "test-payload-changed", func() { subscribed.Add(1) }, func(p string) { got <- p })
+	}()
+	testutil.Eventually(t, "the subscription to be confirmed", func() bool { return subscribed.Load() == 1 })
+
+	const payload = `{"v":1,"tables":["public.company"]}`
+	if n, err := c.vc.Do(ctx, c.vc.B().Publish().Channel("test-payload-changed").Message(payload).Build()).AsInt64(); err != nil || n != 1 {
+		t.Fatalf("PUBLISH reached %d subscribers, err %v; want 1", n, err)
+	}
+	select {
+	case p := <-got:
+		if p != payload {
+			t.Errorf("payload = %q, want %q", p, payload)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("the payload never arrived")
+	}
+}

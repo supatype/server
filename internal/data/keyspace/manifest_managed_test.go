@@ -303,3 +303,31 @@ func TestTenantConfigCarriesFunctionLimitsToTheManifest(t *testing.T) {
 		t.Fatalf("limits did not reach the manifest: %s", out)
 	}
 }
+
+// Cloud has no manifest file, so a project's schema-declared webhooks arrive through tenant config.
+// They replace the manifest's map wholesale and are copied, so one reload cannot change another.
+func TestTenantConfigCarriesWebhooks(t *testing.T) {
+	base := &proxy.RouteManifest{
+		Schema:   "public",
+		Webhooks: proxy.Webhooks{"drafts": {"draftEvents": {Model: "Draft", Events: []string{"create"}}}},
+	}
+	tc := &TenantConfig{
+		Webhooks: proxy.Webhooks{"posts": {"postEvents": {Model: "Post", Events: []string{"create"}, URL: proxy.WebhookURL{URL: "https://example.com/hook"}}}},
+	}
+	tc.mergeRoutingInto(base)
+	if _, stale := base.Webhooks["drafts"]; stale {
+		t.Fatalf("a webhook the push removed is still declared: %+v", base.Webhooks)
+	}
+	got := base.Webhooks["posts"]["postEvents"]
+	if got.Model != "Post" || len(got.Events) != 1 || got.URL.URL != "https://example.com/hook" {
+		t.Fatalf("webhooks did not reach the manifest: %+v", base.Webhooks)
+	}
+	tc.Webhooks["posts"]["postEvents"].Events[0] = "delete"
+	if base.Webhooks["posts"]["postEvents"].Events[0] != "create" {
+		t.Fatal("the manifest shares the tenant config's webhook events")
+	}
+	(&TenantConfig{Schema: "public"}).mergeRoutingInto(base)
+	if entry, ok := base.Webhooks["posts"]["postEvents"]; !ok || entry.Model != "Post" {
+		t.Fatalf("an unrelated tenant config changed the webhooks: %+v", base.Webhooks)
+	}
+}

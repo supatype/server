@@ -34,10 +34,12 @@ const AttemptTimeout = 10 * time.Second
 // caller's own schedule applies.
 const MaxRetryAfter = 10 * time.Minute
 
-// Delivery is one attempt. ID is the idempotency key and stays the same across attempts.
+// Delivery is one attempt. ID is the idempotency key and stays the same across attempts. Event,
+// when set, is sent as X-Supatype-Event for schema-declared record webhooks.
 type Delivery struct {
 	ID      string
 	Attempt int
+	Event   string
 	Body    []byte
 }
 

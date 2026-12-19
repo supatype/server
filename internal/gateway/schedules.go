@@ -38,7 +38,10 @@ func schedulesAdminRoute() Route {
 // and waits for shutdown.
 func newSchedulesService(cfg *config.Config, manifest func() *proxy.RouteManifest, inProcessDeno, perTenant bool) *schedules.Service {
 	held := orEmptyManifest(manifest)
-	deps := schedules.Deps{Manifest: held, Invoker: scheduleInvoker(cfg, held, inProcessDeno)}
+	deps := schedules.Deps{
+		Manifest: held, Invoker: scheduleInvoker(cfg, held, inProcessDeno),
+		DefaultRetentionDays: cfg.JobRunRetentionDays,
+	}
 	switch {
 	case perTenant:
 		deps.Off = "per-tenant manifests: one leader cannot follow many project databases"
@@ -51,6 +54,7 @@ func newSchedulesService(cfg *config.Config, manifest func() *proxy.RouteManifes
 			break
 		}
 		deps.Leader = leader
+		deps.DSN = cfg.SQLDSN()
 	}
 	return schedules.New(deps)
 }

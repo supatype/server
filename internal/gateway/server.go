@@ -224,6 +224,15 @@ func NewWithApp(ctx context.Context) (http.Handler, http.Handler, func(), error)
 		rebuilds.Run(ctx)
 	}()
 
+	// Schema-declared webhooks: durable delivery rows and a leader sender. Built before the change-log
+	// listener so the listener can enqueue before it moves the replication slot.
+	webhookSender := newWebhooksService(srvCfg, live.Served, perTenantManifest)
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		webhookSender.Run(ctx)
+	}()
+
 	var appHandler http.Handler
 	var siteStatus func() site.Status
 	if strings.TrimSpace(srvCfg.AppAddr) != "" {
@@ -275,7 +284,7 @@ func NewWithApp(ctx context.Context) (http.Handler, http.Handler, func(), error)
 	denoBaseStr := denoBaseURL(srvCfg, workerURL, dm)
 
 	// After hooks from the change log, on a pool of its own. Stops with ctx; drain waits for it.
-	afterHooks := newAfterHookListener(srvCfg, live.Served, dm != nil, perTenantManifest, withRebuildFold(rebuilds))
+	afterHooks := newAfterHookListener(srvCfg, live.Served, dm != nil, perTenantManifest, withRebuildFold(rebuilds), withWebhookFold(webhookSender))
 	if afterHooks != nil {
 		wg.Add(1)
 		go func() {
@@ -337,7 +346,7 @@ func NewWithApp(ctx context.Context) (http.Handler, http.Handler, func(), error)
 	// same one.
 	corsPolicy := DefaultCORSPolicy(srvCfg, corsorigins.DBStore{DB: db}, authCfg.SiteURL)
 	outerMux := buildOuterMux(srvCfg, live.For, healthProbes, ah, dm, utilities.Version, resources, sendEmailHook,
-		WithCORSPolicy(corsPolicy), WithAfterHookListener(afterHooks), WithIntegrations(integ), WithSchedules(sched), WithSiteRebuilds(rebuilds), WithAPIExternalURL(authCfg.API.ExternalURL), WithSiteURL(authCfg.SiteURL),
+		WithCORSPolicy(corsPolicy), WithAfterHookListener(afterHooks), WithIntegrations(integ), WithSchedules(sched), WithWebhooks(webhookSender), WithSiteRebuilds(rebuilds), WithAPIExternalURL(authCfg.API.ExternalURL), WithSiteURL(authCfg.SiteURL),
 		WithSessionCheck(sessioncheck.New(sessioncheck.DBStore{DB: db}, authCfg.Sessions, time.Now)),
 		WithAppMCP(DBMCPKeyStore{DB: db}, authCfg.JWT.Issuer), WithAppMCPHosts(authCfg.OAuthServer.AllowedResources),
 		WithConsentCaptcha(func() *conf.CaptchaConfiguration { return &authCfg.Security.Captcha }))

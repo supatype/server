@@ -70,8 +70,8 @@ func TenantRef(req *http.Request, managedProjectRef string, headerVerified bool)
 // Durability in pg_keyspace is configured by literal longest-prefix match, so a
 // key's tier is decided by the text that precedes the part that varies. Under
 // tenant:{ref}:rest: the ref sits between the fixed head and the class, and no
-// static rule can separate the response cache — which must be ephemeral, being
-// a cache — from the tenant config and DB credentials beside it, which must
+// static rule can separate the response cache, which must be ephemeral, being
+// a cache, from the tenant config and DB credentials beside it, which must
 // survive a restart. Under cache:rest: one rule covers every tenant's cache.
 func RestKeyPrefix(tenant string) string {
 	return fmt.Sprintf("cache:rest:%s:", tenant)
@@ -88,6 +88,9 @@ type keyParts struct {
 	Range    string
 	Language string
 	MaxRows  string
+	// Deps is what the answer depends on: the table-change counts of every table it reads. A write to
+	// one of them changes it, so the old answer stops matching.
+	Deps string
 }
 
 // BuildKey returns a keyspace key cache:rest:{ref}:{hash}.
@@ -112,6 +115,8 @@ func BuildKey(p keyParts) string {
 	b.WriteString(p.Language)
 	b.WriteByte(0)
 	b.WriteString(p.MaxRows)
+	b.WriteByte(0)
+	b.WriteString(p.Deps)
 	sum := sha256.Sum256([]byte(b.String()))
 	return fmt.Sprintf("cache:rest:%s:%s", p.Tenant, hex.EncodeToString(sum[:]))
 }

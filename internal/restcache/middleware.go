@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/sirupsen/logrus"
@@ -14,6 +15,7 @@ import (
 	"github.com/supatype/server/internal/data/keyspace"
 	"github.com/supatype/server/internal/proxy"
 	"github.com/supatype/server/internal/studioctx"
+	"github.com/supatype/server/internal/tablefeed"
 )
 
 // statusHeader tells the caller what the cache did: HIT, MISS, or BYPASS when
@@ -60,6 +62,20 @@ type Deps struct {
 	// Stats counts what the cache did, per table. Nil is allowed and means the
 	// outcomes are not counted; see Counter.
 	Stats *Counter
+
+	// Invalidation tells the cache which tables an answer depends on and whether any of them changed
+	// since it was kept. A write that did not go through REST (psql, a trigger, a function) reaches the
+	// cache only this way, so nil is not "no invalidation needed": it is "no way to know", and nothing
+	// is cached.
+	Invalidation Invalidation
+}
+
+// Invalidation is what makes a cached answer stop matching when the tables it was read from change.
+type Invalidation interface {
+	// Dependencies is the part of the cache key for an answer read from these tables of schema. When
+	// the answer must not come from, or go to, the cache it returns an empty part and the reason.
+	// It must answer from memory: it runs on every cacheable request, hits included.
+	Dependencies(schema string, read tablefeed.Read) (part, reason string)
 }
 
 // declaredCache is this request's ceiling, or nil when there is none to read.
@@ -185,11 +201,18 @@ func (d Deps) planFor(req *http.Request) (p plan, cacheable, bypassed bool) {
 		return plan{}, false, asked && d.Cache == nil
 	}
 
+	schema := d.SchemaFor(req)
+	deps, reason := d.dependencyPart(req, schema, table)
+	if reason != "" {
+		bypass(reason)
+		return plan{}, false, asked
+	}
+
 	usePublic := d.publicScope(req, table, tableCfg.AllowPublic && permitted.Public)
 	return plan{
 		key: BuildKey(keyParts{
 			Tenant:   tenant,
-			Schema:   d.SchemaFor(req),
+			Schema:   schema,
 			Method:   req.Method,
 			Path:     req.URL.Path,
 			RawQuery: req.URL.RawQuery,
@@ -198,12 +221,37 @@ func (d Deps) planFor(req *http.Request) (p plan, cacheable, bypassed bool) {
 			Range:    req.Header.Get("Range"),
 			Language: req.Header.Get("Accept-Language"),
 			MaxRows:  d.MaxRowsFor(req),
+			Deps:     deps,
 		}),
 		ttl:    ttl,
 		tenant: tenant,
 		table:  table,
 		scope:  cacheScopeLabel(usePublic),
 	}, true, false
+}
+
+// dependencyPart is the part of the key that changes when a table the answer was read from changes.
+//
+// What is read is the path's table, every table the select embeds, and every column name used. A request for
+// a profile other than the one the key is for is answered from another schema. A path that names no table
+// (an rpc call, whose body can read anything) or a select that cannot be read is not cacheable.
+func (d Deps) dependencyPart(req *http.Request, schema, table string) (part, reason string) {
+	if d.Invalidation == nil {
+		return "", ReasonInvalidationUnconfigured
+	}
+	if table == "" {
+		return "", ReasonSelectNotCacheable
+	}
+	for _, h := range []string{"Accept-Profile", "Content-Profile"} {
+		if p := strings.TrimSpace(req.Header.Get(h)); p != "" && p != schema {
+			return "", ReasonProfileMismatch
+		}
+	}
+	read, ok := ReadOf(table, req.URL.RawQuery)
+	if !ok {
+		return "", ReasonSelectNotCacheable
+	}
+	return d.Invalidation.Dependencies(schema, read)
 }
 
 // publicScope decides whether one cache entry may be shared across callers.

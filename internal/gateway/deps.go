@@ -24,12 +24,14 @@ import (
 	"github.com/supatype/server/internal/outerhealth"
 	"github.com/supatype/server/internal/proxy"
 	"github.com/supatype/server/internal/restcache"
+	"github.com/supatype/server/internal/rowcache"
 	"github.com/supatype/server/internal/schedules"
 	"github.com/supatype/server/internal/siterebuild"
 	"github.com/supatype/server/internal/sqlrunner"
 	"github.com/supatype/server/internal/studioauth"
 	"github.com/supatype/server/internal/studiobootstrap"
 	"github.com/supatype/server/internal/studiomembers"
+	"github.com/supatype/server/internal/tablefeed"
 	"github.com/supatype/server/internal/txwrite"
 )
 
@@ -95,6 +97,16 @@ type Deps struct {
 	// SiteRebuilds serves the content rebuild routes, or is nil where the bootstrap built none (a test
 	// mux). Set by WithSiteRebuilds.
 	SiteRebuilds *siterebuild.Service
+	// Invalidation tells the response cache which tables an answer depends on and whether any changed.
+	// Nil where the server has no database to learn it from, and then nothing is cached. Set by
+	// WithInvalidation.
+	Invalidation restcache.Invalidation
+	// RowCacheReconcile re-reads the manifest and reconciles the row cache against it. Nil on a gateway
+	// with no database of its own. Set by WithRowCacheReconcile.
+	RowCacheReconcile func(context.Context) (rowcache.Outcome, error)
+	// RowCacheSync reconciles a named set in the lifecycle's own turn, for the allowlist PATCH. Set by
+	// WithRowCacheSync.
+	RowCacheSync admin.RowCacheSync
 	// Baseline is the manifest with no request in hand, used by the mounts whose
 	// existence is decided once at startup rather than per tenant.
 	Baseline *proxy.RouteManifest
@@ -438,6 +450,26 @@ func (d *Deps) pushedAppMCP(req *http.Request) *proxy.AppMCP {
 // WithMCPSwitch replaces where the app MCP's runtime switch is kept.
 func WithMCPSwitch(store apiconfig.MCPSwitchStore) DepsOption {
 	return func(d *Deps) { d.MCPSwitch = store }
+}
+
+// WithInvalidation gives the response cache a way to learn that a table changed. A nil tracker leaves
+// it without one, which is not the same as one that never reports a change: the cache bypasses.
+func WithInvalidation(t *tablefeed.Tracker) DepsOption {
+	return func(d *Deps) {
+		if t != nil {
+			d.Invalidation = t
+		}
+	}
+}
+
+// WithRowCacheSync routes the allowlist PATCH's reconcile through fn.
+func WithRowCacheSync(fn admin.RowCacheSync) DepsOption {
+	return func(d *Deps) { d.RowCacheSync = fn }
+}
+
+// WithRowCacheReconcile serves POST /admin/v1/cache/rowcache/reconcile with fn.
+func WithRowCacheReconcile(fn func(context.Context) (rowcache.Outcome, error)) DepsOption {
+	return func(d *Deps) { d.RowCacheReconcile = fn }
 }
 
 // WithTxWrite gives the app MCP routes the executor of their transaction path in place of the one built

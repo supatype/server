@@ -33,7 +33,11 @@ type node struct {
 // empty item, a name with anything but letters, digits and underscores. Such a request must not be
 // cached, because a table missed here is a table whose writes would never clear the answer.
 func EmbeddedTables(rawQuery string) (tables []string, ok bool) {
-	root, ok := parseSelects(rawQuery, "")
+	values, err := url.ParseQuery(rawQuery)
+	if err != nil {
+		return nil, false
+	}
+	root, ok := parseSelects(values, "")
 	if !ok {
 		return nil, false
 	}
@@ -57,12 +61,12 @@ func EmbeddedTables(rawQuery string) (tables []string, ok bool) {
 // ReadOf is everything a GET reads that the request itself names: the tables it embeds, and every column
 // name in its select, filters and ordering. ok is false when any of it cannot be read with certainty.
 func ReadOf(table, rawQuery string) (tablefeed.Read, bool) {
-	root, ok := parseSelects(rawQuery, table)
-	if !ok {
-		return tablefeed.Read{}, false
-	}
 	values, err := url.ParseQuery(rawQuery)
 	if err != nil {
+		return tablefeed.Read{}, false
+	}
+	root, ok := parseSelects(values, table)
+	if !ok {
 		return tablefeed.Read{}, false
 	}
 	read := tablefeed.Read{Table: table}
@@ -85,11 +89,7 @@ func flatten(n *node, r *tablefeed.Read) {
 	}
 }
 
-func parseSelects(rawQuery, table string) (*node, bool) {
-	values, err := url.ParseQuery(rawQuery)
-	if err != nil {
-		return nil, false
-	}
+func parseSelects(values url.Values, table string) (*node, bool) {
 	root := &node{table: table}
 	for _, list := range values["select"] {
 		if !collectEmbeds(list, 0, root) {

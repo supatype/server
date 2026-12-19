@@ -9,6 +9,7 @@ import (
 	"github.com/supatype/server/internal/apiconfig"
 	"github.com/supatype/server/internal/config"
 	"github.com/supatype/server/internal/data"
+	"github.com/supatype/server/internal/data/keyspace"
 	"github.com/supatype/server/internal/rowcache"
 	"github.com/supatype/server/internal/rowcachelife"
 	"github.com/supatype/server/internal/tablefeed"
@@ -18,20 +19,23 @@ import (
 // policies the response cache invalidates by), or nil where it does not apply. See rowcachelife.
 func newRowCacheLifecycle(cfg *config.Config, resources *data.Resources, live *liveManifests, perTenantManifest bool) *rowcachelife.Lifecycle {
 	store := apiConfigStore(cfg, resources.PlatformCache())
-	// The feed is subscribed on the keyspace the answers are kept in. With none configured there is nothing
-	// to subscribe to, and the response cache bypasses.
-	var feed tablefeed.Source
-	if ks := resources.Cache(); ks.Available() {
-		feed = ks
-	}
 	return rowcachelife.New(rowcachelife.Config{
 		Manifests:    live,
 		ManifestPath: cfg.ManifestPath,
 		DB:           func() rowcache.DB { return poolOf(resources) },
 		Schema:       func() string { return storedSchema(store) },
 		Database:     databaseName(cfg),
-		Feed:         feed,
+		Feed:         feedOf(resources.Cache()),
 	}, perTenantManifest, resources.HasDatabase())
+}
+
+// feedOf is the keyspace the table-change feed is subscribed on, or nil with none configured: there is
+// nothing to subscribe to, and the response cache bypasses.
+func feedOf(ks keyspace.Client) tablefeed.Source {
+	if !ks.Available() {
+		return nil
+	}
+	return ks
 }
 
 // lifecycleOptions are the Deps a lifecycle supplies: the invalidation for the response cache, and the

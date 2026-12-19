@@ -36,15 +36,24 @@ const (
 // until it was restarted, though the password had been put right in the keyspace, and a keyspace
 // restarted under a running server was the same.
 func Dial(addr string, auth Auth) (Client, error) {
-	dial := func() (Client, error) { return New(addr, auth) }
+	return dialWith(func() (Client, error) { return New(addr, auth) }, auth.Keys, redialFirst, redialMax, announceConnected(addr))
+}
+
+// announceConnected is what is said once a redialing client gets through.
+func announceConnected(addr string) func() {
+	return func() {
+		logrus.WithField("addr", addr).Info("keyspace: connected after the first connection failed; caches are back on")
+	}
+}
+
+// dialWith is Dial for any dial: the first failure is returned with a client that keeps dialling.
+func dialWith(dial func() (Client, error), keys KeyLayout, first, ceiling time.Duration, connected func()) (Client, error) {
 	c, err := dial()
 	if err == nil {
 		return c, nil
 	}
-	r := newRedialing(dial, redialFirst, redialMax, func() {
-		logrus.WithField("addr", addr).Info("keyspace: connected after the first connection failed; caches are back on")
-	})
-	r.keys = auth.Keys
+	r := newRedialing(dial, first, ceiling, connected)
+	r.keys = keys
 	return r, err
 }
 

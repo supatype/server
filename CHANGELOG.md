@@ -1,5 +1,17 @@
 # Changelog
 
+## [2.27.0](https://github.com/supatype/server/compare/v2.26.0...v2.27.0) (2026-12-19)
+
+
+### Features
+
+* **rowcache:** register on manifest install, and invalidate the response cache on any write ([#239](https://github.com/supatype/server/issues/239)) ([678fc33](https://github.com/supatype/server/commit/678fc3355616fe06e810a07ad11100d102efb3b2))
+
+
+### Bug Fixes
+
+* **gateway:** enforce GraphQL introspection, max depth and max rows ([#236](https://github.com/supatype/server/issues/236)) ([11d75a7](https://github.com/supatype/server/commit/11d75a74ce9ac431d52d07214a7dd8a1d8f440c2))
+
 ## [2.26.0](https://github.com/supatype/server/compare/v2.25.0...v2.26.0) (2026-12-19)
 
 

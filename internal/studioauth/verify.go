@@ -6,6 +6,8 @@ import (
 	"strings"
 
 	jwt "github.com/golang-jwt/jwt/v5"
+
+	"github.com/supatype/server/internal/jwtsecret"
 )
 
 // Result is the outcome of an admin access check.
@@ -25,21 +27,25 @@ type Result struct {
 
 // VerifyBearerToken validates a user JWT and checks studio admin role membership.
 // Role resolution: app_metadata.role first, then top-level role when it is an admin role.
-func VerifyBearerToken(token string, jwtSecret string, adminRoles []string) Result {
+func VerifyBearerToken(token string, secrets jwtsecret.Set, adminRoles []string) Result {
 	token = strings.TrimSpace(token)
 	if token == "" {
 		return Result{Allowed: false, Message: msgAuthRequired}
 	}
-	if strings.TrimSpace(jwtSecret) == "" {
+	if secrets.Empty() {
 		return Result{Allowed: false, Message: "JWT secret not configured"}
 	}
 
 	claims := jwt.MapClaims{}
-	_, err := jwt.ParseWithClaims(token, claims, func(t *jwt.Token) (interface{}, error) {
-		if t.Method != jwt.SigningMethodHS256 {
-			return nil, jwt.ErrSignatureInvalid
-		}
-		return []byte(jwtSecret), nil
+	err := secrets.Try(func(secret string) error {
+		claims = jwt.MapClaims{}
+		_, err := jwt.ParseWithClaims(token, claims, func(t *jwt.Token) (interface{}, error) {
+			if t.Method != jwt.SigningMethodHS256 {
+				return nil, jwt.ErrSignatureInvalid
+			}
+			return []byte(secret), nil
+		})
+		return err
 	})
 	if err != nil {
 		return Result{Allowed: false, Message: msgInvalidToken}
@@ -65,8 +71,8 @@ func VerifyBearerToken(token string, jwtSecret string, adminRoles []string) Resu
 }
 
 // VerifyRequest extracts Bearer token from req and verifies it.
-func VerifyRequest(req *http.Request, jwtSecret string, adminRoles []string) Result {
-	return VerifyBearerToken(extractBearerToken(req), jwtSecret, adminRoles)
+func VerifyRequest(req *http.Request, secrets jwtsecret.Set, adminRoles []string) Result {
+	return VerifyBearerToken(extractBearerToken(req), secrets, adminRoles)
 }
 
 func resolveStudioAdminRole(claims jwt.MapClaims, adminRoles []string) (string, bool) {
@@ -125,7 +131,7 @@ func identityRefusal(req *http.Request, c Config, res Result) *Result {
 // membership row is refused even if their claims say "admin", and a member is
 // admitted without needing any claim at all.
 func ResolveAccess(req *http.Request, c Config) Result {
-	res := VerifyRequest(req, c.JWTSecret, c.adminRoles(req.Context()))
+	res := VerifyRequest(req, c.verifySecrets(), c.adminRoles(req.Context()))
 	if refusal := identityRefusal(req, c, res); refusal != nil {
 		return *refusal
 	}

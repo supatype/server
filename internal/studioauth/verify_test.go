@@ -1,6 +1,7 @@
 package studioauth
 
 import (
+	"github.com/supatype/server/internal/jwtsecret"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -29,7 +30,7 @@ func TestVerifyBearerToken_appMetadataRole(t *testing.T) {
 		},
 		"exp": time.Now().Add(time.Hour).Unix(),
 	})
-	result := VerifyBearerToken(token, testSecret, DefaultAdminRoles)
+	result := VerifyBearerToken(token, jwtsecret.Just(testSecret), DefaultAdminRoles)
 	if !result.Allowed {
 		t.Fatalf("expected allowed, got %q", result.Message)
 	}
@@ -44,7 +45,7 @@ func TestVerifyBearerToken_topLevelAdminRole(t *testing.T) {
 		"role": "supatype_admin",
 		"exp":  time.Now().Add(time.Hour).Unix(),
 	})
-	result := VerifyBearerToken(token, testSecret, DefaultAdminRoles)
+	result := VerifyBearerToken(token, jwtsecret.Just(testSecret), DefaultAdminRoles)
 	if !result.Allowed {
 		t.Fatalf("expected allowed, got %q", result.Message)
 	}
@@ -59,7 +60,7 @@ func TestVerifyBearerToken_nonAdminDenied(t *testing.T) {
 		},
 		"exp": time.Now().Add(time.Hour).Unix(),
 	})
-	result := VerifyBearerToken(token, testSecret, DefaultAdminRoles)
+	result := VerifyBearerToken(token, jwtsecret.Just(testSecret), DefaultAdminRoles)
 	if result.Allowed {
 		t.Fatal("expected denied")
 	}

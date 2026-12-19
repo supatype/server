@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/supatype/server/internal/jwtsecret"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -424,7 +425,7 @@ func TestReadAdminConfigFileWithNoWorkingDirectory(t *testing.T) {
 // Without a secret nothing can be verified, and that is a configuration fault
 // rather than the caller's.
 func TestVerifyWithNoSecretConfigured(t *testing.T) {
-	result := VerifyBearerToken("a.b.c", "   ", DefaultAdminRoles)
+	result := VerifyBearerToken("a.b.c", jwtsecret.Just("   "), DefaultAdminRoles)
 	if result.Allowed {
 		t.Error("a token was accepted with no secret to verify it against")
 	}
@@ -441,7 +442,7 @@ func TestATokenWithNoSubject(t *testing.T) {
 		"an empty sub":   {"sub": "", "role": "admin"},
 		"a sub of space": {"sub": "   ", "role": "admin"},
 	} {
-		result := VerifyBearerToken(signClaims(claims), testSecret, DefaultAdminRoles)
+		result := VerifyBearerToken(signClaims(claims), jwtsecret.Just(testSecret), DefaultAdminRoles)
 		if result.Allowed {
 			t.Errorf("%s: a token with no subject was accepted", name)
 		}

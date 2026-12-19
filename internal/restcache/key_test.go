@@ -1,6 +1,7 @@
 package restcache
 
 import (
+	"github.com/supatype/server/internal/jwtsecret"
 	"net/http"
 	"testing"
 )
@@ -52,15 +53,15 @@ func TestIdentityStableAcrossTokenRefresh(t *testing.T) {
 	tokenB := "bbb." + payloadB + ".other"
 	reqA := &http.Request{Header: http.Header{"Authorization": []string{"Bearer " + tokenA}}}
 	reqB := &http.Request{Header: http.Header{"Authorization": []string{"Bearer " + tokenB}}}
-	idA := IdentityForCache(reqA, nil, false)
-	idB := IdentityForCache(reqB, nil, false)
+	idA := IdentityForCache(reqA, jwtsecret.Set{}, false)
+	idB := IdentityForCache(reqB, jwtsecret.Set{}, false)
 	if idA != idB {
 		t.Fatalf("expected stable identity, got %q vs %q", idA, idB)
 	}
 }
 
 func TestIdentityPublicGlobal(t *testing.T) {
-	id := IdentityForCache(&http.Request{Header: http.Header{"Authorization": []string{"Bearer x"}}}, nil, true)
+	id := IdentityForCache(&http.Request{Header: http.Header{"Authorization": []string{"Bearer x"}}}, jwtsecret.Set{}, true)
 	if id != "global" {
 		t.Fatalf("got %q", id)
 	}

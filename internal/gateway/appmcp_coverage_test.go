@@ -3,6 +3,7 @@ package gateway
 import (
 	"context"
 	"errors"
+	"github.com/supatype/server/internal/jwtsecret"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -44,7 +45,7 @@ func TestAMintFailureIsRefusedForAWrongRoleAndUnavailableOtherwise(t *testing.T)
 func TestForwardSetsTheAnonKeyWhenOneIsConfiguredAndDropsTheCallersWhenNot(t *testing.T) {
 	claims := jwt.MapClaims{"sub": "u1", "role": studioauth.AppMCPRole, "scope": "mcp:read"}
 	for name, anon := range map[string]string{"with an anon key": "anon-key", "without": ""} {
-		a := &appMCP{secret: "s3cret-s3cret-s3cret-s3cret-s3", wantAud: "authenticated", anonKey: anon, now: time.Now}
+		a := &appMCP{secret: "s3cret-s3cret-s3cret-s3cret-s3", verify: jwtsecret.Just("s3cret-s3cret-s3cret-s3cret-s3"), wantAud: "authenticated", anonKey: anon, now: time.Now}
 		r := httptest.NewRequest(http.MethodGet, "/rest/v1/task", nil)
 		r.Header.Set("apikey", "whatever-the-caller-sent")
 		out, err := a.forward(r, appCaller{claims: claims}, &dataCall{})
@@ -58,7 +59,7 @@ func TestForwardSetsTheAnonKeyWhenOneIsConfiguredAndDropsTheCallersWhenNot(t *te
 			t.Errorf("%s: the minted token was not put in place of the caller's", name)
 		}
 	}
-	a := &appMCP{secret: "s", now: time.Now}
+	a := &appMCP{secret: "s", verify: jwtsecret.Just("s"), now: time.Now}
 	if _, err := a.forward(httptest.NewRequest(http.MethodGet, "/", nil), appCaller{claims: jwt.MapClaims{"role": studioauth.AppMCPRole, "f": func() {}}}, &dataCall{}); err == nil {
 		t.Fatal("claims that cannot be signed were forwarded")
 	}

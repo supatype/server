@@ -16,6 +16,7 @@ import (
 	"github.com/sirupsen/logrus"
 	"github.com/supatype/server/internal/apiconfig"
 	"github.com/supatype/server/internal/config"
+	"github.com/supatype/server/internal/jwtsecret"
 	"github.com/supatype/server/internal/mcpproof"
 	"github.com/supatype/server/internal/modes"
 	"github.com/supatype/server/internal/origins"
@@ -45,6 +46,7 @@ const apiKeyClientPrefix = "api-key:"
 // appMCP verifies and serves the calls an app-resource token makes.
 type appMCP struct {
 	secret   string
+	verify   jwtsecret.Set
 	wantAud  string
 	issuer   string
 	anonKey  string
@@ -79,6 +81,7 @@ type appMCP struct {
 func newAppMCP(d *Deps) *appMCP {
 	return &appMCP{
 		secret:      d.Config.JWTSecret,
+		verify:      d.Config.JWTSecrets(),
 		wantAud:     d.Config.JWTAud,
 		issuer:      d.MCPIssuer,
 		anonKey:     strings.TrimSpace(d.Config.AnonKey),
@@ -141,7 +144,11 @@ func (a *appMCP) authenticate(r *http.Request, bearer string) (appCaller, *appRe
 	if a.issuer != "" {
 		opts = append(opts, jwt.WithIssuer(a.issuer))
 	}
-	_, err := jwt.NewParser(opts...).ParseWithClaims(bearer, claims, func(*jwt.Token) (any, error) { return []byte(a.secret), nil })
+	err := a.verify.Try(func(secret string) error {
+		claims = jwt.MapClaims{}
+		_, err := jwt.NewParser(opts...).ParseWithClaims(bearer, claims, func(*jwt.Token) (any, error) { return []byte(secret), nil })
+		return err
+	})
 	if err != nil || mcpResourceOf(bearer, a.origins) != resourceApp {
 		return appCaller{}, unauthorized("The token is not valid for the app MCP")
 	}

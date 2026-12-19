@@ -89,7 +89,7 @@ func ModeChainWithPolicy(cfg *config.Config, manifestFor func(*http.Request) *pr
 			logrus.Warn("mux: managed mode but no tenant signing key or secret is set, tenant verification disabled")
 		}
 		return append(chain, func(next http.Handler) http.Handler {
-			return modes.APIKeyMiddleware(cfg.JWTSecret, next)
+			return modes.APIKeyMiddleware(cfg.JWTSecrets(), next)
 		})
 
 	case "standalone":

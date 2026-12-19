@@ -6,9 +6,12 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/supatype/server/internal/jwtsecret"
 )
 
 type jwtClaims struct {
@@ -50,7 +53,7 @@ func RestTableFromPath(path string) string {
 
 // IdentityForCache returns the auth component of a cache key.
 // usePublic → shared "global" scope; otherwise role:sub from verified JWT.
-func IdentityForCache(req *http.Request, jwtSecret []byte, usePublic bool) string {
+func IdentityForCache(req *http.Request, secrets jwtsecret.Set, usePublic bool) string {
 	if usePublic {
 		return "global"
 	}
@@ -58,7 +61,7 @@ func IdentityForCache(req *http.Request, jwtSecret []byte, usePublic bool) strin
 	if token == "" {
 		return "anon"
 	}
-	if claims := parseVerifiedJWT(token, jwtSecret); claims != nil {
+	if claims := parseVerifiedJWT(token, secrets); claims != nil {
 		role := strings.TrimSpace(claims.Role)
 		if role == "" {
 			role = "authenticated"
@@ -79,8 +82,8 @@ func bearerOrAPIKey(req *http.Request) string {
 	return strings.TrimSpace(req.Header.Get("apikey"))
 }
 
-func parseVerifiedJWT(token string, secret []byte) *jwtClaims {
-	if len(secret) == 0 {
+func parseVerifiedJWT(token string, secrets jwtsecret.Set) *jwtClaims {
+	if secrets.Empty() {
 		return parseJWTUnsafe(token)
 	}
 	parts := strings.Split(token, ".")
@@ -91,9 +94,14 @@ func parseVerifiedJWT(token string, secret []byte) *jwtClaims {
 	if err != nil {
 		return nil
 	}
-	mac := hmac.New(sha256.New, secret)
-	_, _ = mac.Write([]byte(parts[0] + "." + parts[1]))
-	if !hmac.Equal(mac.Sum(nil), sigBytes) {
+	if secrets.Try(func(secret string) error {
+		mac := hmac.New(sha256.New, []byte(secret))
+		_, _ = mac.Write([]byte(parts[0] + "." + parts[1]))
+		if hmac.Equal(mac.Sum(nil), sigBytes) {
+			return nil
+		}
+		return errNotSigned
+	}) != nil {
 		return nil
 	}
 	return parseJWTUnsafe(token)
@@ -117,3 +125,5 @@ func parseJWTUnsafe(token string) *jwtClaims {
 	}
 	return &claims
 }
+
+var errNotSigned = errors.New("token is not signed with an accepted secret")

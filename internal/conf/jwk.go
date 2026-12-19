@@ -7,6 +7,7 @@ import (
 
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/lestrrat-go/jwx/v2/jwk"
+	"github.com/supatype/server/internal/jwtsecret"
 )
 
 type JwtKeysDecoder map[string]JwkInfo
@@ -208,4 +209,22 @@ func SignsWithSharedSecret(config *JWTConfiguration) (bool, error) {
 		return false, err
 	}
 	return GetSigningAlg(signingJwk) == jwt.SigningMethodHS256, nil
+}
+
+// KeyFuncs is KeyFunc, then, while the rotation window of SecretPrevious is open, a lookup that
+// verifies an HS256 token with the previous shared secret. A verifier tries them in order and accepts
+// the first that verifies. Once the window closes only KeyFunc is returned.
+func (c *JWTConfiguration) KeyFuncs() []jwt.Keyfunc {
+	funcs := []jwt.Keyfunc{c.KeyFunc()}
+	accepted := jwtsecret.New(c.Secret, c.SecretPrevious, nil).Accepted()
+	if len(accepted) < 2 {
+		return funcs
+	}
+	previous := []byte(accepted[1])
+	return append(funcs, func(token *jwt.Token) (interface{}, error) {
+		if token.Header["alg"] != jwt.SigningMethodHS256.Name {
+			return nil, fmt.Errorf("the previous secret verifies only %s tokens", jwt.SigningMethodHS256.Name)
+		}
+		return previous, nil
+	})
 }

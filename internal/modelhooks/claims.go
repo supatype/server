@@ -5,6 +5,8 @@ import (
 	"strings"
 
 	"github.com/golang-jwt/jwt/v5"
+
+	"github.com/supatype/server/internal/jwtsecret"
 )
 
 // ClaimsFromBearer builds a ClaimsFunc that reads the caller from the request's bearer token.
@@ -17,10 +19,9 @@ import (
 //
 // A token with no `sub` is anonymous by this definition. The anon and service-role keys carry a role
 // and no subject, so they arrive here as null rather than as a user with an empty id.
-func ClaimsFromBearer(jwtSecret string) ClaimsFunc {
-	secret := strings.TrimSpace(jwtSecret)
+func ClaimsFromBearer(secrets jwtsecret.Set) ClaimsFunc {
 	return func(req *http.Request) *Claims {
-		if secret == "" {
+		if secrets.Empty() {
 			return nil
 		}
 		token := bearerToken(req)
@@ -29,11 +30,15 @@ func ClaimsFromBearer(jwtSecret string) ClaimsFunc {
 		}
 
 		parsed := jwt.MapClaims{}
-		if _, err := jwt.ParseWithClaims(token, parsed, func(t *jwt.Token) (any, error) {
-			if t.Method != jwt.SigningMethodHS256 {
-				return nil, jwt.ErrSignatureInvalid
-			}
-			return []byte(secret), nil
+		if err := secrets.Try(func(secret string) error {
+			parsed = jwt.MapClaims{}
+			_, err := jwt.ParseWithClaims(token, parsed, func(t *jwt.Token) (any, error) {
+				if t.Method != jwt.SigningMethodHS256 {
+					return nil, jwt.ErrSignatureInvalid
+				}
+				return []byte(secret), nil
+			})
+			return err
 		}); err != nil {
 			return nil
 		}

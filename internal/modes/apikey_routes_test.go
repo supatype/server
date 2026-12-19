@@ -1,6 +1,7 @@
 package modes_test
 
 import (
+	"github.com/supatype/server/internal/jwtsecret"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -64,7 +65,7 @@ var keyExemptRoutes = map[string]string{
 
 func gatedWithoutKey(pattern string) bool {
 	path := strings.TrimSuffix(pattern, "/*")
-	h := modes.APIKeyMiddleware("a-secret-of-at-least-thirty-two-characters", http.HandlerFunc(
+	h := modes.APIKeyMiddleware(jwtsecret.Just("a-secret-of-at-least-thirty-two-characters"), http.HandlerFunc(
 		func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) }))
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, path, nil))

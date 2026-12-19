@@ -8,6 +8,7 @@ import (
 	jwt "github.com/golang-jwt/jwt/v5"
 	"github.com/supatype/server/internal/config"
 	"github.com/supatype/server/internal/data"
+	"github.com/supatype/server/internal/jwtsecret"
 	"github.com/supatype/server/internal/proxy"
 	"github.com/supatype/server/internal/studiobootstrap"
 	"github.com/supatype/server/internal/studioctx"
@@ -17,7 +18,11 @@ import (
 
 // Config holds studio auth handler dependencies.
 type Config struct {
+	// JWTSecret signs every token Studio mints, and verifies the caller's.
 	JWTSecret string
+	// JWTSecretPrevious is the secret JWTSecret replaced, "<unix expiry>:<secret>" (jwtsecret). It only
+	// verifies, and only until its expiry.
+	JWTSecretPrevious string
 	// JWTAud is the user audience a caller's token must name, or carry none (tokenaud). Empty
 	// means "authenticated".
 	JWTAud         string
@@ -81,12 +86,13 @@ type StudioRoleLookup func(userID string) (string, bool)
 // ConfigFromServer builds handler config from ServerConfig and admin-config path.
 func ConfigFromServer(cfg *config.Config) Config {
 	return Config{
-		JWTSecret:       cfg.JWTSecret,
-		JWTAud:          cfg.JWTAud,
-		ServiceRoleKey:  cfg.ServiceRoleKey,
-		AnonKey:         cfg.AnonKey,
-		AdminRoles:      AdminRolesFromConfigFile(cfg.AdminConfigPath, cfg.StudioAdminRoles),
-		AdminConfigPath: cfg.AdminConfigPath,
+		JWTSecret:         cfg.JWTSecret,
+		JWTSecretPrevious: cfg.JWTSecretPrevious,
+		JWTAud:            cfg.JWTAud,
+		ServiceRoleKey:    cfg.ServiceRoleKey,
+		AnonKey:           cfg.AnonKey,
+		AdminRoles:        AdminRolesFromConfigFile(cfg.AdminConfigPath, cfg.StudioAdminRoles),
+		AdminConfigPath:   cfg.AdminConfigPath,
 	}
 }
 
@@ -442,4 +448,10 @@ func admitAsStudio(w http.ResponseWriter, req *http.Request, adm admission, path
 		return admission{}, false
 	}
 	return adm, true
+}
+
+// verifySecrets is the secret a caller's token may be verified against: the current one, and the
+// previous one while its rotation window is open.
+func (c Config) verifySecrets() jwtsecret.Set {
+	return jwtsecret.New(c.JWTSecret, c.JWTSecretPrevious, nil)
 }

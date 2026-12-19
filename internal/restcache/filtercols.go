@@ -103,12 +103,7 @@ func orderColumns(root *node, list string, add adder) bool {
 	for _, term := range terms {
 		term = strings.TrimSpace(term)
 		if open := strings.IndexByte(term, '('); open > 0 {
-			end := matchingClose(term, open)
-			if end < 0 {
-				return false
-			}
-			n := child(root, term[:open])
-			if n == nil || !add(resolveName(n, term[open+1:end])) {
+			if !add(embeddedOrderTerm(root, term, open)) {
 				return false
 			}
 			continue
@@ -118,6 +113,20 @@ func orderColumns(root *node, list string, add adder) bool {
 		}
 	}
 	return true
+}
+
+// embeddedOrderTerm reads `embed(name)` in an order list, where open is the index of the bracket. A term
+// whose bracket never closes, or that names an embed the select does not have, cannot be placed.
+func embeddedOrderTerm(root *node, term string, open int) (tablefeed.ColumnUse, bool) {
+	end := matchingClose(term, open)
+	if end < 0 {
+		return tablefeed.ColumnUse{}, false
+	}
+	n := child(root, term[:open])
+	if n == nil {
+		return tablefeed.ColumnUse{}, false
+	}
+	return resolveName(n, term[open+1:end])
 }
 
 // logicalColumns reads a group such as `(a.eq.1,or(b.gt.2,c.is.null))`.

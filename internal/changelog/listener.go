@@ -78,6 +78,14 @@ type Config struct {
 	// RebuildReady says whether the content rebuild count can take a batch right now. Until it can,
 	// the tables in Rebuild do not make the listener want a slot. Nil means always.
 	RebuildReady func() bool
+	// Webhooks returns the tables whose committed changes feed schema-declared outbound webhooks.
+	// Nil or empty means none.
+	Webhooks func() proxy.Webhooks
+	// FoldWebhooks takes each batch's webhook-watched row changes before the slot moves past them.
+	// Nil means changes on those tables are not enqueued.
+	FoldWebhooks WebhookFoldFunc
+	// WebhooksReady says whether the webhook store can take a batch right now. Nil means always.
+	WebhooksReady func() bool
 	// CloseDeadLetters releases whatever DeadLetters holds, such as its connection pool. Optional.
 	CloseDeadLetters func()
 }
@@ -242,6 +250,9 @@ func (l *Listener) wanted() bool {
 	if len(l.rebuildMap()) > 0 && l.cfg.Fold != nil && (l.cfg.RebuildReady == nil || l.cfg.RebuildReady()) {
 		return true
 	}
+	if len(l.webhooksMap()) > 0 && l.cfg.FoldWebhooks != nil && (l.cfg.WebhooksReady == nil || l.cfg.WebhooksReady()) {
+		return true
+	}
 	for table := range b.hooks {
 		if b.handles(b.schema, table) {
 			return true
@@ -291,13 +302,17 @@ func (l *Listener) read(ctx context.Context, s slot) error {
 func (l *Listener) readBatch(ctx context.Context, s slot) (int, error) {
 	b := l.builder()
 	rebuild := l.rebuildMap()
-	plans, txns, last, err := peekBatch(ctx, s, b, rebuild)
+	webhooks := l.webhooksMap()
+	plans, txns, last, err := peekBatch(ctx, s, b, rebuild, webhooks)
 	if err != nil || last == "" {
 		return 0, err
 	}
 	// Counted before any hook goes out, so a fold that cannot take the batch holds the slot without
 	// re-sending hooks on every read. A batch read again is counted once, by its commit LSN.
 	if err := l.fold(ctx, txns, rebuild, b.schema); err != nil {
+		return 0, err
+	}
+	if err := l.foldWebhooks(ctx, txns, webhooks, b.schema); err != nil {
 		return 0, err
 	}
 	// Rendered after the read, since the session cannot run a query while the slot is streaming.
@@ -314,9 +329,10 @@ func (l *Listener) readBatch(ctx context.Context, s slot) (int, error) {
 
 // peekBatch reads the batch without moving the slot: a plan for each transaction a hook wants, the
 // transactions themselves, and the LSN to move the slot to.
-func peekBatch(ctx context.Context, s slot, b builder, rebuild map[string]proxy.TableSiteRebuild) ([]plan, []*Txn, string, error) {
+func peekBatch(ctx context.Context, s slot, b builder, rebuild map[string]proxy.TableSiteRebuild, webhooks proxy.Webhooks) ([]plan, []*Txn, string, error) {
 	asm := newAssembler(func(schema, table string) bool {
-		return b.handles(schema, table) || watchedRebuild(rebuild, schema, b.schema, table)
+		return b.handles(schema, table) || watchedRebuild(rebuild, schema, b.schema, table) ||
+			watchedWebhook(webhooks, schema, b.schema, table)
 	})
 	var plans []plan
 	var txns []*Txn
@@ -341,6 +357,19 @@ func (l *Listener) fold(ctx context.Context, txns []*Txn, rebuild map[string]pro
 		return nil
 	}
 	return l.cfg.Fold(ctx, batch)
+}
+
+// foldWebhooks hands the batch's webhook-watched row changes to the webhook service before the slot
+// moves past them.
+func (l *Listener) foldWebhooks(ctx context.Context, txns []*Txn, webhooks proxy.Webhooks, schema string) error {
+	if l.cfg.FoldWebhooks == nil || len(webhooks) == 0 {
+		return nil
+	}
+	batch := webhookFolds(txns, webhooks, schema)
+	if len(batch) == 0 {
+		return nil
+	}
+	return l.cfg.FoldWebhooks(ctx, batch)
 }
 
 // builder snapshots the hook map and shapes for one batch, so a manifest reload mid-batch cannot
@@ -376,6 +405,14 @@ func (l *Listener) rebuildMap() map[string]proxy.TableSiteRebuild {
 		return nil
 	}
 	return l.cfg.Rebuild()
+}
+
+// webhooksMap is the tables with schema-declared webhooks, as the manifest holds them now.
+func (l *Listener) webhooksMap() proxy.Webhooks {
+	if l.cfg.Webhooks == nil {
+		return nil
+	}
+	return l.cfg.Webhooks()
 }
 
 // folds reduces a batch to the transactions a content rebuild counts, against one snapshot of the map.

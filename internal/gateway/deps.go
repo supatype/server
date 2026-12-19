@@ -31,6 +31,7 @@ import (
 	"github.com/supatype/server/internal/studiobootstrap"
 	"github.com/supatype/server/internal/studiomembers"
 	"github.com/supatype/server/internal/txwrite"
+	"github.com/supatype/server/internal/webhooks"
 )
 
 // Deps is everything the mounts need.
@@ -92,6 +93,9 @@ type Deps struct {
 	// Schedules serves the timed jobs' admin routes, or is nil where the bootstrap built none (a test
 	// mux). Set by WithSchedules.
 	Schedules *schedules.Service
+	// Webhooks serves the schema-declared webhook admin routes, or is nil where the bootstrap built
+	// none (a test mux). Set by WithWebhooks.
+	Webhooks *webhooks.Service
 	// SiteRebuilds serves the content rebuild routes, or is nil where the bootstrap built none (a test
 	// mux). Set by WithSiteRebuilds.
 	SiteRebuilds *siterebuild.Service

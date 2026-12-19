@@ -148,6 +148,10 @@ type RouteManifest struct {
 	// config. The server keeps the clock (internal/schedules). A manifest without the key has no jobs.
 	Schedules map[string]schedspec.Schedule `json:"schedules,omitempty"`
 
+	// Webhooks maps table name → webhook name → the schema-declared outbound webhook, written by
+	// `supatype push` from a model's `webhooks` block. A manifest without the key has none.
+	Webhooks Webhooks `json:"webhooks,omitempty"`
+
 	// SiteRebuild maps table name -> what a committed change on it does to the project's static sites,
 	// written by `supatype push` from each model's `site` option. An absent or empty map means no model
 	// rebuilds. A server from before it ignores the unknown key.
@@ -355,6 +359,7 @@ func CloneRouteManifest(m *RouteManifest) *RouteManifest {
 	cm.Schedules = schedspec.CloneSchedules(m.Schedules)
 	cm.SiteRebuild = cloneSiteRebuild(m.SiteRebuild)
 	cm.SiteRebuildTarget = cloneSiteRebuildTarget(m.SiteRebuildTarget)
+	cm.Webhooks = CloneWebhooks(m.Webhooks)
 	// A copy, so one tenant's reload cannot write into another's.
 	cm.Services = maps.Clone(m.Services)
 	return &cm
@@ -457,6 +462,7 @@ func MergeRouteManifest(base, overlay *RouteManifest) {
 	mergeIntegrations(base, overlay)
 	mergeSchedules(base, overlay)
 	mergeSiteRebuild(base, overlay)
+	mergeWebhooks(base, overlay)
 	// Wholesale: a limit the control plane dropped has to stop applying, which a per-field merge
 	// would not do.
 	if overlay.Limits != nil {

@@ -18,6 +18,14 @@ type RouteLimits struct {
 	// rebuild over it is held until one falls out of the window, never dropped. Zero means no limit,
 	// which is how a self-hosted project runs.
 	SiteRebuildsPerHour int `json:"site_rebuilds_per_hour,omitempty"`
+
+	// JobRunRetentionDays is how many days of timed-job run history the project keeps. Zero means the
+	// server's own default applies.
+	JobRunRetentionDays int `json:"job_run_retention_days,omitempty"`
+
+	// WebhookDeliveryRetentionDays is how many days of webhook delivery history the project keeps.
+	// Zero means the server's own default applies.
+	WebhookDeliveryRetentionDays int `json:"webhook_delivery_retention_days,omitempty"`
 }
 
 // FunctionsTimeout is the whole-call deadline, or zero for none.
@@ -51,4 +59,20 @@ func (l *RouteLimits) SiteRebuildLimit() int {
 		return 0
 	}
 	return l.SiteRebuildsPerHour
+}
+
+// JobRunRetention returns the configured job run retention, or zero when the plan set none.
+func (l *RouteLimits) JobRunRetention() int {
+	if l == nil || l.JobRunRetentionDays <= 0 {
+		return 0
+	}
+	return l.JobRunRetentionDays
+}
+
+// WebhookDeliveryRetention returns the configured webhook delivery retention, or zero when none.
+func (l *RouteLimits) WebhookDeliveryRetention() int {
+	if l == nil || l.WebhookDeliveryRetentionDays <= 0 {
+		return 0
+	}
+	return l.WebhookDeliveryRetentionDays
 }

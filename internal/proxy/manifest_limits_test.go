@@ -63,3 +63,18 @@ func TestMergeAndCloneKeepFunctionLimits(t *testing.T) {
 		t.Fatalf("limits lost across merge and clone: %s", out)
 	}
 }
+
+func TestRetentionLimitAccessors(t *testing.T) {
+	var nilLimits *RouteLimits
+	if nilLimits.JobRunRetention() != 0 || nilLimits.WebhookDeliveryRetention() != 0 {
+		t.Error("nil limits must report no configured retention")
+	}
+	zero := &RouteLimits{JobRunRetentionDays: 0, WebhookDeliveryRetentionDays: -1}
+	if zero.JobRunRetention() != 0 || zero.WebhookDeliveryRetention() != 0 {
+		t.Errorf("non-positive retention = %d, %d, want 0", zero.JobRunRetention(), zero.WebhookDeliveryRetention())
+	}
+	set := &RouteLimits{JobRunRetentionDays: 7, WebhookDeliveryRetentionDays: 30}
+	if set.JobRunRetention() != 7 || set.WebhookDeliveryRetention() != 30 {
+		t.Errorf("retention = %d, %d, want 7, 30", set.JobRunRetention(), set.WebhookDeliveryRetention())
+	}
+}

@@ -1,5 +1,13 @@
 # Changelog
 
+## [2.26.0](https://github.com/supatype/server/compare/v2.25.0...v2.26.0) (2026-12-19)
+
+
+### Features
+
+* store job runs and send schema-declared webhooks ([ff43aa5](https://github.com/supatype/server/commit/ff43aa5483205163cd97c53b44f2289059ad91b7))
+* store job runs and send schema-declared webhooks ([43486ed](https://github.com/supatype/server/commit/43486edec8cf66168ce396c4fb3fd35e59d84298))
+
 ## [2.25.0](https://github.com/supatype/server/compare/v2.24.1...v2.25.0) (2026-12-17)
 
 

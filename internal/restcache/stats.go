@@ -4,13 +4,15 @@ import (
 	"sort"
 	"sync"
 	"time"
+
+	"github.com/supatype/server/internal/tablefeed"
 )
 
 // Outcome is what the cache did with one request that asked to be cached.
 //
 // Only requests that asked are counted. A GET without `X-Supatype-Cache` was
 // never a candidate, and counting it would bury the number this exists to
-// produce — how much of what a project asked to cache actually was.
+// produce: how much of what a project asked to cache actually was.
 type Outcome string
 
 const (
@@ -45,6 +47,25 @@ const (
 	// ReasonStoreFailed is a response served from upstream that could not be
 	// written back.
 	ReasonStoreFailed = "store_failed"
+	// ReasonSelectNotCacheable is a request whose select= could not be read with certainty, or an
+	// rpc call. What it reads is unknown, so nothing could clear its answer when that changed.
+	ReasonSelectNotCacheable = "select_not_cacheable"
+	// ReasonInvalidationUnconfigured is a server with no way to learn that a table changed: no
+	// database connection string, or no feed. An answer nothing can clear is not kept.
+	ReasonInvalidationUnconfigured = tablefeed.ReasonUnconfigured
+	// ReasonInvalidationFeedDown is the table-change feed gone quiet or not yet heard. Nothing is
+	// served from the cache or stored in it until it is back.
+	ReasonInvalidationFeedDown = tablefeed.ReasonFeedDown
+	// ReasonInvalidationUnknownTable is a table the server has no record of as a base table (a view,
+	// a function result, or one created since it last looked).
+	ReasonInvalidationUnknownTable = tablefeed.ReasonUnknownTable
+	// ReasonInvalidationUnresolvedRelationship is an embed with no direct foreign key to its parent.
+	ReasonInvalidationUnresolvedRelationship = tablefeed.ReasonUnresolvedRelationship
+	// ReasonInvalidationUnknownColumn is a name that is not a column of its table: a computed field.
+	ReasonInvalidationUnknownColumn = tablefeed.ReasonUnknownColumn
+	// ReasonProfileMismatch is a request naming a schema other than the one resolved for it, with
+	// Accept-Profile or Content-Profile.
+	ReasonProfileMismatch = "profile_mismatch"
 )
 
 // The caps that keep the counter's memory bounded.
@@ -66,8 +87,8 @@ const (
 // pg_keyspace counts hits and misses per keyspace, worker and tenant, never per
 // table: the key is opaque to it. This service parses the table out of the
 // request to build that key, so it is the only place the per-table number can
-// come from, and both screens that want it — the free tier's "here is what you
-// are missing" and a paid project's per-table effectiveness — want the same
+// come from, and both screens that want it (the free tier's "here is what you
+// are missing" and a paid project's per-table effectiveness) want the same
 // counter.
 //
 // The zero value is not usable; NewCounter sets the start of the window. A nil

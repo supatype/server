@@ -110,13 +110,19 @@ type Deps struct {
 	// HookDeadLetters resolves the after-hook dead-letter service, or nil where this server keeps
 	// none. Nil answers /hooks/dead-letters with 503.
 	HookDeadLetters func() *changelog.DeadLetters
+	// RowCacheReconcile serves POST /cache/rowcache/reconcile. Nil answers 503: a gateway with no database
+	// of its own has no row cache to register.
+	RowCacheReconcile ReconcileRowCache
+	// RowCacheSync runs a reconcile of a named set in the same turn as every other, which is what a PATCH
+	// of the allowlist uses so it cannot overlap the lifecycle's own passes. Nil reconciles directly.
+	RowCacheSync RowCacheSync
 }
 
 func Handler(d Deps) http.Handler {
 	store, cfg, vc, platform, stats := d.Store, d.Config, d.Cache, d.Platform, d.Stats
 	mux := http.NewServeMux()
 
-	mux.HandleFunc("/config/rest", restConfigRoute(store, cfg, platform, d.Monitor, d.Declared))
+	mux.HandleFunc("/config/rest", restConfigRoute(store, cfg, platform, rowCacheAccess{db: d.Monitor, sync: d.RowCacheSync}, d.Declared))
 	mux.HandleFunc("/config/graphql", graphQLConfigRoute(store))
 	mux.HandleFunc("/config/mcp", mcpConfigRoute(d.MCPSwitch, d.MCPApp, mcpTenant(cfg)))
 
@@ -130,13 +136,14 @@ func Handler(d Deps) http.Handler {
 	mountHookDeadLetterRoutes(mux, d.HookDeadLetters)
 	mountCacheRoutes(mux, cfg, vc, platform, stats)
 	mountKeyspaceStatsRoutes(mux, cfg, d.Monitor)
+	mountRowCacheReconcile(mux, d.RowCacheReconcile)
 
 	return RequireServiceRole(cfg, mux)
 }
 
 // ─── REST configuration ───────────────────────────────────────────────────────
 
-func restConfigRoute(store apiconfig.Store, cfg *config.Config, tenants keyspace.Client, db rowcache.DB, declared declaredFor) http.HandlerFunc {
+func restConfigRoute(store apiconfig.Store, cfg *config.Config, tenants keyspace.Client, rc rowCacheAccess, declared declaredFor) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method {
 		case http.MethodGet:
@@ -152,7 +159,7 @@ func restConfigRoute(store apiconfig.Store, cfg *config.Config, tenants keyspace
 				Declared:   declaredTables(declared, r),
 			})
 		case http.MethodPatch:
-			patchRestConfig(w, r, store, cfg, tenants, db, declared)
+			patchRestConfig(w, r, store, cfg, tenants, rc, declared)
 		default:
 			writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
 		}
@@ -167,7 +174,7 @@ type restPatch struct {
 	CacheTables *map[string]apiconfig.RestTableCacheConfig `json:"cache_tables"`
 }
 
-func patchRestConfig(w http.ResponseWriter, r *http.Request, store apiconfig.Store, cfg *config.Config, tenants keyspace.Client, db rowcache.DB, declared declaredFor) {
+func patchRestConfig(w http.ResponseWriter, r *http.Request, store apiconfig.Store, cfg *config.Config, tenants keyspace.Client, rc rowCacheAccess, declared declaredFor) {
 	var body restPatch
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid JSON")
@@ -235,7 +242,7 @@ func patchRestConfig(w http.ResponseWriter, r *http.Request, store apiconfig.Sto
 	// database round trips behind edits that have nothing to do with caching.
 	resp := restConfigResponse{RestConfig: api.Rest, Adjusted: adjustments}
 	if body.CacheTables != nil {
-		resp.RowCache = reconcileRowCache(r, db, api.Rest.Schema, ceiling)
+		resp.RowCache = reconcileRowCache(r, rc, api.Rest.Schema, ceiling)
 	}
 	utilities.WriteJSON(w, http.StatusOK, resp)
 }
@@ -286,7 +293,7 @@ type rowCacheReconcile struct {
 // allowlist is saved and the response cache is already live by the time this
 // runs; a 502 here would tell a user their change did not take when it did.
 // So every outcome is reported in the body and the status stays 200.
-func reconcileRowCache(r *http.Request, db rowcache.DB, schema string, declared map[string]proxy.TableCache) *rowCacheReconcile {
+func reconcileRowCache(r *http.Request, rc rowCacheAccess, schema string, declared map[string]proxy.TableCache) *rowCacheReconcile {
 	// **The schema, not the runtime allowlist.** The first cut of registration read
 	// `cache_tables[].enabled`, which made Mode B a runtime toggle. It is not one: the row cache
 	// is eventual with a bound rather than read-your-writes, and whether a table tolerates a read
@@ -298,7 +305,7 @@ func reconcileRowCache(r *http.Request, db rowcache.DB, schema string, declared 
 		schema = apiconfig.DefaultApiConfig().Rest.Schema
 	}
 
-	outcome, err := rowcache.Reconcile(r.Context(), db, schema, tables)
+	outcome, err := rc.reconcile(r.Context(), schema, tables)
 	switch {
 	case errors.Is(err, rowcache.ErrUnavailable):
 		return &rowCacheReconcile{Unavailable: true}

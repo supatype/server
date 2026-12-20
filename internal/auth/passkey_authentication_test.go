@@ -210,6 +210,19 @@ func (ts *PasskeyTestSuite) TestPasskeySignInWrongOrigin() {
 	ts.Equal(uint32(0), creds[0].SignCount, "refused assertion must not update the sign count")
 }
 
+// TestPasskeySignInWrongRPID refuses an assertion signed for a different relying party.
+func (ts *PasskeyTestSuite) TestPasskeySignInWrongRPID() {
+	va := ts.registerPasskey()
+	optionsResp := ts.startAuthentication(nil)
+	va.rpID = "evil.example"
+
+	assertion, err := va.getAssertion(optionsResp.Options, []byte(ts.TestUser.ID.String()))
+	require.NoError(ts.T(), err)
+	w := ts.verifyAuthentication(optionsResp.ChallengeID, assertion)
+	ts.Equal(http.StatusBadRequest, w.Code)
+	ts.Equal("webauthn_verification_failed", errorCodeOf(ts.T(), w))
+}
+
 // TestPasskeySignInReplayedChallenge refuses to use a consumed challenge a second time.
 func (ts *PasskeyTestSuite) TestPasskeySignInReplayedChallenge() {
 	va := ts.registerPasskey()

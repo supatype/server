@@ -52,9 +52,11 @@ func (ts *PasskeyTestSuite) SetupTest() {
 		ChallengeExpiryDuration: 5 * time.Minute,
 	}
 
-	// Create test user
+	// Create test user, confirmed as sign-in requires
 	u, err := models.NewUser("", "passkey@example.com", "password", ts.Config.JWT.Aud, nil)
 	require.NoError(ts.T(), err)
+	confirmedAt := time.Now()
+	u.EmailConfirmedAt = &confirmedAt
 	require.NoError(ts.T(), ts.API.db.Create(u))
 
 	// Create session

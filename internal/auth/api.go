@@ -338,6 +338,12 @@ func NewAPIWithVersion(globalConfig *conf.GlobalConfiguration, db *storage.Conne
 		r.Route("/passkeys", func(r *router) {
 			r.Use(api.requirePasskeyEnabled)
 
+			// Authentication uses the same per-client limiter as the password sign-in token route.
+			r.Route("/authentication", func(r *router) {
+				r.With(api.limitHandler(api.limiterOpts.Token)).Post("/options", api.PasskeyAuthenticationOptions)
+				r.With(api.limitHandler(api.limiterOpts.Token)).Post("/verify", api.PasskeyAuthenticationVerify)
+			})
+
 			r.With(api.requireAuthentication).With(api.requireNotAnonymous).Route("/registration", func(r *router) {
 				r.Post("/options", api.PasskeyRegistrationOptions)
 				r.Post("/verify", api.PasskeyRegistrationVerify)

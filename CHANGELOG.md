@@ -1,5 +1,13 @@
 # Changelog
 
+## [2.28.0](https://github.com/supatype/server/compare/v2.27.0...v2.28.0) (2026-12-20)
+
+
+### Features
+
+* **auth:** add passkey sign-in endpoints ([78ff43b](https://github.com/supatype/server/commit/78ff43b11334623552d278f5c8b58da023302ec4))
+* **auth:** add passkey sign-in endpoints ([43f7969](https://github.com/supatype/server/commit/43f7969231ed19462df3af22bf0fa6c7c1f23443))
+
 ## [2.27.0](https://github.com/supatype/server/compare/v2.26.0...v2.27.0) (2026-12-19)
 
 

@@ -115,3 +115,22 @@ func TestFieldShapeCacheFollowsTheConfigBody(t *testing.T) {
 		t.Fatalf("no config leaves the models as they were: %+v", got)
 	}
 }
+
+// A config nested deeper than the schema allows stops at maxShapeDepth: the fourth level of blocks
+// is named but its block types are not followed.
+func TestWithFieldShapesStopsAtTheDepthLimit(t *testing.T) {
+	level := func(inner string) string {
+		return `{"name": "b", "fields": [{"name": "items", "widget": "blocks", "options": {"blockTypes": [` + inner + `]}}]}`
+	}
+	cfg := `{"models": [{"tableName": "page", "fields": [
+	  {"name": "sections", "widget": "blocks", "options": {"blockTypes": [` + level(level(level(`{"name": "deep", "fields": []}`))) + `]}}
+	]}]}`
+	got := WithFieldShapes([]AppMCPModel{pageModel()}, []byte(cfg))[0].Fields[2]
+	third := got.Blocks[0].Nested[0].Blocks[0].Nested[0]
+	if third.Blocks == nil {
+		t.Fatalf("level three must still list its block types: %+v", third)
+	}
+	if fourth := third.Blocks[0].Nested[0]; fourth.Blocks != nil {
+		t.Errorf("level four must not be followed: %+v", fourth)
+	}
+}

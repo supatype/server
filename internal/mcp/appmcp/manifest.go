@@ -37,6 +37,30 @@ type Field struct {
 	// Enum lists the allowed values of a union or enum field.
 	Enum        []any   `json:"enum"`
 	Description *string `json:"description"`
+	// Kind is KindRichText or KindBlocks for a json column that holds one. Blocks are the block types it
+	// allows, with the names allowed one level down. Both are absent for any other field.
+	Kind   string  `json:"kind"`
+	Blocks []Block `json:"blocks"`
+}
+
+// The kinds of a field whose value has a shape of its own.
+const (
+	KindRichText = "richText"
+	KindBlocks   = "blocks"
+)
+
+// Block is one block type a rich text or blocks field allows.
+type Block struct {
+	Name string `json:"name"`
+	// Nested are the block's own rich text and blocks fields.
+	Nested []NestedField `json:"nested"`
+}
+
+// NestedField is a rich text or blocks field inside a block.
+type NestedField struct {
+	Name   string  `json:"name"`
+	Kind   string  `json:"kind"`
+	Blocks []Block `json:"blocks"`
 }
 
 // Model is one model the developer exposed.

@@ -70,7 +70,10 @@ type appMCP struct {
 	keyLimit *clientLimiter
 	// writes is the transaction path SQL tools and bulk calls run on. Its Available says whether this server can.
 	writes func() *txwrite.Executor
-	now    func() time.Time
+	// adminConfig is the admin config the last push recorded, or nil when there is none to read. The models
+	// answer takes the shape of rich text and blocks fields from it.
+	adminConfig func(context.Context) []byte
+	now         func() time.Time
 	// cfg and inProcessDeno resolve where a function tool is sent, as the invocation proxy does.
 	cfg           *config.Config
 	inProcessDeno bool
@@ -99,6 +102,7 @@ func newAppMCP(d *Deps) *appMCP {
 		},
 		keyLimit:      newClientLimiter(keyExchangeBurst, keyExchangeRefill),
 		writes:        d.txExecutor,
+		adminConfig:   adminConfigReader(d),
 		now:           time.Now,
 		cfg:           d.Config,
 		inProcessDeno: d.Deno != nil,
@@ -322,4 +326,18 @@ func writeAppRefusal(w http.ResponseWriter, ref *appRefusal) {
 		body["message"] = ref.message
 	}
 	utilities.WriteJSON(w, ref.status, body)
+}
+
+// adminConfigReader reads the stored admin config for the models answer, kept for a few seconds as
+// Studio's admission keeps it. A config that cannot be read is nil: the models are then described as
+// before, which is better than an answer that fails.
+func adminConfigReader(d *Deps) func(context.Context) []byte {
+	stored := studioauth.CachedAdminConfig(d.storedAdminConfig(), adminConfigCacheTTL)
+	return func(ctx context.Context) []byte {
+		body, err := studioauth.ResolveAdminConfig(ctx, stored, d.Config.AdminConfigPath)
+		if err != nil {
+			return nil
+		}
+		return body
+	}
 }

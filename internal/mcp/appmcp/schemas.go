@@ -43,7 +43,7 @@ func fieldSchema(f Field) schema {
 	if f.Description != nil && *f.Description != "" {
 		s["description"] = *f.Description
 	}
-	return s
+	return withShape(f, s)
 }
 
 func objectSchema(props schema, required []string) schema {

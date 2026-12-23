@@ -76,7 +76,11 @@ func respondModels(w http.ResponseWriter, a *appMCP, _ appCaller, r *http.Reques
 	app, _ := a.app(r)
 	answer := app.ModelsAnswer(a.writes().Available() == nil)
 	if models, ok := answer["models"].([]proxy.AppMCPModel); ok {
-		answer["models"] = withBulkOnlyWhereItRuns(models, a.writes().Available() == nil)
+		models = withBulkOnlyWhereItRuns(models, a.writes().Available() == nil)
+		if a.adminConfig != nil {
+			models = proxy.WithFieldShapes(models, a.adminConfig(r.Context()))
+		}
+		answer["models"] = models
 	}
 	utilities.WriteJSON(w, http.StatusOK, answer)
 }

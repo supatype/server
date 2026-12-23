@@ -92,3 +92,46 @@ func TestFieldSchemaWithoutAdminInfoIsAnyValue(t *testing.T) {
 		t.Fatalf("a json column with no admin info is any value plus its description, got %v", s)
 	}
 }
+
+// A localised column is stored { "<locale>": value } and the CHECK reads each locale, so the schema
+// is an object of per-locale shapes and not the bare array or document.
+func TestFieldSchemaLocalisedBlocksIsOneShapePerLocale(t *testing.T) {
+	s := fieldSchema(Field{Name: "sections", Type: "jsonb", Kind: KindBlocks, Blocks: columnsBlocks, Localized: true, Locales: []string{"en", "de"}})
+	if s["type"] != "object" {
+		t.Fatalf("a localised blocks field is an object keyed by locale, got %v", s["type"])
+	}
+	per := asMap(t, s["additionalProperties"])
+	if per["type"] != "array" {
+		t.Fatalf("each locale holds the blocks array, got %v", per["type"])
+	}
+	for _, want := range []string{`"en": value`, `"de": value`, "hero, columns"} {
+		if !strings.Contains(s["description"].(string), want) {
+			t.Errorf("description lacks %q: %s", want, s["description"])
+		}
+	}
+}
+
+func TestFieldSchemaLocalisedRichTextIsOneDocumentPerLocale(t *testing.T) {
+	s := fieldSchema(Field{Name: "body", Type: "jsonb", Kind: KindRichText, Localized: true})
+	per := asMap(t, s["additionalProperties"])
+	if _, has := asMap(t, per["properties"])["root"]; !has || s["type"] != "object" {
+		t.Fatalf("each locale holds a Lexical document: %v", s)
+	}
+	if _, has := s["properties"]; has {
+		t.Fatal("the document must not sit at the top level of a localised field")
+	}
+}
+
+func TestFieldSchemaLocalisedNestedFieldIsOneShapePerLocale(t *testing.T) {
+	blocks := []Block{{Name: "columns", Nested: []NestedField{{Name: "items", Kind: KindBlocks, Localized: true, Locales: []string{"en"}, Blocks: []Block{{Name: "card"}}}}}}
+	s := fieldSchema(Field{Name: "sections", Type: "jsonb", Kind: KindBlocks, Blocks: blocks})
+	rule := asMap(t, asMap(t, s["items"])["allOf"].([]any)[0])
+	data := asMap(t, asMap(t, asMap(t, rule["then"])["properties"])["data"])
+	items := asMap(t, asMap(t, data["properties"])["items"])
+	if items["type"] != "object" || asMap(t, items["additionalProperties"])["type"] != "array" {
+		t.Fatalf("a localised nested field is one array per locale: %v", items)
+	}
+	if !strings.Contains(s["description"].(string), "localised blocks field") {
+		t.Errorf("the description names the nested field as localised: %v", s["description"])
+	}
+}

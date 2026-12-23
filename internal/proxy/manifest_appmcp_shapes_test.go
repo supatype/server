@@ -76,3 +76,42 @@ func TestWithFieldShapesReadsGlobalsAndDoesNotChangeItsInput(t *testing.T) {
 		t.Error("the live manifest's field was written to")
 	}
 }
+
+const localisedAdminConfig = `{
+  "localization": {"locales": ["en", "de"], "defaultLocale": "en"},
+  "models": [{"tableName": "page", "fields": [
+    {"name": "body", "widget": "richtext", "localized": true, "options": {"blockTypes": [
+      {"name": "columns", "fields": [{"name": "items", "widget": "blocks", "localized": true, "options": {"blockTypes": [{"name": "card", "fields": []}]}}]}
+    ]}},
+    {"name": "sections", "widget": "blocks", "localized": false, "options": {"blockTypes": [{"name": "hero", "fields": []}]}}
+  ]}]
+}`
+
+func TestWithFieldShapesCarriesLocalisation(t *testing.T) {
+	got := WithFieldShapes([]AppMCPModel{pageModel()}, []byte(localisedAdminConfig))[0].Fields
+	body, sections := got[1], got[2]
+	if !body.Localized || !reflect.DeepEqual(body.Locales, []string{"en", "de"}) {
+		t.Errorf("body = %+v, want localised in en and de", body)
+	}
+	if n := body.Blocks[0].Nested[0]; !n.Localized || !reflect.DeepEqual(n.Locales, []string{"en", "de"}) {
+		t.Errorf("nested items = %+v, want localised in en and de", n)
+	}
+	if sections.Localized || sections.Locales != nil {
+		t.Errorf("sections = %+v, want not localised", sections)
+	}
+}
+
+// The cache serves the parsed config until the body changes, and then reads the new one.
+func TestFieldShapeCacheFollowsTheConfigBody(t *testing.T) {
+	var c FieldShapeCache
+	models := []AppMCPModel{pageModel()}
+	if got := c.Apply(models, []byte(shapesAdminConfig))[0].Fields[1]; got.Localized {
+		t.Fatalf("first config is not localised: %+v", got)
+	}
+	if got := c.Apply(models, []byte(localisedAdminConfig))[0].Fields[1]; !got.Localized {
+		t.Fatalf("a changed config must be read again: %+v", got)
+	}
+	if got := c.Apply(models, nil); !reflect.DeepEqual(got, models) {
+		t.Fatalf("no config leaves the models as they were: %+v", got)
+	}
+}

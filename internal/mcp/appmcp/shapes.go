@@ -4,19 +4,47 @@ import "strings"
 
 // shapeSchema describes a rich text or blocks field's value the way the database CHECK reads it, so
 // an agent writes a document the column accepts. It returns nil for any other field.
-func shapeSchema(f Field) schema {
-	switch f.Kind {
+func shapeSchema(kind string, blocks []Block) schema {
+	switch kind {
 	case KindRichText:
-		return richTextSchema(f.Blocks)
+		return richTextSchema(blocks)
 	case KindBlocks:
-		return blocksSchema(f.Blocks)
+		return blocksSchema(blocks)
 	}
 	return nil
 }
 
+// valueShape is shapeSchema for a field that may be localised: a localised column stores one such value
+// per locale, and the CHECK reads each of them, so a bare document or array would be refused.
+func valueShape(kind string, blocks []Block, localized bool, locales []string) schema {
+	shape := shapeSchema(kind, blocks)
+	if shape == nil || !localized {
+		return shape
+	}
+	inner, _ := shape["description"].(string)
+	delete(shape, "description")
+	note := "stored once per locale, { \"<locale>\": value }"
+	if len(locales) > 0 {
+		note = "stored once per locale, { " + strings.Join(quoted(locales), ": value, ") + ": value }"
+	}
+	return schema{
+		"type":                 "object",
+		"additionalProperties": shape,
+		"description":          note + ", where each value is " + inner,
+	}
+}
+
+func quoted(names []string) []string {
+	out := make([]string, len(names))
+	for i, n := range names {
+		out[i] = "\"" + n + "\""
+	}
+	return out
+}
+
 // withShape lays the field's shape under the developer's description, which stays first.
 func withShape(f Field, s schema) schema {
-	shape := shapeSchema(f)
+	shape := valueShape(f.Kind, f.Blocks, f.Localized, f.Locales)
 	if shape == nil {
 		return s
 	}
@@ -31,16 +59,16 @@ func withShape(f Field, s schema) schema {
 	return s
 }
 
-func namesOf(blocks []Block) []string {
-	names := make([]string, 0, len(blocks))
-	for _, b := range blocks {
-		names = append(names, b.Name)
+func enumOf(names []string) []any {
+	out := make([]any, len(names))
+	for i, n := range names {
+		out[i] = n
 	}
-	return names
+	return out
 }
 
-func blockNames(blocks []Block) []any {
-	names := make([]any, 0, len(blocks))
+func namesOf(blocks []Block) []string {
+	names := make([]string, 0, len(blocks))
 	for _, b := range blocks {
 		names = append(names, b.Name)
 	}
@@ -52,7 +80,7 @@ func blockNames(blocks []Block) []any {
 func blockEntry(blocks []Block) schema {
 	name := schema{"type": "string"}
 	if len(blocks) > 0 {
-		name["enum"] = blockNames(blocks)
+		name["enum"] = enumOf(namesOf(blocks))
 	}
 	s := objectSchema(schema{
 		"type": name,
@@ -74,7 +102,7 @@ func blockEntry(blocks []Block) schema {
 func nestedRule(b Block) schema {
 	props := schema{}
 	for _, n := range b.Nested {
-		props[n.Name] = shapeSchema(Field{Kind: n.Kind, Blocks: n.Blocks})
+		props[n.Name] = valueShape(n.Kind, n.Blocks, n.Localized, n.Locales)
 	}
 	return schema{
 		"if":   schema{"properties": schema{"type": schema{"const": b.Name}}},
@@ -123,11 +151,18 @@ func nestedNote(blocks []Block) string {
 	var parts []string
 	for _, b := range blocks {
 		for _, n := range b.Nested {
-			parts = append(parts, "in a "+b.Name+" block, data."+n.Name+" is a "+n.Kind+" field allowing: "+joinNames(namesOf(n.Blocks))+nestedNote(n.Blocks))
+			parts = append(parts, "in a "+b.Name+" block, data."+n.Name+" is a "+nestedKind(n)+" field allowing: "+joinNames(namesOf(n.Blocks))+nestedNote(n.Blocks))
 		}
 	}
 	if len(parts) == 0 {
 		return ""
 	}
 	return ". " + strings.Join(parts, "; ")
+}
+
+func nestedKind(n NestedField) string {
+	if n.Localized {
+		return "localised " + n.Kind
+	}
+	return n.Kind
 }

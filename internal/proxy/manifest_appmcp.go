@@ -152,6 +152,9 @@ type AppMCPField struct {
 	// field. Blocks are the block types it allows. Both come from the stored admin config, not the route manifest.
 	Kind   string        `json:"kind,omitempty"`
 	Blocks []AppMCPBlock `json:"blocks,omitempty"`
+	// Localized says the stored value is { "<locale>": value }, and Locales names the project's locales.
+	Localized bool     `json:"localized,omitempty"`
+	Locales   []string `json:"locales,omitempty"`
 }
 
 // DisabledOps is the operations switched off for one model, or all of them.

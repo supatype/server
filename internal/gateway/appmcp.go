@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	jwt "github.com/golang-jwt/jwt/v5"
@@ -73,7 +74,9 @@ type appMCP struct {
 	// adminConfig is the admin config the last push recorded, or nil when there is none to read. The models
 	// answer takes the shape of rich text and blocks fields from it.
 	adminConfig func(context.Context) []byte
-	now         func() time.Time
+	// shapes keeps the parsed reading of that config until a push changes it.
+	shapes *proxy.FieldShapeCache
+	now    func() time.Time
 	// cfg and inProcessDeno resolve where a function tool is sent, as the invocation proxy does.
 	cfg           *config.Config
 	inProcessDeno bool
@@ -102,7 +105,8 @@ func newAppMCP(d *Deps) *appMCP {
 		},
 		keyLimit:      newClientLimiter(keyExchangeBurst, keyExchangeRefill),
 		writes:        d.txExecutor,
-		adminConfig:   adminConfigReader(d),
+		adminConfig:   newAdminConfigSource(d).read,
+		shapes:        &proxy.FieldShapeCache{},
 		now:           time.Now,
 		cfg:           d.Config,
 		inProcessDeno: d.Deno != nil,
@@ -328,16 +332,34 @@ func writeAppRefusal(w http.ResponseWriter, ref *appRefusal) {
 	utilities.WriteJSON(w, ref.status, body)
 }
 
-// adminConfigReader reads the stored admin config for the models answer, kept for a few seconds as
-// Studio's admission keeps it. A config that cannot be read is nil: the models are then described as
-// before, which is better than an answer that fails.
-func adminConfigReader(d *Deps) func(context.Context) []byte {
-	stored := studioauth.CachedAdminConfig(d.storedAdminConfig(), adminConfigCacheTTL)
-	return func(ctx context.Context) []byte {
-		body, err := studioauth.ResolveAdminConfig(ctx, stored, d.Config.AdminConfigPath)
-		if err != nil {
-			return nil
-		}
-		return body
+// adminConfigSource reads the admin config for the models answer. The database copy comes through the
+// loader Studio's admission already caches, so there is one cached reader over the stored config, and
+// what it resolves, file fallback included, is kept for a few seconds too. A config that cannot be
+// read is nil: the models are then described as before, which is better than an answer that fails.
+type adminConfigSource struct {
+	stored studioauth.StoredAdminConfig
+	path   string
+	now    func() time.Time
+
+	mu     sync.Mutex
+	body   []byte
+	loaded time.Time
+}
+
+func newAdminConfigSource(d *Deps) *adminConfigSource {
+	return &adminConfigSource{stored: d.Studio.StoredAdminConfig, path: d.Config.AdminConfigPath, now: time.Now}
+}
+
+func (s *adminConfigSource) read(ctx context.Context) []byte {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.loaded.IsZero() && s.now().Sub(s.loaded) < adminConfigCacheTTL {
+		return s.body
 	}
+	body, err := studioauth.ResolveAdminConfig(ctx, s.stored, s.path)
+	if err != nil {
+		body = nil
+	}
+	s.body, s.loaded = body, s.now()
+	return s.body
 }

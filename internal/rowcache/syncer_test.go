@@ -332,3 +332,28 @@ func TestNothingIsReconciledUntilTheSyncerIsReady(t *testing.T) {
 		t.Errorf("a ready pass: %+v, %v; want company unregistered", out, err)
 	}
 }
+
+// A shutdown that comes while a failed pass waits to retry ends the wait at once: the retry loop
+// does not hold the server's drain for the rest of its backoff.
+func TestAStopDuringTheRetryWaitEndsItAtOnce(t *testing.T) {
+	db := newSyncDB("public")
+	db.fail = func(int) error { return errors.New("connection refused") }
+	s := syncerFor(db, "company")
+	s.cfg.Retry = Backoff{First: time.Hour, Max: time.Hour, Attempts: 5}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		s.passWithRetry(ctx)
+		close(done)
+	}()
+	eventually(t, "the first attempt to fail", func() bool { return db.wanted.Load() == 1 })
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the retry wait did not end when the context was cancelled")
+	}
+	if got := db.wanted.Load(); got != 1 {
+		t.Errorf("tried %d times after the stop, want only the first attempt", got)
+	}
+}

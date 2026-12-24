@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.29.0](https://github.com/supatype/server/compare/v2.28.0...v2.29.0) (2026-12-24)
+
+
+### Features
+
+* **admin:** report the Kafka address beside the database connection ([#245](https://github.com/supatype/server/issues/245)) ([2bc3020](https://github.com/supatype/server/commit/2bc302086062a7fc2ec9ce79e7ad58d7faf1c7a8))
+
 ## [2.28.0](https://github.com/supatype/server/compare/v2.27.0...v2.28.0) (2026-12-20)
 
 

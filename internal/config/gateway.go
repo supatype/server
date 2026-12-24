@@ -493,6 +493,14 @@ type Config struct {
 	// deployment that runs one. Self-host ships none, so it is normally empty.
 	DBPoolerURL string `envconfig:"SUPATYPE_DB_POOLER_URL"`
 
+	// KafkaBootstrap is the Kafka listener as the operator's own machine reaches it, as host:port.
+	// Empty means the deployment opens no Kafka port.
+	KafkaBootstrap string `envconfig:"SUPATYPE_KAFKA_BOOTSTRAP"`
+
+	// KafkaCAFile is the path on the operator's machine of the CA certificate that listener's
+	// certificate chains to. It is optional.
+	KafkaCAFile string `envconfig:"SUPATYPE_KAFKA_CA_FILE"`
+
 	// ── Studio ───────────────────────────────────────────────────────────────
 
 	// StudioAdminRoles overrides the roles treated as Studio admins,

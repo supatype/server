@@ -17,7 +17,7 @@
 # in it. Renaming SUPATYPE_* to SUPATYPE_* should rewrite this file wholesale and
 # change nothing else about what the service reads.
 #
-# total: 641 names
+# total: 643 names
 
 DATABASE_URL
     struct internal/conf.GlobalConfiguration
@@ -711,6 +711,10 @@ SUPATYPE_JWT_SECRET_PREVIOUS
     struct internal/config.Config
 SUPATYPE_JWT_VALID_METHODS
     struct internal/conf.GlobalConfiguration
+SUPATYPE_KAFKA_BOOTSTRAP
+    struct internal/config.Config
+SUPATYPE_KAFKA_CA_FILE
+    struct internal/config.Config
 SUPATYPE_KEYSPACE_ADDR
     struct internal/config.Config
 SUPATYPE_KEYSPACE_KEY_LAYOUT

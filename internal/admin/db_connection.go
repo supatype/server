@@ -2,6 +2,7 @@ package admin
 
 import (
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -23,16 +24,31 @@ type dbEndpoint struct {
 	Params string `json:"params,omitempty"`
 }
 
+// kafkaEndpoint is the project's Kafka listener as the operator's own machine reaches it. Like
+// dbEndpoint it never carries a password.
+type kafkaEndpoint struct {
+	Host             string `json:"host"`
+	Port             int    `json:"port"`
+	SecurityProtocol string `json:"securityProtocol"`
+	SASLMechanism    string `json:"saslMechanism"`
+	User             string `json:"user"`
+	// CAFile is the CA certificate's path on the operator's machine, or empty.
+	CAFile string `json:"caFile,omitempty"`
+}
+
 // connectionResponse answers GET /admin/v1/database/connection.
 //
 // Direct is null when this deployment has not said where its database is reachable from, and
 // Unavailable then says why, so Studio can explain itself instead of printing a string that points
 // at the API gateway. Pooler is null unless a pooler was configured: self-host ships none, and a
-// pooler string that reaches no pooler is worse than no pooler string.
+// pooler string that reaches no pooler is worse than no pooler string. Kafka is null unless the
+// deployment declared a Kafka port, and KafkaUnavailable then says why.
 type connectionResponse struct {
-	Direct      *dbEndpoint `json:"direct"`
-	Pooler      *dbEndpoint `json:"pooler"`
-	Unavailable string      `json:"unavailable,omitempty"`
+	Direct           *dbEndpoint    `json:"direct"`
+	Pooler           *dbEndpoint    `json:"pooler"`
+	Unavailable      string         `json:"unavailable,omitempty"`
+	Kafka            *kafkaEndpoint `json:"kafka"`
+	KafkaUnavailable string         `json:"kafkaUnavailable,omitempty"`
 }
 
 // notPublished is what Studio shows when no host-side address was configured.
@@ -43,11 +59,19 @@ const notPublished = "This deployment does not publish its database to the host,
 // connection string belongs to the control plane, so an environment variable is no remedy.
 const managedElsewhere = "This project's connection string is in its Cloud project settings."
 
-func unavailableReason(mode string) string {
+// kafkaNotPublished and kafkaManagedElsewhere are the same two answers for the Kafka port.
+const (
+	kafkaNotPublished = "This deployment opens no Kafka port. Declare a topic in your schema " +
+		"and restart, using a supatype/postgres image of 20.5.0 or later."
+	kafkaManagedElsewhere = "This project's Kafka address is in its Cloud project settings."
+)
+
+// reasonFor picks the answer for the deployment: a managed project is pointed at Cloud.
+func reasonFor(mode, managed, selfHost string) string {
 	if mode == "managed" {
-		return managedElsewhere
+		return managed
 	}
-	return notPublished
+	return selfHost
 }
 
 // connectionHandler serves the connection details the deployment declared.
@@ -56,7 +80,8 @@ func unavailableReason(mode string) string {
 // reaches it, which inside compose is the `db` service on the stack's private network: correct for
 // the server and useless on a laptop. The published port, the host, and whether a port is
 // published at all are decided by whoever started the stack, so the CLI states them in
-// SUPATYPE_DB_PUBLIC_URL and this route reports them.
+// SUPATYPE_DB_PUBLIC_URL and this route reports them. The Kafka listener is stated the same way,
+// in SUPATYPE_KAFKA_BOOTSTRAP.
 func connectionHandler(cfg *config.Config) http.HandlerFunc {
 	return func(w http.ResponseWriter, _ *http.Request) {
 		resp, err := connectionDetails(cfg)
@@ -79,9 +104,44 @@ func connectionDetails(cfg *config.Config) (connectionResponse, error) {
 	}
 	resp := connectionResponse{Direct: direct, Pooler: pooler}
 	if direct == nil {
-		resp.Unavailable = unavailableReason(cfg.Mode)
+		resp.Unavailable = reasonFor(cfg.Mode, managedElsewhere, notPublished)
+	}
+	resp.Kafka, err = parseKafka(cfg, direct)
+	if err != nil {
+		return connectionResponse{}, err
+	}
+	if resp.Kafka == nil {
+		resp.KafkaUnavailable = reasonFor(cfg.Mode, kafkaManagedElsewhere, kafkaNotPublished)
 	}
 	return resp, nil
+}
+
+// parseKafka reads the declared Kafka listener. The login is the direct database endpoint's, and
+// empty when there is none. An empty bootstrap is "not configured", which is not an error.
+func parseKafka(cfg *config.Config, direct *dbEndpoint) (*kafkaEndpoint, error) {
+	raw := strings.TrimSpace(cfg.KafkaBootstrap)
+	if raw == "" {
+		return nil, nil
+	}
+	host, rawPort, err := net.SplitHostPort(raw)
+	if err != nil || host == "" {
+		return nil, fmt.Errorf("SUPATYPE_KAFKA_BOOTSTRAP is not a host:port address")
+	}
+	port, err := parsePort(rawPort)
+	if err != nil {
+		return nil, fmt.Errorf("SUPATYPE_KAFKA_BOOTSTRAP: %w", err)
+	}
+	endpoint := &kafkaEndpoint{
+		Host:             host,
+		Port:             port,
+		SecurityProtocol: "SASL_SSL",
+		SASLMechanism:    "PLAIN",
+		CAFile:           strings.TrimSpace(cfg.KafkaCAFile),
+	}
+	if direct != nil {
+		endpoint.User = direct.User
+	}
+	return endpoint, nil
 }
 
 // parseEndpoint reads one connection URL into its parts, dropping any password it carries. An
@@ -117,9 +177,14 @@ func endpointPort(u *url.URL) (int, error) {
 	if u.Port() == "" {
 		return 5432, nil
 	}
-	port, err := strconv.Atoi(u.Port())
+	return parsePort(u.Port())
+}
+
+// parsePort reads a TCP port number, for the URL endpoints and the Kafka address alike.
+func parsePort(raw string) (int, error) {
+	port, err := strconv.Atoi(raw)
 	if err != nil || port < 1 || port > 65535 {
-		return 0, fmt.Errorf("port %q is not a TCP port", u.Port())
+		return 0, fmt.Errorf("port %q is not a TCP port", raw)
 	}
 	return port, nil
 }

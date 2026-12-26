@@ -2,6 +2,7 @@ package admin
 
 import (
 	"encoding/json"
+	"maps"
 	"net/http"
 	"strings"
 	"testing"
@@ -158,5 +159,100 @@ func TestAPoolerURLThatWillNotParse(t *testing.T) {
 	}
 	if msg := errorOf(t, rec); !strings.Contains(msg, "SUPATYPE_DB_POOLER_URL") || strings.Contains(rec.Body.String(), "127.0.0.1") {
 		t.Errorf("error = %q, body = %s", msg, rec.Body.String())
+	}
+}
+
+// kafkaOf decodes the Kafka half of the answer from the raw body, so that these tests hold the
+// wire names Studio reads and not the Go field names behind them.
+func kafkaOf(t *testing.T, cfg *config.Config) (map[string]any, string) {
+	t.Helper()
+	_, body := connectionOf(t, cfg)
+	var got map[string]any
+	if err := json.Unmarshal([]byte(body), &got); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := got["kafka"]; !ok {
+		t.Fatalf("no kafka key: %s", body)
+	}
+	kafka, _ := got["kafka"].(map[string]any)
+	reason, _ := got["kafkaUnavailable"].(string)
+	return kafka, reason
+}
+
+func TestTheKafkaAddressIsReportedWhenConfigured(t *testing.T) {
+	got, reason := kafkaOf(t, &config.Config{
+		Mode:           "standalone",
+		DBPublicURL:    "postgresql://supatype_admin@127.0.0.1:5432/shop",
+		KafkaBootstrap: "localhost:9092",
+		KafkaCAFile:    "/home/op/shop/ca.crt",
+	})
+	want := map[string]any{
+		"host":             "localhost",
+		"port":             float64(9092),
+		"securityProtocol": "SASL_SSL",
+		"saslMechanism":    "PLAIN",
+		"user":             "supatype_admin",
+		"caFile":           "/home/op/shop/ca.crt",
+	}
+	if !maps.Equal(got, want) {
+		t.Errorf("kafka = %v, want %v", got, want)
+	}
+	if reason != "" {
+		t.Errorf("kafkaUnavailable = %q alongside an address", reason)
+	}
+}
+
+// Neither the CA file nor a published database is needed to say where Kafka listens.
+func TestTheKafkaAddressWithoutACAFileOrADatabase(t *testing.T) {
+	got, _ := kafkaOf(t, &config.Config{Mode: "dev", KafkaBootstrap: "[::1]:19092"})
+	want := map[string]any{
+		"host":             "::1",
+		"port":             float64(19092),
+		"securityProtocol": "SASL_SSL",
+		"saslMechanism":    "PLAIN",
+		"user":             "",
+	}
+	if !maps.Equal(got, want) {
+		t.Errorf("kafka = %v, want %v", got, want)
+	}
+}
+
+func TestNoKafkaPortSaysWhy(t *testing.T) {
+	for mode, want := range map[string]string{
+		"dev":        kafkaNotPublishedText,
+		"standalone": kafkaNotPublishedText,
+		"managed":    "This project's Kafka address is in its Cloud project settings.",
+	} {
+		got, reason := kafkaOf(t, &config.Config{Mode: mode, KafkaCAFile: "/home/op/ca.crt"})
+		if got != nil {
+			t.Errorf("%s: kafka = %v, want null", mode, got)
+		}
+		if reason != want {
+			t.Errorf("%s: kafkaUnavailable = %q, want %q", mode, reason, want)
+		}
+	}
+}
+
+const kafkaNotPublishedText = "This deployment opens no Kafka port. Declare a topic in your schema " +
+	"and restart, using a supatype/postgres image of 20.5.0 or later."
+
+func TestAKafkaBootstrapThatWillNotParse(t *testing.T) {
+	for name, raw := range map[string]string{
+		"no port":         "localhost",
+		"no host":         ":9092",
+		"not a number":    "localhost:kafka",
+		"port zero":       "localhost:0",
+		"port too large":  "localhost:65536",
+		"a URL, not host": "kafka://localhost:9092",
+	} {
+		handler, _ := api(t, &config.Config{Mode: "dev", KafkaBootstrap: raw}, keyspacetest.New())
+		rec := call(t, handler, http.MethodGet, "/database/connection", serviceKey, "")
+		if rec.Code != http.StatusInternalServerError {
+			t.Errorf("%s: status = %d, want 500 (%s)", name, rec.Code, rec.Body.String())
+			continue
+		}
+		if !strings.Contains(errorOf(t, rec), "SUPATYPE_KAFKA_BOOTSTRAP") {
+			t.Errorf("%s: error does not name the variable: %q", name, errorOf(t, rec))
+		}
 	}
 }

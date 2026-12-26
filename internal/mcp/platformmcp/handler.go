@@ -134,7 +134,8 @@ func byDeploy(confirmed *confirmedTokens, normal, large http.Handler) http.Handl
 
 // holdUntilChecked runs a POST with its response held back, so that a call the control plane refused
 // the token for is answered 401 with the challenge, as the client needs to sign in again, instead of a
-// 200 carrying a tool error. A response is one JSON-RPC answer, so holding it costs no streaming.
+// 200 carrying a tool error. A JSON-RPC answer is held whole; an event stream starts forwarding as soon
+// as it writes, because a long-lived stream never finishes while its client is still connected.
 func holdUntilChecked(next http.Handler, challenge string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		id, ok := identityFrom(r.Context())
@@ -142,8 +143,11 @@ func holdUntilChecked(next http.Handler, challenge string) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		held := &heldResponse{header: http.Header{}}
+		held := &heldResponse{real: w, header: http.Header{}, refused: func() bool { return id.state.tokenRefused.Load() }}
 		next.ServeHTTP(held, r)
+		if held.committed {
+			return
+		}
 		if id.state.tokenRefused.Load() {
 			w.Header().Set("WWW-Authenticate", challenge)
 			utilities.WriteJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid_token", "message": ErrTokenRefused.Error()})
@@ -153,28 +157,82 @@ func holdUntilChecked(next http.Handler, challenge string) http.Handler {
 	})
 }
 
-// heldResponse buffers a response until it is released.
+// heldResponse buffers a response until it is released, except an event stream: that commits to the
+// real writer on its first write or flush. A token the control plane refused is still buffered so the
+// wrapper can replace it with a 401 challenge.
 type heldResponse struct {
-	header http.Header
-	status int
-	body   bytes.Buffer
+	real      http.ResponseWriter
+	refused   func() bool
+	header    http.Header
+	status    int
+	body      bytes.Buffer
+	committed bool
 }
 
 func (h *heldResponse) Header() http.Header { return h.header }
 func (h *heldResponse) WriteHeader(code int) {
-	if h.status == 0 {
-		h.status = code
+	if h.status != 0 {
+		return
+	}
+	h.status = code
+	if h.streams() {
+		h.commit()
 	}
 }
-func (h *heldResponse) Write(b []byte) (int, error) {
+func (h *heldResponse) Write(p []byte) (int, error) {
 	h.WriteHeader(http.StatusOK)
-	return h.body.Write(b)
+	if h.committed {
+		n, err := h.real.Write(p)
+		_ = http.NewResponseController(h.real).Flush()
+		return n, err
+	}
+	return h.body.Write(p)
 }
 
-// Flush is a no-op: the response is sent whole on release.
-func (h *heldResponse) Flush() {}
+// Flush commits an event stream at its first flush and forwards later flushes; other responses are
+// released whole.
+func (h *heldResponse) Flush() {
+	if !h.committed && h.streams() {
+		h.commit()
+	}
+	if h.committed {
+		_ = http.NewResponseController(h.real).Flush()
+	}
+}
+
+// streams reports whether the response is an SSE stream that may be forwarded before the handler
+// returns. A call that may still be refused the token is held whole.
+func (h *heldResponse) streams() bool {
+	if h.real == nil || (h.refused != nil && h.refused()) {
+		return false
+	}
+	return strings.HasPrefix(strings.ToLower(h.header.Get("Content-Type")), "text/event-stream")
+}
+
+// commit copies the headers to the real writer and writes the status, then any buffered body.
+func (h *heldResponse) commit() {
+	if h.committed {
+		return
+	}
+	h.committed = true
+	for k, v := range h.header {
+		h.real.Header()[k] = v
+	}
+	if h.status == 0 {
+		h.status = http.StatusOK
+	}
+	h.real.WriteHeader(h.status)
+	if h.body.Len() > 0 {
+		_, _ = h.real.Write(h.body.Bytes())
+		h.body.Reset()
+	}
+	_ = http.NewResponseController(h.real).Flush()
+}
 
 func (h *heldResponse) release(w http.ResponseWriter) {
+	if h.committed {
+		return
+	}
 	for k, v := range h.header {
 		w.Header()[k] = v
 	}

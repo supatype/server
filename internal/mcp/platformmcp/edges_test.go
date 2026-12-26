@@ -206,3 +206,33 @@ func TestHeldResponseKeepsTheFirstStatusAndReleasesItWhole(t *testing.T) {
 		t.Errorf("a write with no header set status %d, want 200", implicit.status)
 	}
 }
+
+func TestHeldResponseStreamsAnEventStreamBeforeRelease(t *testing.T) {
+	rec := httptest.NewRecorder()
+	h := &heldResponse{real: rec, header: http.Header{}}
+	h.Header().Set("Content-Type", "text/event-stream")
+	h.WriteHeader(http.StatusOK)
+	if !h.committed || !rec.Flushed || rec.Code != http.StatusOK {
+		t.Fatalf("stream was not committed and flushed: committed=%v flushed=%v code=%d", h.committed, rec.Flushed, rec.Code)
+	}
+	if _, err := h.Write([]byte("data: one\n\n")); err != nil {
+		t.Fatal(err)
+	}
+	if rec.Body.String() != "data: one\n\n" || h.body.Len() != 0 {
+		t.Errorf("got body %q with %d buffered bytes, want it streamed with nothing buffered", rec.Body.String(), h.body.Len())
+	}
+}
+
+func TestHeldResponseKeepsARefusedEventStreamBufferedForThe401(t *testing.T) {
+	rec := httptest.NewRecorder()
+	refused := true
+	h := &heldResponse{real: rec, header: http.Header{}, refused: func() bool { return refused }}
+	h.Header().Set("Content-Type", "text/event-stream")
+	_, _ = h.Write([]byte("data: error\n\n"))
+	if h.committed || rec.Body.Len() != 0 {
+		t.Fatalf("a refused response was streamed early: committed=%v body=%q", h.committed, rec.Body.String())
+	}
+	if h.body.String() != "data: error\n\n" {
+		t.Errorf("buffered body %q, want the event", h.body.String())
+	}
+}

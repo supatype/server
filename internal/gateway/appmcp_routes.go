@@ -74,9 +74,11 @@ func respondVerify(w http.ResponseWriter, _ *appMCP, c appCaller, _ *http.Reques
 
 func respondModels(w http.ResponseWriter, a *appMCP, _ appCaller, r *http.Request) {
 	app, _ := a.app(r)
-	answer := app.ModelsAnswer(a.writes().Available() == nil)
+	canBulk := a.writes().Available() == nil
+	answer := app.ModelsAnswer(canBulk)
 	if models, ok := answer["models"].([]proxy.AppMCPModel); ok {
-		answer["models"] = withBulkOnlyWhereItRuns(models, a.writes().Available() == nil)
+		models = withBulkOnlyWhereItRuns(models, canBulk)
+		answer["models"] = a.shapes.Apply(models, a.adminConfig(r.Context()))
 	}
 	utilities.WriteJSON(w, http.StatusOK, answer)
 }

@@ -10,6 +10,7 @@ package appmcp
 
 import (
 	"encoding/json"
+	"github.com/supatype/server/internal/proxy"
 	"slices"
 	"strings"
 )
@@ -37,7 +38,28 @@ type Field struct {
 	// Enum lists the allowed values of a union or enum field.
 	Enum        []any   `json:"enum"`
 	Description *string `json:"description"`
+	// Kind is KindRichText or KindBlocks for a json column that holds one. Blocks are the block types it
+	// allows, with the names allowed one level down. Both are absent for any other field.
+	Kind   string  `json:"kind"`
+	Blocks []Block `json:"blocks"`
+	// Localized says the value is stored { "<locale>": value }. Locales names the project's locales, when known.
+	Localized bool     `json:"localized"`
+	Locales   []string `json:"locales"`
 }
+
+// The kinds of a field whose value has a shape of its own, and the block types it allows. They are the
+// gateway's own types: this package already reads the same manifest.
+const (
+	KindRichText = proxy.FieldKindRichText
+	KindBlocks   = proxy.FieldKindBlocks
+)
+
+type (
+	// Block is one block type a rich text or blocks field allows, with its own nested fields.
+	Block = proxy.AppMCPBlock
+	// NestedField is a rich text or blocks field inside a block.
+	NestedField = proxy.AppMCPNestedField
+)
 
 // Model is one model the developer exposed.
 type Model struct {

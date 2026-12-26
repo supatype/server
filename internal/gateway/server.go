@@ -120,6 +120,10 @@ func NewWithApp(ctx context.Context) (http.Handler, http.Handler, func(), error)
 	// the DB will be available while connections drain.
 	db = db.WithContext(ctx)
 
+	// The workers started below stop on this context. A setup step that fails after some have started
+	// cancels it and waits for them before releasing what they read, as drain does at shutdown.
+	ctx, stopWorkers := context.WithCancel(ctx)
+
 	var (
 		wg sync.WaitGroup
 		dm *deno.Manager
@@ -134,6 +138,8 @@ func NewWithApp(ctx context.Context) (http.Handler, http.Handler, func(), error)
 
 	// fail releases what has been acquired so far and returns the bootstrap error.
 	fail := func(err error) (http.Handler, http.Handler, func(), error) {
+		stopWorkers()
+		wg.Wait()
 		_ = resources.Close()
 		_ = db.Close()
 		return nil, nil, nil, err
@@ -429,6 +435,7 @@ func NewWithApp(ctx context.Context) (http.Handler, http.Handler, func(), error)
 	drain := func() {
 		// Workers stop on ctx cancellation; wait for them before releasing
 		// resources they use (db, keyspace, deno subprocess).
+		stopWorkers()
 		wg.Wait()
 		if dm != nil {
 			dm.Stop()

@@ -1,5 +1,17 @@
 # Changelog
 
+## [2.30.0](https://github.com/supatype/server/compare/v2.29.0...v2.30.0) (2026-12-26)
+
+
+### Features
+
+* **appmcp:** describe rich text and blocks fields so an agent writes the shape the CHECK accepts ([#244](https://github.com/supatype/server/issues/244)) ([67d6a06](https://github.com/supatype/server/commit/67d6a06aa54f2af9189da56cd93d65c26bba9935))
+
+
+### Bug Fixes
+
+* **mcp:** finish subscriptions/listen and stream SSE responses ([#247](https://github.com/supatype/server/issues/247)) ([3d98534](https://github.com/supatype/server/commit/3d98534d65ec4da2f304a5e77dbc2893c46ac898))
+
 ## [2.29.0](https://github.com/supatype/server/compare/v2.28.0...v2.29.0) (2026-12-24)
 
 

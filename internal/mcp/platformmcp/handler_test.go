@@ -138,3 +138,40 @@ func TestExpiryUsesTheExistingLeeway(t *testing.T) {
 	var c jwt.MapClaims = with(claims(), "exp", time.Now().Add(-10*time.Second).Unix())
 	structured(t, callTool(t, r.connect(t, mint(t, c)), "list_organizations", nil))
 }
+
+// The platform MCP is stateless and its tools never change, so a subscriptions/listen request has
+// nothing to stay open for. It must acknowledge and finish instead of holding the POST open forever.
+func TestSubscriptionsListenReturnsAtOnceBecauseThereAreNoListChangesToStream(t *testing.T) {
+	r := newRig(t, 0)
+	req, err := http.NewRequest(http.MethodPost, r.srv.URL+mcpserver.MCPPath,
+		strings.NewReader(`{"jsonrpc":"2.0","id":7,"method":"subscriptions/listen","params":{"notifications":{"toolsListChanged":true}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	req.Header.Set("Authorization", "Bearer "+mint(t, claims()))
+	req.Header.Set("Mcp-Protocol-Version", "2025-11-25")
+	resp, err := (&http.Client{Timeout: 2 * time.Second}).Do(req)
+	if err != nil {
+		t.Fatalf("subscriptions/listen did not complete: %v", err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status %d body %s", resp.StatusCode, body)
+	}
+	results := 0
+	for _, line := range strings.Split(string(body), "\n") {
+		if !strings.HasPrefix(line, "data: ") {
+			continue
+		}
+		var msg map[string]json.RawMessage
+		if json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &msg) == nil && string(msg["id"]) == "7" {
+			results++
+		}
+	}
+	if results != 1 {
+		t.Fatalf("got %d listen results in %q, want 1", results, body)
+	}
+}

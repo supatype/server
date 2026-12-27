@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.31.1](https://github.com/supatype/server/compare/v2.31.0...v2.31.1) (2026-12-27)
+
+
+### Bug Fixes
+
+* **static:** control who may frame a hosted site ([#254](https://github.com/supatype/server/issues/254)) ([c5831a4](https://github.com/supatype/server/commit/c5831a41d4148f5f912d2e2d1f2783adb3044959))
+
 ## [2.31.0](https://github.com/supatype/server/compare/v2.30.0...v2.31.0) (2026-12-27)
 
 

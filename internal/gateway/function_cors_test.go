@@ -200,3 +200,17 @@ func TestAManifestWithoutFunctionCORSKeepsTheProjectList(t *testing.T) {
 	expectPreflight(t, r, "/functions/v1/widget", fnProjectOrigin, http.StatusNoContent)
 	expectPreflight(t, r, "/functions/v1/widget", fnEvilOrigin, http.StatusForbidden)
 }
+
+// A tenant whose configuration cannot be read has no manifest. Its functions follow the project's
+// layer, never a wider one.
+func TestARequestWithNoManifestFollowsTheProjectLayer(t *testing.T) {
+	project := func(http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusTeapot) })
+	}
+	noManifest := func(*http.Request) *proxy.RouteManifest { return nil }
+	rec := httptest.NewRecorder()
+	withFunctionCORS(noManifest, project)(http.NotFoundHandler()).ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/functions/v1/widget", nil))
+	if rec.Code != http.StatusTeapot {
+		t.Errorf("status = %d, want the project layer's answer", rec.Code)
+	}
+}

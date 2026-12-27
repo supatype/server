@@ -120,7 +120,7 @@ func serve(ctx context.Context) {
 		// is canceled.
 		defer baseCancel()
 
-		shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), time.Minute)
+		shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), utilities.ShutdownGrace)
 		defer shutdownCancel()
 
 		if err := httpSrv.Shutdown(shutdownCtx); err != nil && !errors.Is(err, context.Canceled) {

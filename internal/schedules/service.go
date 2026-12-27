@@ -1,4 +1,4 @@
-// Package schedules runs the manifest's timed jobs. The server keeps the clock: one replica at a time
+// Package schedules runs the manifest's timed jobs and the queues' declared handlers. The server keeps the clock: one replica at a time
 // is the leader (a Postgres advisory lock, as the change-log listener picks its reader), and on a
 // short tick it works out which jobs are due and calls each one's edge function (the one the app
 // reaches at /functions/v1/<name>), with an internal token as the bearer.
@@ -10,8 +10,8 @@
 //   - Times are UTC; a cron expression has five fields; an `every` interval is measured from the Unix
 //     epoch, so every replica agrees on when it is due and a failover keeps the cadence.
 //   - A run that fails is logged and not retried. The next one is made when it comes due.
-//   - There is no run history. Each run logs its name, outcome and duration, and never what it sent or
-//     what the function answered.
+//   - Each run is kept in integrations.job_runs and logged with its name, outcome and duration, and
+//     never with what it sent or what the function answered.
 package schedules
 
 import (
@@ -49,6 +49,8 @@ type Result struct {
 	Outcome string `json:"outcome"`
 	Status  int    `json:"status,omitempty"`
 	Reason  string `json:"reason,omitempty"`
+	// Detail is what a queue handler's run stores; nil for a timed job.
+	Detail *RunDetail `json:"-"`
 }
 
 // Invoker calls a job's function. due is the moment the job was scheduled for.
@@ -92,6 +94,8 @@ type Deps struct {
 	Runs RunStore
 	// DefaultRetentionDays is how long self-host keeps history when no plan limit says otherwise.
 	DefaultRetentionDays int
+	// Queues is what the queue handlers need beyond the above.
+	Queues QueueDeps
 }
 
 // state is the clock's view of one job while this replica leads.
@@ -163,7 +167,7 @@ func (s *Service) Off() string { return s.deps.Off }
 // gives the leadership back.
 func (s *Service) Run(ctx context.Context) {
 	if s.deps.Off != "" {
-		s.log.Info("timed jobs are off: " + s.deps.Off)
+		s.log.Info("timed jobs are off: " + s.deps.Off + " (queue handlers are off with them)")
 		<-ctx.Done()
 		return
 	}
@@ -172,17 +176,60 @@ func (s *Service) Run(ctx context.Context) {
 			return
 		}
 	}
+	queuesDone := s.startQueues(ctx)
 	tick := time.NewTicker(s.deps.Tick)
 	defer tick.Stop()
 	for {
 		s.Step(ctx)
 		select {
 		case <-ctx.Done():
+			// The lease goes back once the timed runs end: a queue's batch may use the whole
+			// shutdown grace, and the next leader's clock must not wait for it.
 			s.stop()
+			<-queuesDone
 			return
 		case <-tick.C:
 		}
 	}
+}
+
+// startQueues runs the queue dispatcher on its own goroutine, so no queue delays the clock. The
+// channel closes when it has stopped, at once when there is nothing to work queues with.
+func (s *Service) startQueues(ctx context.Context) <-chan struct{} {
+	done := make(chan struct{})
+	d := s.queueDispatcher()
+	if d == nil {
+		close(done)
+		return done
+	}
+	go func() {
+		defer close(done)
+		d.run(ctx)
+	}()
+	return done
+}
+
+// queueDispatcher builds the dispatcher from what was given, or from the project database.
+func (s *Service) queueDispatcher() *dispatcher {
+	deps := s.deps.Queues
+	if pg, ok := s.runStore().(*PgRunStore); ok {
+		if deps.Store == nil {
+			deps.Store = NewPgQueueStore(pg.pool)
+		}
+		if deps.Notifier == nil && s.deps.DSN != "" {
+			deps.Notifier = PgNotifier{DSN: s.deps.DSN}
+		}
+	}
+	if deps.Invoker == nil {
+		deps.Invoker, _ = s.deps.Invoker.(BatchInvoker)
+	}
+	if deps.Store == nil || deps.Invoker == nil {
+		return nil
+	}
+	return newDispatcher(deps, dispatcherHost{
+		leading: s.leading.Load, runs: s.runStore, now: s.deps.Now,
+		log: s.log.WithField("component", "queues"),
+	})
 }
 
 // openRuns opens the project database and applies the integrations migrations, retrying until it

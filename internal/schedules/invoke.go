@@ -40,46 +40,93 @@ type FunctionInvoker struct {
 // Invoke makes one call and reduces its answer to a Result. The function's own answer is read and
 // dropped: only its status and the outcome leave this function.
 func (f *FunctionInvoker) Invoke(ctx context.Context, job *spec.Job, due time.Time) Result {
-	url, err := f.Resolve(job.Schedule.Function)
-	if err != nil {
-		return Result{Outcome: OutcomeError, Reason: "resolving the function: " + err.Error()}
-	}
-	timeout := time.Duration(job.Schedule.TimeoutMs()) * time.Millisecond
-	now := time.Now
-	if f.Now != nil {
-		now = f.Now
-	}
-	token, err := MintToken(f.Secret, job.Name, now(), timeout)
-	if err != nil {
-		return Result{Outcome: OutcomeError, Reason: "minting the internal token: " + err.Error()}
-	}
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(payload(job.Name, due)))
-	if err != nil {
-		return Result{Outcome: OutcomeError, Reason: "building the request: " + err.Error()}
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set(ScheduleHeader, job.Name)
-	if token != "" {
-		req.Header.Set("Authorization", "Bearer "+token)
-	}
-	return f.send(req)
+	res, _ := f.post(ctx, BatchCall{
+		Job: job.Name, Function: job.Schedule.Function,
+		Timeout: time.Duration(job.Schedule.TimeoutMs()) * time.Millisecond,
+		Body:    payload(job.Name, due),
+	}, false)
+	return res
 }
 
-// send makes the request and says what its answer means for the run.
-func (f *FunctionInvoker) send(req *http.Request) Result {
+// InvokeBatch makes one queue handler call, the same way, and returns the answer of a 2xx.
+func (f *FunctionInvoker) InvokeBatch(ctx context.Context, call BatchCall) (Result, []byte) {
+	return f.post(ctx, call, true)
+}
+
+// Ready says why the function cannot be called, or nil.
+func (f *FunctionInvoker) Ready(function string) error {
+	_, err := f.Resolve(function)
+	return err
+}
+
+// post sends one call within its timeout, with the job's internal token as the bearer.
+func (f *FunctionInvoker) post(ctx context.Context, call BatchCall, wantsAnswer bool) (Result, []byte) {
+	ctx, cancel := context.WithTimeout(ctx, call.Timeout)
+	defer cancel()
+	req, err := f.request(ctx, call)
+	if err != nil {
+		return Result{Outcome: OutcomeError, Reason: err.Error()}, nil
+	}
 	var client Doer = &http.Client{}
 	if f.Client != nil {
 		client = f.Client
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return Result{Outcome: OutcomeUnavailable, Reason: "calling the function: " + err.Error()}
+		return Result{Outcome: OutcomeUnavailable, Reason: "calling the function: " + err.Error()}, nil
 	}
 	defer func() { _ = resp.Body.Close() }()
+	if wantsAnswer {
+		return answerOf(resp)
+	}
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxAnswer))
-	return resultOf(resp.StatusCode)
+	return resultOf(resp.StatusCode), nil
+}
+
+func (f *FunctionInvoker) request(ctx context.Context, call BatchCall) (*http.Request, error) {
+	url, err := f.Resolve(call.Function)
+	if err != nil {
+		return nil, fmt.Errorf("resolving the function: %w", err)
+	}
+	now := time.Now
+	if f.Now != nil {
+		now = f.Now
+	}
+	token, err := MintToken(f.Secret, call.Job, now(), call.Timeout)
+	if err != nil {
+		return nil, fmt.Errorf("minting the internal token: %w", err)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(call.Body))
+	if err != nil {
+		return nil, fmt.Errorf("building the request: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set(ScheduleHeader, call.Job)
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	return req, nil
+}
+
+// answerOf reads what a queue handler's function answered. Only a 2xx has an answer, and one larger
+// than maxAnswer is not read in part.
+func answerOf(resp *http.Response) (Result, []byte) {
+	res := resultOf(resp.StatusCode)
+	if res.Outcome == OutcomeOK && (resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices) {
+		res = Result{Outcome: OutcomeRejected, Status: resp.StatusCode}
+	}
+	if res.Outcome != OutcomeOK {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxAnswer))
+		return res, nil
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxAnswer+1))
+	if err != nil {
+		return Result{Outcome: OutcomeUnavailable, Reason: "reading the function's answer: " + err.Error()}, nil
+	}
+	if len(body) > maxAnswer {
+		return Result{Outcome: OutcomeError, Reason: "the function's answer is too large"}, nil
+	}
+	return res, body
 }
 
 // payload is the body of the call: the job's name and the moment it was scheduled for. The name is

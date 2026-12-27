@@ -140,6 +140,7 @@ func NewWithApp(ctx context.Context) (http.Handler, http.Handler, func(), error)
 	fail := func(err error) (http.Handler, http.Handler, func(), error) {
 		stopWorkers()
 		wg.Wait()
+		stopDenoWorker(dm)
 		_ = resources.Close()
 		_ = db.Close()
 		return nil, nil, nil, err
@@ -291,7 +292,7 @@ func NewWithApp(ctx context.Context) (http.Handler, http.Handler, func(), error)
 		logrus.WithField("url", workerURL).Info("serve: using external functions worker (in-process Deno disabled)")
 	}
 	if dm = denoSupervisor(srvCfg, authCfg.API.ExternalURL); dm != nil {
-		dm.Start(ctx)
+		startDenoWorker(ctx, dm)
 	}
 
 	denoBaseStr := denoBaseURL(srvCfg, workerURL, dm)
@@ -437,9 +438,7 @@ func NewWithApp(ctx context.Context) (http.Handler, http.Handler, func(), error)
 		// resources they use (db, keyspace, deno subprocess).
 		stopWorkers()
 		wg.Wait()
-		if dm != nil {
-			dm.Stop()
-		}
+		stopDenoWorker(dm)
 		tenantGateway.Close()
 		_ = resources.Close()
 		_ = db.Close()

@@ -3,6 +3,7 @@ package schedules
 import (
 	"errors"
 	"net/http"
+	"net/url"
 	"strconv"
 
 	"github.com/go-chi/chi/v5"
@@ -35,7 +36,7 @@ func (s *Service) serveList(w http.ResponseWriter, _ *http.Request) {
 func (s *Service) serveRuns(w http.ResponseWriter, r *http.Request) {
 	limit := boundedLimit(intQuery(r, "limit", 50))
 	before := int64(intQuery(r, "before", 0))
-	runs, err := s.Runs(r.Context(), chi.URLParam(r, "name"), limit, before)
+	runs, err := s.Runs(r.Context(), jobParam(r), limit, before)
 	switch {
 	case errors.Is(err, ErrHistoryOff):
 		utilities.WriteJSON(w, http.StatusServiceUnavailable, map[string]string{"error": err.Error()})
@@ -44,6 +45,16 @@ func (s *Service) serveRuns(w http.ResponseWriter, r *http.Request) {
 	default:
 		utilities.WriteJSON(w, http.StatusOK, map[string]any{"runs": runs})
 	}
+}
+
+// jobParam is the job name in the path, decoded. The router matches the encoded path when a client
+// escaped a character that needs none, as Studio does the colon of queue:<q>.
+func jobParam(r *http.Request) string {
+	raw := chi.URLParam(r, "name")
+	if name, err := url.PathUnescape(raw); err == nil {
+		return name
+	}
+	return raw
 }
 
 // intQuery reads a non-negative integer query parameter, returning fallback when absent or invalid.

@@ -16,7 +16,11 @@ const fakeDenoEnv = "DENO_GATEWAY_FAKE_WORKER"
 func TestMain(m *testing.M) {
 	if os.Getenv(fakeDenoEnv) == "1" {
 		fmt.Println("hello from the fake worker")
-		time.Sleep(time.Minute)
+		// Keeps saying so for a while, so a test can tell it is still running.
+		for range 3000 {
+			time.Sleep(20 * time.Millisecond)
+			fmt.Println("still here")
+		}
 		os.Exit(0)
 	}
 	os.Exit(m.Run())

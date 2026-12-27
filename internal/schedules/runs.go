@@ -17,6 +17,8 @@ type RunRecord struct {
 	DurationMs int64      `json:"durationMs"`
 	HTTPStatus *int       `json:"httpStatus,omitempty"`
 	Error      string     `json:"error,omitempty"`
+	// Detail is a queue handler run's message ids and counts.
+	Detail *RunDetail `json:"detail,omitempty"`
 }
 
 // RunStore keeps job run history. Production uses Postgres; tests may use an in-memory store.

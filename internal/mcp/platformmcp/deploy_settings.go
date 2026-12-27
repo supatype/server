@@ -10,6 +10,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/supatype/server/internal/static"
 )
 
 // settingsInput names the environment whose effective settings get_project_settings reads.
@@ -19,9 +21,9 @@ type settingsInput struct{ onEnvironment }
 // caller asks to unlock a config-owned key first (the owner-only action the control plane audits).
 type updateSettingInput struct {
 	onEnvironment
-	Section string          `json:"section" jsonschema:"the settings section: appMcp, publishing or realtime"`
+	Section string          `json:"section" jsonschema:"the settings section: appMcp, publishing, realtime or site"`
 	Key     string          `json:"key" jsonschema:"the setting key within the section"`
-	Value   json.RawMessage `json:"value" jsonschema:"the new value, in the type the setting takes: a boolean, string, whole number, list of roles, or limits object"`
+	Value   json.RawMessage `json:"value" jsonschema:"the new value, in the type the setting takes: a boolean, string, whole number, list of roles, list of origins, or limits object"`
 	Unlock  bool            `json:"unlock,omitempty" jsonschema:"true only when a project owner asked to take a config-owned setting over. Unlocks the key before writing; owner only and audited"`
 }
 
@@ -35,6 +37,7 @@ var settingKeys = map[string][]string{
 		"previewMaxProjectTtl", "previewAllowProjectScope",
 	},
 	"realtime": {"channels", "recheckSeconds"},
+	"site":     {"frameAncestors"},
 }
 
 // studioRoles are the roles a draftVisibility list may name.
@@ -44,6 +47,9 @@ var studioRoles = []string{"owner", "admin", "developer", "editor", "billing", "
 var limitKeys = []string{"perUserInFlight", "perUserPerMinute", "perProjectInFlight"}
 
 const maxRecheckSeconds = 86400
+
+// maxFrameAncestors is how many origins site.frameAncestors may list, as the control plane has it.
+const maxFrameAncestors = 50
 
 func settingsRequest(settingsInput) (deployRequest, error) {
 	return deployRequest{method: http.MethodGet, path: "/settings"}, nil
@@ -72,7 +78,7 @@ func settingKeyOf(section, key string) (string, string, error) {
 	section, key = strings.TrimSpace(section), strings.TrimSpace(key)
 	allowed, ok := settingKeys[section]
 	if !ok {
-		return "", "", errors.New("section must be one of appMcp, publishing, realtime")
+		return "", "", errors.New("section must be one of appMcp, publishing, realtime, site")
 	}
 	if !slices.Contains(allowed, key) {
 		return "", "", fmt.Errorf("key %q is not a setting of %s (keys: %s)", key, section, strings.Join(allowed, ", "))
@@ -102,6 +108,8 @@ func validateSettingValue(section, key string, raw json.RawMessage) error {
 		return validateChannels(raw)
 	case "realtime.recheckSeconds":
 		return validateIntRange("realtime.recheckSeconds", raw, 1, maxRecheckSeconds)
+	case "site.frameAncestors":
+		return validateFrameAncestors(raw)
 	default:
 		return fmt.Errorf("%s.%s is not a setting", section, key)
 	}
@@ -218,14 +226,33 @@ func validateChannels(raw json.RawMessage) error {
 	return nil
 }
 
+func validateFrameAncestors(raw json.RawMessage) error {
+	var origins []*string
+	if err := json.Unmarshal(raw, &origins); err != nil || origins == nil {
+		return errors.New("value for site.frameAncestors must be a list of origins such as https://example.com")
+	}
+	for _, origin := range origins {
+		if origin == nil {
+			return errors.New("value for site.frameAncestors must be a list of origins, without null")
+		}
+		if !static.ValidFrameAncestor(*origin) {
+			return fmt.Errorf("site.frameAncestors entry %q is not a lower-case origin (https://example.com, with no path or trailing slash) or \"*\"", *origin)
+		}
+	}
+	if len(origins) > maxFrameAncestors {
+		return fmt.Errorf("site.frameAncestors may list at most %d origins", maxFrameAncestors)
+	}
+	return nil
+}
+
 // settingsTools are the config-only settings tools: reading effective settings and changing one key.
 func settingsTools() []deployTool {
 	return []deployTool{
 		newDeployTool("get_project_settings", "Get project settings",
-			"Read one environment's effective settings for appMcp (enabled, name, instructions, consentUrl, dynamicRegistration, limits), publishing (draftVisibility, previewDefaultTtl, previewMaxRecordTtl, previewMaxProjectTtl, previewAllowProjectScope) and realtime (channels, recheckSeconds), with each key's source (config, studio or mcp) and whether a config-owned key is locked. A config-pushed value wins unless a project owner unlocked the key.",
+			"Read one environment's effective settings for appMcp (enabled, name, instructions, consentUrl, dynamicRegistration, limits), publishing (draftVisibility, previewDefaultTtl, previewMaxRecordTtl, previewMaxProjectTtl, previewAllowProjectScope), realtime (channels, recheckSeconds) and site (frameAncestors: the other sites whose pages may show the hosted site in a frame), with each key's source (config, studio or mcp) and whether a config-owned key is locked. A config-pushed value wins unless a project owner unlocked the key.",
 			deployHints(true, false), settingsRequest),
 		newDeployTool("update_project_setting", "Update a project setting",
-			"Change one setting of one environment. Send section, key and value, in the type the setting takes: appMcp.enabled/dynamicRegistration booleans, appMcp.name/instructions/consentUrl strings, appMcp.limits an object of perUserInFlight, perUserPerMinute and perProjectInFlight whole numbers of at least 1; publishing.draftVisibility a list of Studio roles, publishing preview TTLs positive whole seconds and previewAllowProjectScope a boolean; realtime.channels \"open\" or \"declared\" and realtime.recheckSeconds a whole number from 1 to 86400. A key owned by supatype.config.ts is refused config_locked: only a project owner may unlock it, by calling this tool again with unlock true and only when the person asked to take that key over from the config file. Changes apply to the environment at once.",
+			"Change one setting of one environment. Send section, key and value, in the type the setting takes: appMcp.enabled/dynamicRegistration booleans, appMcp.name/instructions/consentUrl strings, appMcp.limits an object of perUserInFlight, perUserPerMinute and perProjectInFlight whole numbers of at least 1; publishing.draftVisibility a list of Studio roles, publishing preview TTLs positive whole seconds and previewAllowProjectScope a boolean; realtime.channels \"open\" or \"declared\" and realtime.recheckSeconds a whole number from 1 to 86400; site.frameAncestors the whole list of lower-case origins (https://example.com, no path) that may show the hosted site in a frame, replacing the current list. The site itself and Studio always may, so an empty list means nobody else; \"*\" lets any site frame it and is only for when the person asked for that. A key owned by supatype.config.ts is refused config_locked: only a project owner may unlock it, by calling this tool again with unlock true and only when the person asked to take that key over from the config file. Changes apply to the environment at once.",
 			deployHints(false, false), updateSettingRequest),
 	}
 }

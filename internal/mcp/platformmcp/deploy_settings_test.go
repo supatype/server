@@ -1,6 +1,7 @@
 package platformmcp
 
 import (
+	"slices"
 	"strings"
 	"testing"
 )
@@ -37,6 +38,14 @@ var invalidSettingCases = []map[string]any{
 	settingsArgs("realtime", "recheckSeconds", 0),
 	settingsArgs("realtime", "recheckSeconds", 86401),
 	settingsArgs("realtime", "recheckSeconds", 1.5),
+	settingsArgs("site", "nope", []string{}),
+	settingsArgs("site", "frameAncestors", "https://a.example"),
+	settingsArgs("site", "frameAncestors", []any{"https://a.example", 1}),
+	settingsArgs("site", "frameAncestors", []any{"https://a.example", nil}),
+	settingsArgs("site", "frameAncestors", []string{"https://a.example/page"}),
+	settingsArgs("site", "frameAncestors", []string{"https://A.example"}),
+	settingsArgs("site", "frameAncestors", []string{"https://a;script-src"}),
+	settingsArgs("site", "frameAncestors", slices.Repeat([]string{"https://a.example"}, maxFrameAncestors+1)),
 }
 
 var validSettingCases = []map[string]any{
@@ -58,6 +67,9 @@ var validSettingCases = []map[string]any{
 	settingsArgs("realtime", "recheckSeconds", 300),
 	settingsArgs("realtime", "recheckSeconds", 1),
 	settingsArgs("realtime", "recheckSeconds", 86400),
+	settingsArgs("site", "frameAncestors", []string{}),
+	settingsArgs("site", "frameAncestors", []string{"https://partner.example.com", "http://localhost:3000"}),
+	settingsArgs("site", "frameAncestors", []string{"*"}),
 }
 
 func TestSettingsToolsRefuseValuesThatAreNotValidBeforeAnythingIsSent(t *testing.T) {

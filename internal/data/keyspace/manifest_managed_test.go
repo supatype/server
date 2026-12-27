@@ -2,6 +2,7 @@ package keyspace
 
 import (
 	"encoding/json"
+	"slices"
 	"testing"
 
 	"github.com/supatype/server/internal/proxy"
@@ -38,6 +39,28 @@ func TestTenantConfig_mergeRoutingInto_corsOrigins(t *testing.T) {
 	tc.mergeRoutingInto(m)
 	if len(m.CorsAllowedOrigins) != 2 || m.CorsAllowedOrigins[0] != "https://a.example" {
 		t.Fatalf("CorsAllowedOrigins: %#v", m.CorsAllowedOrigins)
+	}
+}
+
+// The list of sites that may frame the hosted one reaches the gateway only through tenant config, and
+// a config that says nothing leaves what the manifest file said.
+func TestTenantConfigCarriesFrameAncestors(t *testing.T) {
+	m := &proxy.RouteManifest{FrameAncestors: []string{"https://file.example"}}
+	(&TenantConfig{}).mergeRoutingInto(m)
+	if !slices.Equal(m.FrameAncestors, []string{"https://file.example"}) {
+		t.Fatalf("a config with no list changed it: %v", m.FrameAncestors)
+	}
+	tc := &TenantConfig{}
+	if err := json.Unmarshal([]byte(`{"frame_ancestors":["https://partner.example"]}`), tc); err != nil {
+		t.Fatal(err)
+	}
+	tc.mergeRoutingInto(m)
+	if !slices.Equal(m.FrameAncestors, []string{"https://partner.example"}) {
+		t.Fatalf("FrameAncestors = %v", m.FrameAncestors)
+	}
+	m.FrameAncestors[0] = "changed"
+	if tc.FrameAncestors[0] != "https://partner.example" {
+		t.Error("the manifest shares the config's list")
 	}
 }
 

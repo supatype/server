@@ -70,7 +70,7 @@ type Dispatcher struct {
 	// URL for previous() carries its own token, and a hook's verdict only affects the request that
 	// invoked it.
 	secret []byte
-	// workerSecret goes on every call, so the worker knows it is this server's (workerauth).
+	// workerSecret signs every call, so the worker knows it is this server's (workerauth).
 	workerSecret string
 	// defaultTimeout applies to a hook that declares none. Zero means DefaultTimeout.
 	defaultTimeout time.Duration
@@ -83,8 +83,8 @@ func (d *Dispatcher) WithDefaultTimeout(timeout time.Duration) *Dispatcher {
 	return d
 }
 
-// WithWorkerSecret sets the secret this dispatcher sends the functions worker, and returns the
-// dispatcher. Without it the worker refuses every call.
+// WithWorkerSecret sets the secret this dispatcher signs its calls to the functions worker with, and
+// returns the dispatcher. Without it the worker refuses every call.
 func (d *Dispatcher) WithWorkerSecret(secret string) *Dispatcher {
 	d.workerSecret = secret
 	return d
@@ -133,7 +133,7 @@ func (d *Dispatcher) Call(
 	// Identity encoding for the same reason hookshttp sets it: a gzipped response carries no length.
 	req.Header.Set("Accept-Encoding", "identity")
 	d.sign(req, payload)
-	workerauth.Set(req, d.workerSecret)
+	workerauth.Sign(req, d.workerSecret)
 
 	res, err := d.client.Do(req)
 	if err != nil {

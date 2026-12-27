@@ -114,7 +114,7 @@ func askWorker(ctx context.Context, client *http.Client, base, secret string) ([
 		// Not the error itself: it quotes the worker's address, which is not the caller's to know.
 		return nil, fmt.Errorf("%w: the request could not be built", functions.ErrWorkerUnavailable)
 	}
-	workerauth.Set(req, secret)
+	workerauth.Sign(req, secret)
 	res, err := client.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("%w: could not reach it", functions.ErrWorkerUnavailable)

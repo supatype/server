@@ -23,6 +23,13 @@ const (
 	logRingSize    = 1000 // max log lines retained in memory
 )
 
+// restartRequest is what the worker prints when it needs a new process (RESTART_REQUEST in the worker's
+// internal-gate.ts). It takes its secrets out of its environment as it starts, and a --watch reload
+// evaluates it again in the same process, where they are gone and where nothing may be left for it to
+// find them by, since function code could read that too. It cannot end the process by itself:
+// Deno's watcher outlives Deno.exit.
+const restartRequest = "supatype:restart-worker"
+
 // command builds the child process.
 //
 // A seam: the supervisor's behaviour (draining both streams into the ring
@@ -335,22 +342,37 @@ func (m *Manager) run(ctx context.Context) error {
 		logrus.WithError(err).Warn("deno: the worker may outlive this server if it is killed")
 	}
 
-	// Drain stdout and stderr concurrently into the ring buffer.
+	restarting := m.drain(stdout, stderr, func() { _ = cmd.Process.Kill() })
+	err = cmd.Wait()
+	if restarting {
+		return nil // Ended here on purpose: a clean exit, so the next one starts at once.
+	}
+	return err
+}
+
+// drain reads both streams into the ring buffer until they end. A watched worker that asks for a new
+// process has this one ended with kill, and drain reports it. One that is not watched never reloads,
+// so there the text is only a function's own output.
+func (m *Manager) drain(stdout, stderr io.Reader, kill func()) (restarting bool) {
 	var wg sync.WaitGroup
-	drain := func(r io.Reader, level string) {
+	read := func(r io.Reader, level string, onLine func(string)) {
 		defer wg.Done()
 		scanner := bufio.NewScanner(r)
 		for scanner.Scan() {
-			line := scanner.Text()
-			m.appendLog(level, line)
+			m.appendLog(level, scanner.Text())
+			onLine(scanner.Text())
 		}
 	}
 	wg.Add(2)
-	go drain(stdout, "info")
-	go drain(stderr, "error")
+	go read(stdout, "info", func(line string) {
+		if m.watch && strings.Contains(line, restartRequest) {
+			restarting = true
+			kill()
+		}
+	})
+	go read(stderr, "error", func(string) {})
 	wg.Wait()
-
-	return cmd.Wait()
+	return restarting
 }
 
 func validateCommandPath(pathValue, label string) error {

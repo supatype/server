@@ -36,8 +36,6 @@ var workerEnvNames = []string{
 	"SUPATYPE_LOG_TAIL_BUFFER", "SUPATYPE_PROJECT_REF", "SUPATYPE_MANAGED_PROJECT_REF",
 	"DEDICATED_PROJECT_REF", "SUPATYPE_URL", "SUPATYPE_INTERNAL_URL", "SUPATYPE_PUBLIC_URL",
 	"SUPATYPE_ANON_KEY", "SUPATYPE_REGION", "SUPATYPE_DB_URL",
-	// The digest of the worker secret, which the worker keeps for a --watch reload.
-	"SUPATYPE_WORKER_SECRET_SHA256",
 }
 
 // allowedEnvPrefixes are Deno's own settings: its cache directory, certificate store and registry

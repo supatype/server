@@ -29,13 +29,13 @@ import (
 //
 // # Why it goes through the server at all
 //
-// The worker is reachable only inside the compose network, and gives its tail only to a request
-// carrying its secret. A function logs whatever its author decided to log, which can include anything the function touched, so the
-// tail is at least as sensitive as the project's data. Relaying it through the admin router means it
+// The worker is reachable only inside the compose network, and gives its tail only to a request signed
+// with its secret. A function logs whatever its author decided to log, which can include anything the
+// function touched, so the tail is at least as sensitive as the project's data. Relaying it through the admin router means it
 // inherits `RequireServiceRoleMiddleware` rather than needing an authentication story of its own.
 type logStream struct {
 	workerURL string
-	// secret is what the worker asks for before it gives its tail (workerauth).
+	// secret signs the call: the worker gives its tail to nobody else (workerauth).
 	secret string
 	client *http.Client
 }
@@ -124,7 +124,7 @@ func (s *logStream) open(ctx context.Context) (io.ReadCloser, error) {
 		return nil, err
 	}
 	req.Header.Set("Accept", "text/event-stream")
-	workerauth.Set(req, s.secret)
+	workerauth.Sign(req, s.secret)
 
 	res, err := s.client.Do(req)
 	if err != nil {

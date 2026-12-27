@@ -501,8 +501,8 @@ func newHookMiddleware(d *Deps) func(http.Handler) http.Handler {
 	return modelhooks.Middleware(newHookOptions(d))
 }
 
-// hookDispatcher is what every hook call leaves this server through. The worker refuses one without
-// its secret, so the two are set in one place.
+// hookDispatcher is what every hook call leaves this server through. The worker refuses one not
+// signed with its secret, so the two are set in one place.
 func hookDispatcher(cfg *config.Config) *modelhooks.Dispatcher {
 	return modelhooks.NewDispatcher(nil, cfg.JWTSecret).WithWorkerSecret(cfg.WorkerSecret)
 }

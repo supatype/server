@@ -269,8 +269,8 @@ type Config struct {
 	// When set, supatype-server proxies /functions/v1 here and does not start an in-process Deno subprocess.
 	FunctionsWorkerURL string `envconfig:"SUPATYPE_FUNCTIONS_WORKER_URL"`
 
-	// WorkerSecret proves to the functions worker that a call is this server's own: hooks, the log tail
-	// and the function list, which the worker refuses without it. Held by this server and the worker
+	// WorkerSecret signs this server's own calls to the functions worker: hooks, the log tail and the
+	// function list, which the worker refuses unsigned (internal/workerauth). It is never sent. Held by this server and the worker
 	// alone; a server that runs Deno itself hands it to that child, which withholds it from functions.
 	WorkerSecret string `envconfig:"SUPATYPE_WORKER_SECRET" json:"-"`
 

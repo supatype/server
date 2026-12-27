@@ -15,8 +15,8 @@ import (
 //   - SUPATYPE_ANON_KEY: from srv.AnonKey
 //   - SUPATYPE_SERVICE_ROLE_KEY: from srv.ServiceRoleKey, which the worker withholds from every
 //     route not granted it
-//   - SUPATYPE_WORKER_SECRET: from srv.WorkerSecret, which the worker checks this server's own calls
-//     against and withholds from every function
+//   - SUPATYPE_WORKER_SECRET: from srv.WorkerSecret, which the worker checks the signatures of this
+//     server's own calls with and withholds from every function
 //
 // Nothing else is read from the process environment: a function's own values reach it in ctx.env
 // only, and a SUPATYPE_EDGE_ prefix has no meaning.

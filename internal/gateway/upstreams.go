@@ -48,7 +48,7 @@ func functionsInvocationProxy(
 			http.Error(w, "not found", http.StatusNotFound)
 			return
 		}
-		// A caller's copy of the server's own header is dropped: it can neither send nor probe the secret.
+		// A caller's copy of the server's own header is dropped: it can neither replay nor probe a signature.
 		workerauth.Strip(req)
 		fnName := firstURLSegment(req.URL.Path)
 		u, err := resolveFunctionsUpstreamURL(cfg, m, fnName, inProcessDeno)

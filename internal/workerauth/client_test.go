@@ -22,7 +22,7 @@ func TestClientFollowsNoRedirect(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	workerauth.Set(req, "s3cret")
+	workerauth.Sign(req, "s3cret")
 	res, err := workerauth.Client().Do(req)
 	if err != nil {
 		t.Fatal(err)

@@ -19,7 +19,7 @@ import (
 
 const testWorkerSecret = "the-project-worker-secret"
 
-// secretWorker records the secret each request reached it with, by path.
+// secretWorker records the signature header each request reached it with, by path.
 func secretWorker(t *testing.T) (string, func(string) []string) {
 	t.Helper()
 	var mu sync.Mutex
@@ -42,6 +42,17 @@ func secretWorker(t *testing.T) (string, func(string) []string) {
 	}
 }
 
+// signedFor is the header this server would send with a GET of url.
+func signedFor(t *testing.T, url string) string {
+	t.Helper()
+	req, err := http.NewRequest(http.MethodGet, url, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	workerauth.Sign(req, testWorkerSecret)
+	return req.Header.Get(workerauth.Header)
+}
+
 func publicFunctions(workerURL string) http.Handler {
 	cfg := &config.Config{FunctionsWorkerURL: workerURL, WorkerSecret: testWorkerSecret}
 	return functionsInvocationProxy(cfg, func(*http.Request) *proxy.RouteManifest { return nil }, false)
@@ -50,7 +61,7 @@ func publicFunctions(workerURL string) http.Handler {
 // A public call is the caller's: it goes on without the header, whatever they put in it.
 func TestPublicFunctionCallCarriesNoWorkerSecret(t *testing.T) {
 	workerURL, secretAt := secretWorker(t)
-	for _, sent := range []string{"", "a-guess", testWorkerSecret} {
+	for _, sent := range []string{"", "a-guess", signedFor(t, workerURL+"/hello")} {
 		req := httptest.NewRequest(http.MethodPost, "/hello", nil)
 		if sent != "" {
 			req.Header.Set(workerauth.Header, sent)
@@ -103,8 +114,8 @@ func TestUpgradeCarriesNoWorkerSecret(t *testing.T) {
 	}
 }
 
-// The function list and the log tail are this server's own calls, and carry the secret.
-func TestFunctionListAndLogTailSendTheWorkerSecret(t *testing.T) {
+// The function list and the log tail are this server's own calls, and are signed.
+func TestFunctionListAndLogTailAreSigned(t *testing.T) {
 	workerURL, secretAt := secretWorker(t)
 	d := adminDeps(&config.Config{WorkerSecret: testWorkerSecret}, &proxy.RouteManifest{FunctionsWorkerURL: workerURL})
 
@@ -113,7 +124,7 @@ func TestFunctionListAndLogTailSendTheWorkerSecret(t *testing.T) {
 		if rec.Code != http.StatusOK {
 			t.Fatalf("%s: status = %d, body %s", path, rec.Code, rec.Body.String())
 		}
-		if got := strings.Join(secretAt(upstream), ","); got != testWorkerSecret {
+		if got := strings.Join(secretAt(upstream), ","); !strings.HasPrefix(got, "v1.") || strings.Contains(got, testWorkerSecret) {
 			t.Errorf("%s: the worker was given %q", upstream, got)
 		}
 	}

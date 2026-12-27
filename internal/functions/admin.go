@@ -98,7 +98,7 @@ func newRouter(cfg *config.Config, functionsDir string, manager LogSource, list 
 	// The live tail, relayed from the external worker. `FunctionLogs` above only answers when this
 	// server supervises Deno itself, which it does not in Compose or on cloud: the read API was
 	// there and nothing wrote to it.
-	r.Get("/logs/tail", tailFunctionLogs(workers))
+	r.Get("/logs/tail", tailFunctionLogs(workers, cfg.WorkerSecret))
 	addEnvRoutes(r, functionsDir)
 
 	return r

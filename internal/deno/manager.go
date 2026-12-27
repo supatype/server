@@ -62,6 +62,7 @@ type Manager struct {
 	port       int
 	env        []string // extra env vars in "KEY=VALUE" form
 	watch      bool     // when true, Deno is started with --watch (dev hot reload)
+	denyRead   string   // paths Deno refuses to read (see DenyRead)
 
 	mu      sync.Mutex
 	cancel  context.CancelFunc
@@ -93,6 +94,25 @@ func New(denoPath, serveEntry string, port int, env []string, watch bool) *Manag
 		watch:      watch,
 		logBuf:     make([]LogLine, 0, logRingSize),
 	}
+}
+
+// DenyRead names paths the Deno process may not read, as the value of its --deny-read flag: a comma
+// separated list. `supatype dev` passes the project's env files and credentials.
+func (m *Manager) DenyRead(list string) {
+	m.denyRead = list
+}
+
+// args is the command line of one Deno process.
+func (m *Manager) args() []string {
+	args := []string{"run"}
+	if m.watch {
+		args = append(args, "--watch")
+	}
+	args = append(args, "--allow-net", "--allow-env", "--allow-read")
+	if m.denyRead != "" {
+		args = append(args, "--deny-read="+m.denyRead)
+	}
+	return append(args, m.serveEntry)
 }
 
 // Start spawns the Deno process and begins the crash-restart loop.
@@ -288,18 +308,7 @@ func (m *Manager) run(ctx context.Context) error {
 		return err
 	}
 
-	args := []string{"run"}
-	if m.watch {
-		args = append(args, "--watch")
-	}
-	args = append(args,
-		"--allow-net",
-		"--allow-env",
-		"--allow-read",
-		m.serveEntry,
-	)
-
-	cmd := command(ctx, m.denoPath, args...)
+	cmd := command(ctx, m.denoPath, m.args()...)
 	cmd.Env = envForDenoProcess(m.port, m.env)
 
 	// 0.9.1 release test (FF12): a worker left behind by a server that was

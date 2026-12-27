@@ -18,6 +18,7 @@ import (
 	"github.com/supatype/server/internal/proxy"
 	"github.com/supatype/server/internal/serviceswitch"
 	"github.com/supatype/server/internal/utilities"
+	"github.com/supatype/server/internal/workerauth"
 )
 
 func functionsInvocationProxy(
@@ -47,6 +48,8 @@ func functionsInvocationProxy(
 			http.Error(w, "not found", http.StatusNotFound)
 			return
 		}
+		// A caller's copy of the server's own header is dropped: it can neither send nor probe the secret.
+		workerauth.Strip(req)
 		fnName := firstURLSegment(req.URL.Path)
 		u, err := resolveFunctionsUpstreamURL(cfg, m, fnName, inProcessDeno)
 		if errors.Is(err, errUnknownFunction) {

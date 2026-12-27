@@ -11,6 +11,7 @@ import (
 
 	"github.com/sirupsen/logrus"
 	"github.com/supatype/server/internal/utilities"
+	"github.com/supatype/server/internal/workerauth"
 )
 
 // A live tail of function logs, relayed from the worker that produces them.
@@ -28,23 +29,25 @@ import (
 //
 // # Why it goes through the server at all
 //
-// The worker is reachable only inside the compose network, and it authenticates nobody. A function
-// logs whatever its author decided to log, which can include anything the function touched, so the
+// The worker is reachable only inside the compose network, and gives its tail only to a request
+// carrying its secret. A function logs whatever its author decided to log, which can include anything the function touched, so the
 // tail is at least as sensitive as the project's data. Relaying it through the admin router means it
 // inherits `RequireServiceRoleMiddleware` rather than needing an authentication story of its own.
 type logStream struct {
 	workerURL string
-	client    *http.Client
+	// secret is what the worker asks for before it gives its tail (workerauth).
+	secret string
+	client *http.Client
 }
 
 // newLogStream returns nil when this deployment has no external worker to tail, which is what makes
 // the route absent rather than empty in that case.
-func newLogStream(workerURL string) *logStream {
+func newLogStream(workerURL, secret string) *logStream {
 	trimmed := strings.TrimRight(strings.TrimSpace(workerURL), "/")
 	if trimmed == "" {
 		return nil
 	}
-	return &logStream{workerURL: trimmed, client: tailClient}
+	return &logStream{workerURL: trimmed, secret: secret, client: tailClient}
 }
 
 // WorkerResolver names the worker that produces `function`'s logs, per request: its base URL, or
@@ -58,20 +61,17 @@ func staticWorker(workerURL string) WorkerResolver {
 	return func(*http.Request, string) string { return workerURL }
 }
 
-// tailClient never follows a redirect: a worker that answers one is pointing this server at
-// somewhere the project did not configure. It has no timeout, because the request is a stream that
-// stays open for as long as the reader wants it; a timeout would cut the tail off mid-flight.
-var tailClient = &http.Client{
-	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-}
+// tailClient has no timeout, because the request is a stream that stays open for as long as the reader
+// wants it; a timeout would cut the tail off mid-flight.
+var tailClient = workerauth.Client()
 
 // tailFunctionLogs relays the event stream of the worker resolve names for the request, for as long
 // as the client stays connected. The function comes from the `function` query parameter.
-func tailFunctionLogs(resolve WorkerResolver) http.HandlerFunc {
+func tailFunctionLogs(resolve WorkerResolver, secret string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var stream *logStream
 		if resolve != nil {
-			stream = newLogStream(resolve(r, strings.TrimSpace(r.URL.Query().Get("function"))))
+			stream = newLogStream(resolve(r, strings.TrimSpace(r.URL.Query().Get("function"))), secret)
 		}
 		if stream == nil {
 			// Not an error: a deployment running functions in-process has no worker to tail, and the
@@ -124,6 +124,7 @@ func (s *logStream) open(ctx context.Context) (io.ReadCloser, error) {
 		return nil, err
 	}
 	req.Header.Set("Accept", "text/event-stream")
+	workerauth.Set(req, s.secret)
 
 	res, err := s.client.Do(req)
 	if err != nil {

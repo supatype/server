@@ -18,6 +18,8 @@ const maxOnTheFlyGzip = 4 << 20
 func init() {
 	_ = mime.AddExtensionType(".wasm", "application/wasm")
 	_ = mime.AddExtensionType(".mjs", "text/javascript")
+	_ = mime.AddExtensionType(".webmanifest", "application/manifest+json")
+	_ = mime.AddExtensionType(".map", "application/json")
 }
 
 // CacheOpts configures Cache-Control for static.Handler.

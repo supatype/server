@@ -227,6 +227,7 @@ var routeCases = []routeCase{
 	{"update_project_setting", map[string]any{"section": "publishing", "key": "draftVisibility", "value": []string{"admin", "editor"}}, "PUT", stagingDeploy + "/settings/publishing/draftVisibility", `{"value":["admin","editor"]}`},
 	{"update_project_setting", map[string]any{"section": "publishing", "key": "previewDefaultTtl", "value": 900}, "PUT", stagingDeploy + "/settings/publishing/previewDefaultTtl", `{"value":900}`},
 	{"update_project_setting", map[string]any{"section": "realtime", "key": "recheckSeconds", "value": 300}, "PUT", stagingDeploy + "/settings/realtime/recheckSeconds", `{"value":300}`},
+	{"update_project_setting", map[string]any{"section": "site", "key": "frameAncestors", "value": []string{"https://partner.example.com"}}, "PUT", stagingDeploy + "/settings/site/frameAncestors", `{"value":["https://partner.example.com"]}`},
 	{"update_project_setting", map[string]any{"section": "appMcp", "key": "limits", "value": map[string]any{"perUserInFlight": 2}}, "PUT", stagingDeploy + "/settings/appMcp/limits", `{"value":{"perUserInFlight":2}}`},
 	{"stage_site_source", map[string]any{"base": "empty", "files": []map[string]any{{"path": "index.astro", "content": "<h1>hi</h1>"}}, "remove": []string{"old.astro"}, "build": map[string]any{"framework": "astro", "packageManager": "pnpm", "buildCommand": "astro build", "outputDirectory": "dist", "spa": true}},
 		"POST", stagingDeploy + "/site/source/stage",

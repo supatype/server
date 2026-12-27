@@ -11,6 +11,7 @@ import (
 	"github.com/supatype/server/internal/deno"
 	"github.com/supatype/server/internal/outerhealth"
 	"github.com/supatype/server/internal/proxy"
+	"github.com/supatype/server/internal/schedules"
 )
 
 // defaultUpstreamHTTPTimeout caps reverse-proxy round-trips so a wedged upstream
@@ -54,6 +55,7 @@ func baseMiddleware(cfg *config.Config) Chain {
 	return Chain{
 		middleware.RequestID,
 		WithOuterAccessLogContext(cfg.Mode, cfg.ManagedProjectRef),
+		schedules.StripScheduleHeader,
 		middleware.Recoverer,
 		middleware.RequestLogger(outerAccessLogFormatter{}),
 	}

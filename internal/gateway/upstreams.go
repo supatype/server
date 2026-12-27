@@ -109,11 +109,16 @@ func resolveRealtimeUpstreamURL(
 // caller sending `/functions/v1/functions/v1/_logs` is otherwise judged by the segment `functions`
 // and reaches `_logs` all the same.
 func reservedFunctionRoute(path string) bool {
+	seg := workerSegment(path)
+	return seg == "hooks" || strings.HasPrefix(seg, "_")
+}
+
+// workerSegment is the first segment of path as the worker reads it.
+func workerSegment(path string) string {
 	if rest, ok := strings.CutPrefix(path, "/functions/v1"); ok {
 		path = strings.TrimPrefix(rest, "/")
 	}
-	seg := firstURLSegment(path)
-	return seg == "hooks" || strings.HasPrefix(seg, "_")
+	return firstURLSegment(path)
 }
 
 func firstURLSegment(path string) string {

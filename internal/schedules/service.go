@@ -131,6 +131,9 @@ type Service struct {
 	runsMu    sync.Mutex
 	runs      RunStore
 	lastPrune time.Time
+
+	// handlers answers IsQueueHandler. Nil where this server works no queues.
+	handlers *handlerSet
 }
 
 // New builds the service. It does nothing until Run.
@@ -157,6 +160,7 @@ func New(deps Deps) *Service {
 	if deps.Runs != nil {
 		svc.runs = deps.Runs
 	}
+	svc.handlers = newHandlerSet(deps, svc.log.WithField("component", "queues"))
 	return svc
 }
 

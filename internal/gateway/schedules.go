@@ -48,15 +48,25 @@ func newSchedulesService(cfg *config.Config, manifest func() *proxy.RouteManifes
 	case cfg.SQLDSN() == "":
 		deps.Off = "no database DSN to elect a leader in"
 	default:
-		leader, err := schedules.NewPgLeader(cfg.SQLDSN())
-		if err != nil {
+		if err := openSchedulesDatabase(&deps, cfg.SQLDSN()); err != nil {
 			deps.Off = "cannot open the database: " + err.Error()
-			break
 		}
-		deps.Leader = leader
-		deps.DSN = cfg.SQLDSN()
 	}
 	return schedules.New(deps)
+}
+
+// openSchedulesDatabase sets what deps needs of the project database, none of which connects yet.
+func openSchedulesDatabase(deps *schedules.Deps, dsn string) error {
+	leader, err := schedules.NewPgLeader(dsn)
+	if err != nil {
+		return err
+	}
+	queues, err := schedules.OpenPgQueueStore(dsn)
+	if err != nil {
+		return err
+	}
+	deps.Leader, deps.DSN, deps.Queues.Store = leader, dsn, queues
+	return nil
 }
 
 // errFunctionsOff is why a job's function cannot be called while the project's functions service is off.

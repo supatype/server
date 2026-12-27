@@ -394,7 +394,8 @@ func buildFunctionsAdmin(d *Deps) http.Handler {
 }
 
 func buildFunctions(d *Deps) http.Handler {
-	return functionsInvocationProxy(d.Config, d.ManifestFor, d.Deno != nil)
+	invoke := functionsInvocationProxy(d.Config, d.ManifestFor, d.Deno != nil)
+	return guardQueueHandlers(d.Config.ServiceRoleKey, d.Schedules, invoke)
 }
 
 func buildRealtime(d *Deps) http.Handler {

@@ -21,6 +21,16 @@ type PgQueueStore struct{ pool *pgxpool.Pool }
 // NewPgQueueStore uses a pool on the server's SQL login.
 func NewPgQueueStore(pool *pgxpool.Pool) *PgQueueStore { return &PgQueueStore{pool: pool} }
 
+// OpenPgQueueStore is the store on a pool of its own on dsn. Opening does not connect, so it can answer
+// from the first request, before the run history store is open.
+func OpenPgQueueStore(dsn string) (*PgQueueStore, error) {
+	pool, err := pgxpool.New(context.Background(), dsn)
+	if err != nil {
+		return nil, fmt.Errorf("queues: open the database: %w", err)
+	}
+	return NewPgQueueStore(pool), nil
+}
+
 // Queues reads queues.config as the login itself: the table has no API grants.
 func (s *PgQueueStore) Queues(ctx context.Context) ([]Queue, error) {
 	rows, err := s.pool.Query(ctx, `select queue, extract(epoch from visibility)::float8, handler

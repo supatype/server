@@ -70,6 +70,10 @@ type RouteManifest struct {
 	// ones always allowed (see config.SiteFrameAncestors). Read per request.
 	FrameAncestors []string `json:"frame_ancestors,omitempty"`
 
+	// FunctionCORS replaces or hands over CORS for single functions. See FunctionCORSMap. A server from
+	// before it ignores the unknown key and applies the project's list everywhere.
+	FunctionCORS FunctionCORSMap `json:"function_cors,omitempty"`
+
 	// StaticCacheHTML overrides Cache-Control for HTML responses and SPA fallback (default no-cache).
 	StaticCacheHTML string `json:"static_cache_html,omitempty"`
 
@@ -365,6 +369,7 @@ func CloneRouteManifest(m *RouteManifest) *RouteManifest {
 	cm.SiteRebuild = cloneSiteRebuild(m.SiteRebuild)
 	cm.SiteRebuildTarget = cloneSiteRebuildTarget(m.SiteRebuildTarget)
 	cm.Webhooks = CloneWebhooks(m.Webhooks)
+	cm.FunctionCORS = maps.Clone(m.FunctionCORS)
 	// A copy, so one tenant's reload cannot write into another's.
 	cm.Services = maps.Clone(m.Services)
 	cm.FrameAncestors = slices.Clone(m.FrameAncestors)
@@ -473,6 +478,7 @@ func MergeRouteManifest(base, overlay *RouteManifest) {
 	mergeSchedules(base, overlay)
 	mergeSiteRebuild(base, overlay)
 	mergeWebhooks(base, overlay)
+	mergeFunctionCORS(base, overlay)
 	// Wholesale: a limit the control plane dropped has to stop applying, which a per-field merge
 	// would not do.
 	if overlay.Limits != nil {

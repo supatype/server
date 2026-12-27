@@ -97,6 +97,10 @@ type TenantConfig struct {
 	// computes them. Cloud has no manifest file, so without them a managed project's jobs never run.
 	Schedules map[string]schedspec.Schedule `json:"schedules,omitempty"`
 
+	// FunctionCORS is the manifest field of the same name, as `supatype push` computes it. Without it
+	// a managed project's per-function CORS would never reach its gateway.
+	FunctionCORS proxy.FunctionCORSMap `json:"function_cors,omitempty"`
+
 	// Webhooks are the schema-declared outbound webhooks (see the manifest field of the same name),
 	// as `supatype push` computes them. Cloud has no manifest file, so without them a managed
 	// project's webhook declarations never reach its sender.

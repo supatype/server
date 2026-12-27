@@ -72,6 +72,9 @@ func AllowlistCORSMiddleware(getOrigins func(*http.Request) []string, next http.
 		isPreflight := r.Method == http.MethodOptions && r.Header.Get("Access-Control-Request-Method") != ""
 
 		if origin == "" || !originAllowed(allowed, origin) {
+			// The answer depends on Origin even when it is a refusal: without this a cache could hand
+			// one origin's answer to another.
+			w.Header().Add("Vary", "Origin")
 			if origin != "" && isPreflight {
 				w.WriteHeader(http.StatusForbidden)
 				return

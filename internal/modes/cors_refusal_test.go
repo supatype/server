@@ -99,3 +99,22 @@ func TestExposedHeadersSurviveForAnAllowedOrigin(t *testing.T) {
 		t.Errorf("allow-credentials = %q, want the service's answer for a listed origin", got)
 	}
 }
+
+// A shared cache keys on Vary. An answer without CORS headers that does not name Origin there could be
+// served to a listed origin, whose browser would then refuse it.
+func TestAnAnswerWithoutCORSHeadersStillVariesByOrigin(t *testing.T) {
+	h := AllowlistCORSMiddleware(func(*http.Request) []string { return []string{"https://app.example"} }, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	for _, origin := range []string{"", "https://evil.example"} {
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		if origin != "" {
+			req.Header.Set("Origin", origin)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if got := rec.Header().Get("Vary"); got != "Origin" {
+			t.Errorf("origin %q: Vary = %q, want Origin", origin, got)
+		}
+	}
+}

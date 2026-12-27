@@ -5,12 +5,15 @@
 // So an after hook sees every writer: the API, Studio, functions and plain SQL. One replica reads at
 // a time, chosen by a Postgres advisory lock; the rest stand by and take over when it goes. The
 // slot moves only after a change is delivered or its retries are spent, so a crash or a scale to
-// zero re-reads from where it stopped rather than losing anything.
+// zero re-reads from where it stopped rather than losing anything. The exception is a slot Postgres
+// has invalidated (a failover back to an old primary, or max_slot_wal_keep_size): it can never be
+// read again, so the reader replaces it and reports what was lost.
 package changelog
 
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"time"
 
@@ -204,7 +207,7 @@ func (l *Listener) update(fn func(*Status)) {
 }
 
 // session is one connection's life: wait for work, make sure the slot exists, take the reader lock,
-// read.
+// replace the slot if it is dead, read.
 func (l *Listener) session(ctx context.Context) error {
 	conn, err := pgx.Connect(ctx, l.cfg.DSN)
 	if err != nil {
@@ -223,8 +226,31 @@ func (l *Listener) session(ctx context.Context) error {
 	if err := l.waitForLock(ctx, s); err != nil {
 		return err
 	}
-	l.update(func(st *Status) { st.Role = "reader" })
+	notice, err := l.replaceInvalidated(ctx, s)
+	if err != nil {
+		return err
+	}
+	l.update(func(st *Status) { st.Role, st.LastError = "reader", notice })
 	return l.read(ctx, s)
+}
+
+// replaceInvalidated drops and recreates a slot Postgres has invalidated, returning what to report,
+// or "" when the slot is fine. Only the holder of the reader lock may call it, so replicas cannot
+// race. A slot that dies during a read fails that read, and the next session comes through here
+// after Run's backoff, as does a failure in here.
+func (l *Listener) replaceInvalidated(ctx context.Context, s slot) (string, error) {
+	lost, err := s.invalidated(ctx)
+	if err != nil || lost == nil {
+		return "", err
+	}
+	if err := s.drop(ctx); err != nil {
+		return "", err
+	}
+	// Logged before the create, so the loss is on record even if the create fails.
+	Log().WithFields(logrus.Fields{"slot": s.name, "reason": lost.reason, "lost_after_lsn": lost.position}).
+		Error("Postgres invalidated the replication slot, so it was dropped and is being recreated; changes after this position are lost to after hooks, webhooks and content rebuilds")
+	notice := fmt.Sprintf("replication slot invalidated (%s): changes after %s were lost", lost.reason, lost.position)
+	return notice, s.create(ctx)
 }
 
 // waitForWork holds off creating a slot until some table has an after hook the listener owns,

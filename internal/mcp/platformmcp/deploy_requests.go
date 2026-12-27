@@ -167,8 +167,8 @@ const maxListedPlans = 50
 func listPlansRequest(in listPlansInput) (deployRequest, error) {
 	query := url.Values{}
 	if in.Kind != "" {
-		if in.Kind != "schema" && in.Kind != "functions" && in.Kind != "site" {
-			return deployRequest{}, errors.New("kind must be schema, functions or site, or left out for every kind")
+		if in.Kind != "schema" && in.Kind != "functions" && in.Kind != "site" && in.Kind != "cors_origins" {
+			return deployRequest{}, errors.New("kind must be schema, functions, site or cors_origins, or left out for every kind")
 		}
 		query.Set("kind", in.Kind)
 	}

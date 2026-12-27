@@ -114,6 +114,9 @@ type TenantConfig struct {
 	// CorsAllowedOrigins is merged into the route manifest when present.
 	CorsAllowedOrigins []string `json:"cors_allowed_origins,omitempty"`
 
+	// FrameAncestors is merged into the route manifest when present (see proxy.RouteManifest).
+	FrameAncestors []string `json:"frame_ancestors,omitempty"`
+
 	// Site is the live static site deployment (see proxy.SiteRef), merged into the manifest.
 	Site *proxy.SiteRef `json:"site,omitempty"`
 

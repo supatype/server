@@ -43,8 +43,8 @@ func ValidateAppListener(cfg *config.Config) error {
 }
 
 // NewAppHandler is the app listener's router: the base middleware, the two public env routes, and
-// siteHandler for everything else. It has no tenant middleware and mounts no API, admin, studio or
-// platform route, so none of them is reachable on the project's public host.
+// siteHandler, with the security headers a hosted site is sent with, for everything else. It has no
+// tenant middleware and mounts no API, admin, studio or platform route, so none of them is reachable on the project's public host.
 func NewAppHandler(cfg *config.Config, siteHandler http.Handler, opts ...DepsOption) http.Handler {
 	d := &Deps{Config: cfg}
 	for _, opt := range opts {
@@ -57,7 +57,7 @@ func NewAppHandler(cfg *config.Config, siteHandler http.Handler, opts ...DepsOpt
 	env := buildPublicEnv(d)
 	r.Handle(publicenv.JSONPath, env)
 	r.Handle(publicenv.ScriptPath, env)
-	r.Handle("/*", siteHandler)
+	r.Handle("/*", static.SecurityHeaders(siteHandler, siteFrameAncestors(d)))
 	return r
 }
 

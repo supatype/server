@@ -1,5 +1,19 @@
 # Changelog
 
+## [2.31.1](https://github.com/supatype/server/compare/v2.31.0...v2.31.1) (2026-12-27)
+
+
+### Bug Fixes
+
+* **static:** control who may frame a hosted site ([#254](https://github.com/supatype/server/issues/254)) ([c5831a4](https://github.com/supatype/server/commit/c5831a41d4148f5f912d2e2d1f2783adb3044959))
+
+## [2.31.0](https://github.com/supatype/server/compare/v2.30.0...v2.31.0) (2026-12-27)
+
+
+### Features
+
+* **mcp:** add create_project and allow_origins to the platform MCP ([#252](https://github.com/supatype/server/issues/252)) ([9155ad3](https://github.com/supatype/server/commit/9155ad3cf84c88733d1202cff15703d368da2aaf))
+
 ## [2.30.0](https://github.com/supatype/server/compare/v2.29.0...v2.30.0) (2026-12-26)
 
 

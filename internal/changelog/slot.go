@@ -48,11 +48,17 @@ func unsupportedReason(err error) string {
 	if strings.Contains(pgErr.Message, "may not be used as an output plugin") {
 		return "wal2json is not in output_plugin_libraries"
 	}
+	// 55000 and 58P01 are shared with errors that pass, such as an invalidated slot or a WAL
+	// segment removed under a read, so those two also go by what the message names.
 	switch pgErr.Code {
 	case "55000":
-		return "wal_level is not logical"
+		if strings.Contains(pgErr.Message, "wal_level") {
+			return "wal_level is not logical"
+		}
 	case "58P01":
-		return "the wal2json output plugin is not installed"
+		if strings.Contains(pgErr.Message, "wal2json") {
+			return "the wal2json output plugin is not installed"
+		}
 	case "42501":
 		return "the database role may not use replication slots"
 	}
@@ -100,6 +106,41 @@ func (s slot) create(ctx context.Context) error {
 	if errors.As(err, &pgErr) && pgErr.Code == "42710" {
 		return nil
 	}
+	return classify(err)
+}
+
+// invalidatedQuery finds this slot only when it can never be read again. From Postgres 13, wal_status
+// is 'lost' for an invalidated slot whatever the cause. The cause has its own column only from 17, so
+// it is read through to_jsonb, which does not fail on a column the server does not have. Before 17,
+// removed WAL is the cause that clears restart_lsn. (16's conflicting column is true for every cause.)
+const invalidatedQuery = `SELECT
+		COALESCE(j->>'invalidation_reason',
+			CASE WHEN j->>'restart_lsn' IS NULL THEN 'wal_removed' ELSE 'conflict with recovery' END),
+		COALESCE(j->>'confirmed_flush_lsn', 'unknown')
+	FROM (SELECT to_jsonb(s) AS j FROM pg_replication_slots s
+		WHERE slot_name = $1 AND database = current_database() AND wal_status = 'lost' AND NOT active) lost`
+
+// invalidation is why Postgres gave up on a slot, and the last position read from it.
+type invalidation struct {
+	reason   string
+	position string
+}
+
+// invalidated reports the slot's invalidation, or nil for a slot that is missing, readable or in use.
+func (s slot) invalidated(ctx context.Context) (*invalidation, error) {
+	var lost invalidation
+	err := s.conn.QueryRow(ctx, invalidatedQuery, s.name).Scan(&lost.reason, &lost.position)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, classify(err)
+	}
+	return &lost, nil
+}
+
+func (s slot) drop(ctx context.Context) error {
+	_, err := s.conn.Exec(ctx, `SELECT pg_drop_replication_slot($1)`, s.name)
 	return classify(err)
 }
 

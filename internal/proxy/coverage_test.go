@@ -645,6 +645,7 @@ func TestCloneRouteManifestDeepCopiesEveryMap(t *testing.T) {
 		StaticCachePrefixes: map[string]string{"/docs": "public"},
 		FunctionWorkerURLs:  map[string]string{"fn": "http://worker"},
 		CorsAllowedOrigins:  []string{"https://app.example"},
+		FrameAncestors:      []string{"https://partner.example"},
 	}
 
 	clone := CloneRouteManifest(original)
@@ -653,6 +654,7 @@ func TestCloneRouteManifestDeepCopiesEveryMap(t *testing.T) {
 	clone.Validators["posts"]["title"] = HookConfig{Function: "changed"}
 	clone.Validators["other"] = TableValidators{}
 	clone.StaticCachePrefixes["/docs"] = "changed"
+	clone.FrameAncestors[0] = "changed"
 
 	if got := original.Hooks["posts"]["insert"].Function; got != "check" {
 		t.Errorf("the hook map is shared: %q", got)
@@ -665,6 +667,9 @@ func TestCloneRouteManifestDeepCopiesEveryMap(t *testing.T) {
 	}
 	if got := original.StaticCachePrefixes["/docs"]; got != "public" {
 		t.Errorf("the static cache map is shared: %q", got)
+	}
+	if got := original.FrameAncestors[0]; got != "https://partner.example" {
+		t.Errorf("the frame ancestors are shared: %q", got)
 	}
 }
 
@@ -757,6 +762,24 @@ func TestMergeMapsAndSlices(t *testing.T) {
 	}
 	if _, kept := base.Hooks["comments"]; kept {
 		t.Error("a hook the overlay does not list is still registered, so a removed hook keeps firing")
+	}
+}
+
+// The sites that may frame the hosted one are replaced wholesale: one taken off the list must stop, an
+// emptied list included. An overlay that says nothing leaves them.
+func TestMergeReplacesFrameAncestorsWholesale(t *testing.T) {
+	base := &RouteManifest{FrameAncestors: []string{"https://a.example", "https://b.example"}}
+	MergeRouteManifest(base, &RouteManifest{})
+	if len(base.FrameAncestors) != 2 {
+		t.Errorf("an overlay that said nothing changed the list: %v", base.FrameAncestors)
+	}
+	MergeRouteManifest(base, &RouteManifest{FrameAncestors: []string{"https://b.example"}})
+	if len(base.FrameAncestors) != 1 || base.FrameAncestors[0] != "https://b.example" {
+		t.Errorf("list = %v, want the overlay's", base.FrameAncestors)
+	}
+	MergeRouteManifest(base, &RouteManifest{FrameAncestors: []string{}})
+	if len(base.FrameAncestors) != 0 {
+		t.Errorf("list = %v, want it emptied", base.FrameAncestors)
 	}
 }
 

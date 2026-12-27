@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -443,7 +444,7 @@ func buildApp(d *Deps) http.Handler {
 			return nil
 		}
 		logrus.WithField("dir", dir).Info("mux: static app handler mounted")
-		return static.Handler(dir, d.Config.AppSPAFallback, staticCacheOpts(d.Config, d.Baseline))
+		return static.SecurityHeaders(static.Handler(dir, d.Config.AppSPAFallback, staticCacheOpts(d.Config, d.Baseline)), siteFrameAncestors(d))
 
 	case "proxy":
 		upstream := AppUpstream(d.Baseline, d.Config)
@@ -535,6 +536,33 @@ func newHookOptions(d *Deps) modelhooks.Options {
 			d.RestSchema,
 			nil,
 		),
+	}
+}
+
+// siteFrameAncestors reads, per request, the origins whose pages may frame the static site besides the
+// site itself: Studio's, which shows the site as a live preview (the platform's own on Cloud, the API's
+// public origin on self-host, where Studio is mounted), and the ones the project lists.
+//
+// Nil in dev mode, where any page may frame the site, as any origin may call the API: Studio and the
+// app are often on ports of their own there.
+func siteFrameAncestors(d *Deps) func() []string {
+	if d.Config.Mode == "dev" {
+		return nil
+	}
+	fixed := corsorigins.Union(
+		corsorigins.ParseList(d.Config.CorsPlatformOrigins),
+		[]string{corsorigins.OriginOf(d.APIExternalURL)},
+		corsorigins.ParseList(d.Config.SiteFrameAncestors),
+	)
+	return func() []string {
+		m := d.Baseline
+		if d.ManifestFor != nil {
+			m = d.ManifestFor(nil)
+		}
+		if m == nil {
+			return fixed
+		}
+		return append(slices.Clone(fixed), m.FrameAncestors...)
 	}
 }
 

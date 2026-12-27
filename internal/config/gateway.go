@@ -67,6 +67,12 @@ type Config struct {
 	// self-host leaves it empty.
 	CorsPlatformOrigins string `envconfig:"SUPATYPE_CORS_PLATFORM_ORIGINS"`
 
+	// SiteFrameAncestors is a comma-separated list of origins whose pages may show the static site in
+	// a frame, besides the site itself, the origin Studio is on and CorsPlatformOrigins, which are
+	// always allowed. The CLI fills it from `site.frameAncestors` in supatype.config.ts; managed mode
+	// reads the manifest's frame_ancestors instead. `*` lets any page frame the site.
+	SiteFrameAncestors string `envconfig:"SUPATYPE_SITE_FRAME_ANCESTORS"`
+
 	// AppMode controls how the root path "/" is handled.
 	// "none" = 404
 	// "static" = serve files from AppStaticDir

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"sync"
 	"time"
 
@@ -64,6 +65,10 @@ type RouteManifest struct {
 	// Merged from the keyspace tenant config / manifest in managed mode; may be
 	// combined with SUPATYPE_CORS_ALLOW_ORIGINS on the server.
 	CorsAllowedOrigins []string `json:"cors_allowed_origins,omitempty"`
+
+	// FrameAncestors lists the origins the project lets show its static site in a frame, besides the
+	// ones always allowed (see config.SiteFrameAncestors). Read per request.
+	FrameAncestors []string `json:"frame_ancestors,omitempty"`
 
 	// StaticCacheHTML overrides Cache-Control for HTML responses and SPA fallback (default no-cache).
 	StaticCacheHTML string `json:"static_cache_html,omitempty"`
@@ -362,6 +367,7 @@ func CloneRouteManifest(m *RouteManifest) *RouteManifest {
 	cm.Webhooks = CloneWebhooks(m.Webhooks)
 	// A copy, so one tenant's reload cannot write into another's.
 	cm.Services = maps.Clone(m.Services)
+	cm.FrameAncestors = slices.Clone(m.FrameAncestors)
 	return &cm
 }
 
@@ -414,6 +420,10 @@ func MergeRouteManifest(base, overlay *RouteManifest) {
 	}
 	if len(overlay.CorsAllowedOrigins) > 0 {
 		base.CorsAllowedOrigins = append([]string(nil), overlay.CorsAllowedOrigins...)
+	}
+	// Replaced wholesale, an empty list included: an origin taken off the list must stop framing the site.
+	if overlay.FrameAncestors != nil {
+		base.FrameAncestors = slices.Clone(overlay.FrameAncestors)
 	}
 	if overlay.Site != nil {
 		site := *overlay.Site

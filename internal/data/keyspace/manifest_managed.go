@@ -3,6 +3,7 @@ package keyspace
 import (
 	"context"
 	"maps"
+	"slices"
 
 	"github.com/supatype/server/internal/integrations/spec"
 	"github.com/supatype/server/internal/proxy"
@@ -154,6 +155,9 @@ func (tc *TenantConfig) mergeRoutingInto(m *proxy.RouteManifest) {
 	}
 	if len(tc.CorsAllowedOrigins) > 0 {
 		m.CorsAllowedOrigins = append([]string(nil), tc.CorsAllowedOrigins...)
+	}
+	if tc.FrameAncestors != nil {
+		m.FrameAncestors = slices.Clone(tc.FrameAncestors)
 	}
 	if tc.Site != nil {
 		site := *tc.Site

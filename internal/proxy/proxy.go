@@ -206,14 +206,10 @@ func New(target *url.URL, opts ProxyOpts) http.Handler {
 		rewriteForUpstream(pr.Out, pr.In.Host, target, opts)
 	}}
 
-	// Strip CORS headers from upstream: supatype-server adds its own.
 	rp.ModifyResponse = func(resp *http.Response) error {
-		resp.Header.Del("Access-Control-Allow-Origin")
-		resp.Header.Del("Access-Control-Allow-Methods")
-		resp.Header.Del("Access-Control-Allow-Headers")
-		resp.Header.Del("Access-Control-Expose-Headers")
-		resp.Header.Del("Access-Control-Allow-Credentials")
-		resp.Header.Del("Access-Control-Max-Age")
+		if !upstreamDecidesCORS(resp.Request.Context()) {
+			stripCORS(resp.Header)
+		}
 		if opts.ModifyResponse != nil {
 			return opts.ModifyResponse(resp)
 		}
@@ -232,6 +228,16 @@ func New(target *url.URL, opts ProxyOpts) http.Handler {
 	}
 
 	return rp
+}
+
+// stripCORS removes an upstream's own CORS headers: the gateway answers with its own.
+func stripCORS(h http.Header) {
+	h.Del("Access-Control-Allow-Origin")
+	h.Del("Access-Control-Allow-Methods")
+	h.Del("Access-Control-Allow-Headers")
+	h.Del("Access-Control-Expose-Headers")
+	h.Del("Access-Control-Allow-Credentials")
+	h.Del("Access-Control-Max-Age")
 }
 
 // transports holds one transport per upstream timeout, shared by every proxy that asks for it.

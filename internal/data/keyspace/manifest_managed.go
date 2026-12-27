@@ -113,6 +113,10 @@ func (tc *TenantConfig) mergeRoutingInto(m *proxy.RouteManifest) {
 		m.MCPApp = tc.MCPApp
 	}
 	tc.mergeIntegrationsInto(m)
+	// Wholesale, for the same reason: a CORS setting removed from the project has to stop.
+	if tc.FunctionCORS != nil {
+		m.FunctionCORS = maps.Clone(tc.FunctionCORS)
+	}
 	// Wholesale, for the same reason: a timed job removed from the project has to stop.
 	if tc.Schedules != nil {
 		m.Schedules = schedspec.CloneSchedules(tc.Schedules)

@@ -66,6 +66,9 @@ func DefaultCORSPolicy(cfg *config.Config, store corsorigins.Store, siteURL stri
 // no layer at all when no origin was configured, and the auth service's own
 // `*` went out to every origin.
 //
+// In every mode a function's own setting (manifest function_cors) stands in for that layer on the
+// function's own path. See withFunctionCORS.
+//
 // Misconfiguration is logged here rather than in the mounting code, because this
 // is where the consequence lives.
 func ModeChainWithPolicy(cfg *config.Config, manifestFor func(*http.Request) *proxy.RouteManifest, policy *corsorigins.Policy) Chain {
@@ -74,13 +77,13 @@ func ModeChainWithPolicy(cfg *config.Config, manifestFor func(*http.Request) *pr
 	}
 	switch cfg.Mode {
 	case "dev":
-		return Chain{modes.DevMiddleware}
+		return Chain{withFunctionCORS(manifestFor, modes.DevMiddleware)}
 
 	case "managed":
 		if cfg.JWTSecret == "" {
 			logrus.Error("mux: managed mode but JWT secret is unset, data-plane requests will be refused")
 		}
-		chain := Chain{corsLayer}
+		chain := Chain{withFunctionCORS(manifestFor, corsLayer)}
 		if keys := tenantKeysOf(cfg); keys.Configured() {
 			chain = append(chain, func(next http.Handler) http.Handler {
 				return modes.TenantMiddlewareKeys(keys, next)
@@ -93,7 +96,7 @@ func ModeChainWithPolicy(cfg *config.Config, manifestFor func(*http.Request) *pr
 		})
 
 	case "standalone":
-		return Chain{corsLayer}
+		return Chain{withFunctionCORS(manifestFor, corsLayer)}
 	}
 	return nil
 }

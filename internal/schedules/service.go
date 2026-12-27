@@ -1,6 +1,6 @@
-// Package schedules runs the manifest's timed jobs and the queues' declared handlers. The server keeps the clock: one replica at a time
-// is the leader (a Postgres advisory lock, as the change-log listener picks its reader), and on a
-// short tick it works out which jobs are due and calls each one's edge function (the one the app
+// Package schedules runs the manifest's timed jobs and the queues' declared handlers. The server
+// keeps the clock: one replica at a time is the leader (a Postgres advisory lock, as the change-log
+// listener picks its reader), and on a short tick it works out which jobs are due and calls each one's edge function (the one the app
 // reaches at /functions/v1/<name>), with an internal token as the bearer.
 //
 // Behaviour, all of it the conservative choice and none of it stored:

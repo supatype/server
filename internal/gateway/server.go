@@ -211,6 +211,13 @@ func NewWithApp(ctx context.Context) (http.Handler, http.Handler, func(), error)
 	if resErr != nil {
 		return fail(resErr)
 	}
+	// Before the drain, so the server replacing this one can log in while requests here finish.
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		<-ctx.Done()
+		resources.ReleaseIdle()
+	}()
 	// The platform keyspace, not the project one: the route manifest and the MAU
 	// day-sets are written centrally, and reading them from a project's own
 	// keyspace would find nothing and serve file defaults to a configured tenant.

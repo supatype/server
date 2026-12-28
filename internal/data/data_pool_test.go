@@ -6,7 +6,9 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/supatype/server/internal/conf"
 	"github.com/supatype/server/internal/config"
+	"github.com/supatype/server/internal/testutil"
 	"github.com/supatype/server/internal/txwrite"
 )
 
@@ -70,4 +72,42 @@ func TestAnUnparseableDataDSNStopsStart(t *testing.T) {
 	if _, err := Open(context.Background(), &config.Config{DataDatabaseURL: "postgres://%zz", DataPoolMaxConns: 4}); err == nil {
 		t.Fatal("a malformed DSN is a configuration mistake")
 	}
+}
+
+func TestReleaseIdleClosesTheDataPoolsIdleConnections(t *testing.T) {
+	cfg, err := conf.LoadGlobalKeepingEnv("../../hack/test.env")
+	if err != nil {
+		t.Fatal(err)
+	}
+	original := openDataPool
+	t.Cleanup(func() { openDataPool = original })
+	openDataPool = func(ctx context.Context, dsn string, _ int32) (*pgxpool.Pool, error) { return pgxpool.New(ctx, dsn) }
+	r, err := Open(context.Background(), &config.Config{DataDatabaseURL: cfg.DB.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = r.Close() })
+	pool, err := r.DataPool()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.Ping(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := pool.Stat().TotalConns(); got != 1 {
+		t.Fatalf("a used connection should stay open, got %d", got)
+	}
+
+	r.ReleaseIdle()
+
+	testutil.Eventually(t, "the idle connection to close", func() bool { return pool.Stat().TotalConns() == 0 })
+	if err := pool.Ping(context.Background()); err != nil {
+		t.Fatalf("a request that is still draining must be answered: %v", err)
+	}
+}
+
+func TestReleaseIdleWithoutADataPool(t *testing.T) {
+	var none *Resources
+	none.ReleaseIdle()
+	(&Resources{}).ReleaseIdle()
 }

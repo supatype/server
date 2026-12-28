@@ -233,6 +233,15 @@ func (c *Connection) ApplyConfig(
 	return nil
 }
 
+// ReleaseIdle closes the connections nothing is using and keeps none open from here on. Queries
+// still work, each on a connection of its own. A stopping server calls it: its login's connection
+// limit is shared with the server replacing it, which is refused while idle connections fill it.
+func (c *Connection) ReleaseIdle() {
+	if c.sqldb != nil {
+		c.sqldb.SetMaxIdleConns(-1)
+	}
+}
+
 func (c *Connection) getConnLimits(
 	ctx context.Context,
 	dbCfg *conf.DBConfiguration,

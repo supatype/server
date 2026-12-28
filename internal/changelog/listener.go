@@ -18,9 +18,9 @@ import (
 	"time"
 
 	"github.com/gofrs/uuid"
-	"github.com/jackc/pgx/v5"
 	"github.com/sirupsen/logrus"
 	"github.com/supatype/server/internal/modelhooks"
+	"github.com/supatype/server/internal/pgdial"
 	"github.com/supatype/server/internal/proxy"
 )
 
@@ -209,7 +209,7 @@ func (l *Listener) update(fn func(*Status)) {
 // session is one connection's life: wait for work, make sure the slot exists, take the reader lock,
 // replace the slot if it is dead, read.
 func (l *Listener) session(ctx context.Context) error {
-	conn, err := pgx.Connect(ctx, l.cfg.DSN)
+	conn, err := pgdial.Connect(ctx, l.cfg.DSN)
 	if err != nil {
 		return err
 	}

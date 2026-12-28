@@ -9,6 +9,7 @@ import (
 	"fmt"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/supatype/server/internal/pgdial"
 )
 
 // Schema is the Postgres schema every table of this package lives in.
@@ -24,7 +25,7 @@ func Open(ctx context.Context, dsn string) (*Store, error) {
 	if dsn == "" {
 		return nil, errors.New("integrations store: no database DSN")
 	}
-	pool, err := pgxpool.New(ctx, dsn)
+	pool, err := pgdial.NewPool(ctx, dsn)
 	if err != nil {
 		return nil, fmt.Errorf("integrations store: open: %w", err)
 	}

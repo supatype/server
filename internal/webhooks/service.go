@@ -14,13 +14,13 @@ import (
 	"time"
 
 	"github.com/gofrs/uuid"
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/sirupsen/logrus"
 
 	"github.com/supatype/server/internal/changelog"
 	"github.com/supatype/server/internal/config"
 	"github.com/supatype/server/internal/outbound"
+	"github.com/supatype/server/internal/pgdial"
 	"github.com/supatype/server/internal/proxy"
 	"github.com/supatype/server/internal/schedules"
 )
@@ -203,7 +203,7 @@ func (s *Service) prepare(ctx context.Context) error {
 }
 
 func pgLeader(dsn string) (schedules.Leader, error) {
-	cfg, err := pgx.ParseConfig(dsn)
+	cfg, err := pgdial.ParseConfig(dsn)
 	if err != nil {
 		return nil, err
 	}

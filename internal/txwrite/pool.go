@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/sirupsen/logrus"
+	"github.com/supatype/server/internal/pgdial"
 )
 
 // LoginError is a connection whose login the path refuses: a superuser, a role that bypasses row
@@ -137,7 +138,7 @@ func forget(conn *pgx.Conn) { infos.Delete(conn) }
 // in transaction mode in front) is honoured, since every statement here is also valid without named
 // prepared statements.
 func PoolConfig(dsn string, maxConns int32) (*pgxpool.Config, error) {
-	cfg, err := pgxpool.ParseConfig(dsn)
+	cfg, err := pgdial.ParsePoolConfig(dsn)
 	if err != nil {
 		return nil, err
 	}

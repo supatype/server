@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/supatype/server/internal/pgdial"
 )
 
 // stampedChannel is what pg_topics notifies once it has stamped a topic's rows.
@@ -37,7 +38,7 @@ func NewPgQueueStore(pool *pgxpool.Pool) *PgQueueStore {
 // OpenPgQueueStore is the store on a pool of its own on dsn. Opening does not connect, so it can answer
 // from the first request, before the run history store is open.
 func OpenPgQueueStore(dsn string) (*PgQueueStore, error) {
-	cfg, err := pgxpool.ParseConfig(dsn)
+	cfg, err := pgdial.ParsePoolConfig(dsn)
 	if err != nil {
 		return nil, fmt.Errorf("queues: open the database: %w", err)
 	}
@@ -192,7 +193,7 @@ type PgNotifier struct{ DSN string }
 
 // Listen holds one LISTEN session until it fails or ctx ends.
 func (n PgNotifier) Listen(ctx context.Context, connected func(), notified func(string)) error {
-	conn, err := pgx.Connect(ctx, n.DSN)
+	conn, err := pgdial.Connect(ctx, n.DSN)
 	if err != nil {
 		return err
 	}

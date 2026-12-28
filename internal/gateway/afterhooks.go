@@ -8,6 +8,7 @@ import (
 	"github.com/supatype/server/internal/changelog"
 	"github.com/supatype/server/internal/config"
 	"github.com/supatype/server/internal/modelhooks"
+	"github.com/supatype/server/internal/pgdial"
 	"github.com/supatype/server/internal/proxy"
 )
 
@@ -95,7 +96,7 @@ const deadLetterPoolConns = 2
 // openDeadLetterStore opens the dead-letter pool on dsn, holding at most maxConns connections. The
 // pool connects lazily, so a database that is down surfaces on first use, not here.
 func openDeadLetterStore(dsn string, maxConns int32) (changelog.DeadLetterStore, func()) {
-	pc, err := pgxpool.ParseConfig(dsn)
+	pc, err := pgdial.ParsePoolConfig(dsn)
 	if err != nil {
 		changelog.Log().WithError(err).Warn("cannot keep after-hook dead letters: the SQL connection string is not valid")
 		return nil, nil

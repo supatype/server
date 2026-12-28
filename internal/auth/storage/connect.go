@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/jmoiron/sqlx"
+	"github.com/supatype/server/internal/pgdial"
 )
 
 // searchPathDriverPrefix names the database/sql drivers auth connections open with: pgx, plus
@@ -59,7 +60,7 @@ func (d searchPathPgxDriver) Open(dsn string) (driver.Conn, error) {
 }
 
 func (d searchPathPgxDriver) OpenConnector(dsn string) (driver.Connector, error) {
-	cfg, err := pgx.ParseConfig(dsn)
+	cfg, err := pgdial.ParseConfig(dsn)
 	if err != nil {
 		return nil, err
 	}

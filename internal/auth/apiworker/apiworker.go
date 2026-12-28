@@ -130,6 +130,8 @@ func (o *Worker) dbWorker(ctx context.Context, cfgCh <-chan struct{}) error {
 	})
 	le.Info("apiworker: db worker started")
 	defer le.Info("apiworker: db worker exited")
+	// The server is stopping, and this worker is the only one that sets the limits.
+	defer o.db.ReleaseIdle()
 
 	if err := o.db.ApplyConfig(ctx, o.getConfig(), le); err != nil {
 		le.WithError(err).Error(

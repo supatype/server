@@ -315,6 +315,15 @@ func (r *Resources) HasDatabase() bool {
 	return r != nil && r.admin != nil
 }
 
+// ReleaseIdle closes the data pool's idle connections, for a server that is stopping. Its login may
+// hold only as many as the pool, so while they stay open the server replacing it is refused. The
+// other pools log in as roles with room for both.
+func (r *Resources) ReleaseIdle() {
+	if pool, err := r.DataPool(); err == nil {
+		pool.Reset()
+	}
+}
+
 // onClose registers a teardown step.
 func (r *Resources) onClose(fn func() error) { r.closers = append(r.closers, fn) }
 

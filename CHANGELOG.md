@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.33.0](https://github.com/supatype/server/compare/v2.32.2...v2.33.0) (2026-12-28)
+
+
+### Features
+
+* **schedules:** work declared queue handlers beside timed jobs ([#249](https://github.com/supatype/server/issues/249)) ([eaa6007](https://github.com/supatype/server/commit/eaa60077b9b095212d303bf75c6ae4e9cea4c183))
+
 ## [2.32.2](https://github.com/supatype/server/compare/v2.32.1...v2.32.2) (2026-12-28)
 
 

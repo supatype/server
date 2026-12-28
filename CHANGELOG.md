@@ -1,5 +1,13 @@
 # Changelog
 
+## [2.33.1](https://github.com/supatype/server/compare/v2.33.0...v2.33.1) (2026-12-28)
+
+
+### Bug Fixes
+
+* **app-mcp:** keep serving tools while the runtime switch cannot be read ([#267](https://github.com/supatype/server/issues/267)) ([c456f10](https://github.com/supatype/server/commit/c456f1069fbc45e80b085ef29653669ae592776d))
+* **server:** let go of idle database connections when told to stop ([#266](https://github.com/supatype/server/issues/266)) ([94e959e](https://github.com/supatype/server/commit/94e959e3dbc1697ce1e30aa67ff747e5a9340549))
+
 ## [2.33.0](https://github.com/supatype/server/compare/v2.32.2...v2.33.0) (2026-12-28)
 
 

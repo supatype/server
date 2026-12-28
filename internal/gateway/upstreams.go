@@ -58,7 +58,7 @@ func functionsInvocationProxy(
 			http.Error(w, "bad gateway", http.StatusBadGateway)
 			return
 		}
-		// Upgrades are spliced raw and answer to neither deadline; everything else does.
+		// Upgrades answer to neither deadline; everything else does.
 		proxy.WebSocketProxy(u, withCallDeadline(m, proxy.New(u, functionsOpts(m)))).ServeHTTP(w, req)
 	})
 }

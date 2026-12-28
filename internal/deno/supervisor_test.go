@@ -2,6 +2,7 @@ package deno
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -44,7 +45,12 @@ func TestChildProcess(t *testing.T) {
 	case "linger":
 		<-time.After(30 * time.Second)
 	case "reload":
-		fmt.Fprintln(os.Stdout, `{"level":"info","message":"A file changed (`+restartRequest+`)"}`)
+		fmt.Fprintf(os.Stdout, "half a line\n%s %s\n", restartRequest, os.Getenv(restartTokenEnv))
+		<-time.After(30 * time.Second)
+	case "forge":
+		token := os.Getenv(restartTokenEnv)
+		fmt.Fprintf(os.Stdout, "%s\n%s guess\n", restartRequest, restartRequest)
+		fmt.Fprintf(os.Stdout, "Refused /_%s %s\n%s %s later\n", restartRequest, token, restartRequest, token)
 		<-time.After(30 * time.Second)
 	case "record":
 		// Says who it is, so a test can look for it after its server is gone.
@@ -191,37 +197,54 @@ func TestACrashedWorkerIsRestarted(t *testing.T) {
 	m.Stop()
 }
 
-// A watched worker that asks for a new process gets one at once, with no crash and no backoff: that
-// is every save of a function file in native dev.
-func TestAWatchedWorkerThatAsksIsReplacedAtOnce(t *testing.T) {
+// A watched worker that asks for a new process gets one at once: that is every save of a function file
+// in native dev. One that asks as soon as it starts, each time, is a loop, and is slowed down.
+func TestAWatchedWorkerThatAsksIsReplaced(t *testing.T) {
 	var starts atomic.Int64
 	childCommand(t, &starts)
 
 	m := manager(t, "reload")
 	m.watch = true
-	if err := m.run(context.Background()); err != nil {
-		t.Fatalf("a worker replaced on request was reported as a crash: %v", err)
+	if err := m.run(context.Background()); !errors.Is(err, errRestartAsked) {
+		t.Fatalf("a worker that asked to be replaced ended with %v", err)
 	}
 
+	starts.Store(0)
 	begun := time.Now()
 	m.Start(context.Background())
-	testutil.Eventually(t, "a second replacement", func() bool { return starts.Load() >= 4 })
-	m.Stop()
-	// Backing off would have waited 1s and then 2s.
-	if took := time.Since(begun); took > 2500*time.Millisecond {
-		t.Errorf("two replacements took %s", took)
+	testutil.Eventually(t, "the restarts that do not wait", func() bool { return starts.Load() > freeRestarts })
+	// Backing off from the first would have waited 1s, 2s and 4s.
+	if took := time.Since(begun); took > 4*time.Second {
+		t.Errorf("%d replacements took %s", freeRestarts, took)
 	}
+	time.Sleep(backoffInitial / 2)
+	if got := starts.Load(); got != freeRestarts+1 {
+		t.Errorf("started %d times, want a wait after %d", got, freeRestarts+1)
+	}
+	m.Stop()
+}
+
+// Only a whole line with this process's own value is a request. The text alone, another value, or the
+// request inside a line that quotes it (a caller's path in a log line, say) ends nothing.
+func TestOnlyTheWorkersOwnLineIsARequest(t *testing.T) {
+	m := manager(t, "forge")
+	m.watch = true
+	expectLeftRunning(t, m, 4)
 }
 
 // Without --watch nothing reloads, so the text is a function's own output and ends nothing.
 func TestAnUnwatchedWorkerIsNotEndedByItsOutput(t *testing.T) {
-	childCommand(t, nil)
-	m := manager(t, "reload")
+	expectLeftRunning(t, manager(t, "reload"), 2)
+}
 
+// expectLeftRunning runs m's child, waits for the lines it prints, and fails if they end it.
+func expectLeftRunning(t *testing.T, m *Manager, lines int) {
+	t.Helper()
+	childCommand(t, nil)
 	ctx, cancel := context.WithCancel(context.Background())
 	finished := make(chan error, 1)
 	go func() { finished <- m.run(ctx) }()
-	testutil.Eventually(t, "its output", func() bool { return len(m.RecentLogs(time.Time{}, 1)) == 1 })
+	testutil.Eventually(t, "its output", func() bool { return len(m.RecentLogs(time.Time{}, 10)) == lines })
 	select {
 	case <-finished:
 		t.Error("the worker was ended")

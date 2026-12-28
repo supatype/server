@@ -1,5 +1,17 @@
 # Changelog
 
+## [2.32.0](https://github.com/supatype/server/compare/v2.31.1...v2.32.0) (2026-12-27)
+
+
+### Features
+
+* **gateway:** apply per-function CORS from the route manifest ([#251](https://github.com/supatype/server/issues/251)) ([2695f34](https://github.com/supatype/server/commit/2695f34bb473f4794f1f5ce5dec8333997c6b8be))
+
+
+### Bug Fixes
+
+* **changelog:** replace a replication slot Postgres has invalidated ([#250](https://github.com/supatype/server/issues/250)) ([b9b1b76](https://github.com/supatype/server/commit/b9b1b768ee464dcde141a1a2af19dbd462c8acad))
+
 ## [2.31.1](https://github.com/supatype/server/compare/v2.31.0...v2.31.1) (2026-12-27)
 
 

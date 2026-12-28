@@ -3,6 +3,8 @@ package modes
 import (
 	"encoding/json"
 	"net/http"
+	"net/url"
+	"slices"
 	"strings"
 
 	jwt "github.com/golang-jwt/jwt/v5"
@@ -29,21 +31,75 @@ var apiKeyProtectedPrefixes = []string{
 // cannot send a header:
 //   - CORS preflight (OPTIONS) carries no custom headers, so gating it breaks
 //     every browser request;
-//   - public storage objects are fetched by <img src> and plain links.
+//   - public storage objects are fetched by <img src> and plain links (isPublicRead);
+//   - so are signed URLs, whose token the storage service judges (isSignedRead).
 func apiKeyRequired(r *http.Request) bool {
 	if r.Method == http.MethodOptions {
 		return false
 	}
-	path := r.URL.Path
-	if strings.HasPrefix(path, "/storage/v1/object/public/") {
+	if isPublicRead(r) || isSignedRead(r) {
 		return false
 	}
+	path := r.URL.Path
 	for _, prefix := range apiKeyProtectedPrefixes {
 		if path == prefix || strings.HasPrefix(path, prefix+"/") {
 			return true
 		}
 	}
 	return false
+}
+
+// isPublicRead reports whether r reads one object of a public bucket: a GET or HEAD of
+// /storage/v1/object/public/<bucket>/<path>. The one leading "/" a client may write before a name,
+// which the storage service strips, is allowed for.
+func isPublicRead(r *http.Request) bool {
+	segments := readSegments(r, "/storage/v1/object/public/")
+	if len(segments) > 2 && segments[1] == "" {
+		segments = slices.Delete(segments, 1, 2)
+	}
+	return isObjectPath(segments)
+}
+
+// isSignedRead reports whether r reads one object through a signed URL: a GET or HEAD of
+// /storage/v1/object/sign/<bucket>/<path> carrying one token. The storage service serves only what
+// the token names.
+func isSignedRead(r *http.Request) bool {
+	if !isObjectPath(readSegments(r, "/storage/v1/object/sign/")) {
+		return false
+	}
+	tokens := r.URL.Query()["token"]
+	return len(tokens) == 1 && tokens[0] != ""
+}
+
+// readSegments is what follows prefix in the path of a GET or HEAD, split into segments, or nil for
+// any other request. The storage service routes on the path as written, so it is judged as written.
+func readSegments(r *http.Request, prefix string) []string {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		return nil
+	}
+	rest, ok := strings.CutPrefix(r.URL.EscapedPath(), prefix)
+	if !ok {
+		return nil
+	}
+	return strings.Split(rest, "/")
+}
+
+// isObjectPath reports whether segments are plainly a bucket and the name of an object in it.
+func isObjectPath(segments []string) bool {
+	return len(segments) >= 2 && !slices.ContainsFunc(segments, isStepSegment)
+}
+
+// isStepSegment reports whether an escaped path segment is path structure rather than a name, once
+// decoded: empty, "." or "..", or holding a "/". A backslash is a character of a name, so it is
+// refused only where reading it as a separator would make such a step.
+func isStepSegment(segment string) bool {
+	name, err := url.PathUnescape(segment)
+	if err != nil || strings.Contains(name, "/") {
+		return true
+	}
+	return slices.ContainsFunc(strings.Split(name, `\`), func(part string) bool {
+		return part == "" || part == "." || part == ".."
+	})
 }
 
 // extractAPIKey reads the key from the header, the bearer token, or the query

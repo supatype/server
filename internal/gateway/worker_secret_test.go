@@ -14,6 +14,7 @@ import (
 
 	"github.com/supatype/server/internal/config"
 	"github.com/supatype/server/internal/proxy"
+	"github.com/supatype/server/internal/schedules"
 	"github.com/supatype/server/internal/workerauth"
 )
 
@@ -127,5 +128,27 @@ func TestFunctionListAndLogTailAreSigned(t *testing.T) {
 		if got := strings.Join(secretAt(upstream), ","); !strings.HasPrefix(got, "v1.") || strings.Contains(got, testWorkerSecret) {
 			t.Errorf("%s: the worker was given %q", upstream, got)
 		}
+	}
+}
+
+// A queue handler is probed on the worker's own route, which answers only a signed call. The call to
+// the function itself reaches the project's code, so it carries nothing.
+func TestQueueProbeIsSignedAndTheHandlerCallIsNot(t *testing.T) {
+	workerURL, secretAt := secretWorker(t)
+	cfg := &config.Config{FunctionsWorkerURL: workerURL, WorkerSecret: testWorkerSecret}
+	invoker := scheduleInvoker(cfg, func() *proxy.RouteManifest { return nil }, false)
+
+	_ = invoker.Probe(t.Context(), "send-email") // This worker lists no functions, so the answer is an error.
+	probe := functionInvokeURL(mustURL(t, workerURL), "_functions")
+	if sent := secretAt(mustURL(t, probe).Path); len(sent) != 1 || !strings.HasPrefix(sent[0], "v1.") {
+		t.Errorf("the probe carried %q, want one signature", sent)
+	}
+
+	_, _ = invoker.InvokeBatch(t.Context(), schedules.BatchCall{
+		Job: "queue:email", Function: "send-email", Timeout: time.Second,
+	})
+	call := functionInvokeURL(mustURL(t, workerURL), "send-email")
+	if sent := secretAt(mustURL(t, call).Path); len(sent) != 0 {
+		t.Errorf("the handler call carried %q, want nothing", sent)
 	}
 }

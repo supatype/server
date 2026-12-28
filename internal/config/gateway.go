@@ -270,8 +270,9 @@ type Config struct {
 	FunctionsWorkerURL string `envconfig:"SUPATYPE_FUNCTIONS_WORKER_URL"`
 
 	// WorkerSecret signs this server's own calls to the functions worker: hooks, the log tail and the
-	// function list, which the worker refuses unsigned (internal/workerauth). It is never sent. Held by this server and the worker
-	// alone; a server that runs Deno itself hands it to that child, which withholds it from functions.
+	// function list, which queue handlers are probed with. The worker refuses them unsigned
+	// (internal/workerauth). It is never sent. Held by this server and the worker alone; a server that
+	// runs Deno itself hands it to that child, which withholds it from functions.
 	WorkerSecret string `envconfig:"SUPATYPE_WORKER_SECRET" json:"-"`
 
 	// RealtimeURL is the base URL of the external realtime service (WebSocket + /health).

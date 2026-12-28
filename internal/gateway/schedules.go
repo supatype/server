@@ -79,7 +79,8 @@ func scheduleInvoker(cfg *config.Config, manifest func() *proxy.RouteManifest, i
 		Resolve: func(function string) (string, error) {
 			return scheduleFunctionURL(cfg, manifest(), function, inProcessDeno)
 		},
-		Secret: cfg.JWTSecret,
+		Secret:       cfg.JWTSecret,
+		WorkerSecret: cfg.WorkerSecret,
 	}
 }
 

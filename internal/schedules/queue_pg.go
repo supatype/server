@@ -15,6 +15,9 @@ import (
 // stampedChannel is what pg_topics notifies once it has stamped a topic's rows.
 const stampedChannel = "pg_topics_stamped"
 
+// queueMaxConns is the most connections the queue store opens: every statement it makes is short.
+const queueMaxConns = 4
+
 // PgQueueStore is the queues schema on the project database.
 type PgQueueStore struct{ pool *pgxpool.Pool }
 
@@ -24,7 +27,12 @@ func NewPgQueueStore(pool *pgxpool.Pool) *PgQueueStore { return &PgQueueStore{po
 // OpenPgQueueStore is the store on a pool of its own on dsn. Opening does not connect, so it can answer
 // from the first request, before the run history store is open.
 func OpenPgQueueStore(dsn string) (*PgQueueStore, error) {
-	pool, err := pgxpool.New(context.Background(), dsn)
+	cfg, err := pgxpool.ParseConfig(dsn)
+	if err != nil {
+		return nil, fmt.Errorf("queues: open the database: %w", err)
+	}
+	cfg.MaxConns = min(cfg.MaxConns, queueMaxConns)
+	pool, err := pgxpool.NewWithConfig(context.Background(), cfg)
 	if err != nil {
 		return nil, fmt.Errorf("queues: open the database: %w", err)
 	}
@@ -33,8 +41,9 @@ func OpenPgQueueStore(dsn string) (*PgQueueStore, error) {
 
 // Queues reads queues.config as the login itself: the table has no API grants.
 func (s *PgQueueStore) Queues(ctx context.Context) ([]Queue, error) {
-	rows, err := s.pool.Query(ctx, `select queue, extract(epoch from visibility)::float8, handler
-		from queues.config where jsonb_typeof(handler) = 'object' order by queue`)
+	rows, err := s.pool.Query(ctx, `select queue, extract(epoch from visibility)::float8,
+		extract(epoch from retention)::float8, handler
+		from queues.config where jsonb_typeof(handler) <> 'null' order by queue`)
 	if err != nil {
 		return nil, noQueuesSchema(err)
 	}
@@ -54,16 +63,33 @@ func noQueuesSchema(err error) error {
 func scanQueue(row pgx.CollectableRow) (Queue, error) {
 	var q Queue
 	var seconds float64
+	var hold *float64
 	var handler []byte
-	if err := row.Scan(&q.Name, &seconds, &handler); err != nil {
+	if err := row.Scan(&q.Name, &seconds, &hold, &handler); err != nil {
 		return q, err
 	}
 	q.Visibility = time.Duration(seconds * float64(time.Second))
-	// A handler that does not read is left with no function, and the dispatcher reports it.
+	if hold != nil {
+		q.Hold = time.Duration(*hold * float64(time.Second))
+	}
+	// A handler that does not read is not worked, but its function stays closed to outside calls.
 	if err := json.Unmarshal(handler, &q.Handler); err != nil {
-		q.Handler = QueueHandler{}
+		q.Unreadable, q.Handler = true, QueueHandler{Function: namedFunction(handler)}
 	}
 	return q, nil
+}
+
+// namedFunction is the function a handler of the wrong shape names, or "".
+func namedFunction(handler []byte) string {
+	var name string
+	if json.Unmarshal(handler, &name) == nil {
+		return name
+	}
+	var fields map[string]any
+	if json.Unmarshal(handler, &fields) == nil {
+		name, _ = fields["function"].(string)
+	}
+	return name
 }
 
 // asService runs fn in a transaction whose role and claims are the service role's, both local to it.
@@ -83,8 +109,10 @@ func (s *PgQueueStore) asService(ctx context.Context, fn func(pgx.Tx) error) err
 func (s *PgQueueStore) Receive(ctx context.Context, queue, member string, limit int) ([]Message, error) {
 	var out []Message
 	err := s.asService(ctx, func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, `select id, attempt, message, sent_at from queues.receive($1, $2, $3)`,
-			queue, member, limit)
+		// A message over the cap is not sent to this server at all: no call could take it.
+		rows, err := tx.Query(ctx, `select id, attempt,
+			case when octet_length(message::text) <= $4 then message end, sent_at
+			from queues.receive($1, $2, $3)`, queue, member, limit, maxBatchBytes)
 		if err != nil {
 			return err
 		}
@@ -92,7 +120,7 @@ func (s *PgQueueStore) Receive(ctx context.Context, queue, member string, limit 
 			var m Message
 			var body []byte
 			err := row.Scan(&m.ID, &m.Attempt, &body, &m.SentAt)
-			m.Message, m.SentAt = body, m.SentAt.UTC()
+			m.Message, m.SentAt, m.Oversize = body, m.SentAt.UTC(), body == nil
 			return m, err
 		})
 		return err
@@ -125,6 +153,22 @@ func (s *PgQueueStore) Release(ctx context.Context, queue, member string) error 
 		_, err := tx.Exec(ctx, `select queues.release($1, $2)`, queue, member)
 		return err
 	})
+}
+
+// Delay has the database read after, which takes more spellings than Go does. A value it cannot
+// read is not a delay.
+func (s *PgQueueStore) Delay(ctx context.Context, after string, limit time.Duration) (string, bool, error) {
+	var seconds *float64
+	err := s.pool.QueryRow(ctx, `select case when isfinite(i) and i >= interval '0'
+			then least(extract(epoch from i)::float8, nullif($2::float8, 0)) end
+		from (select $1::text::interval as i) x`, after, limit.Seconds()).Scan(&seconds)
+	if isDataError(err) || (err == nil && seconds == nil) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	return fmt.Sprintf("%f seconds", *seconds), true, nil
 }
 
 // PgNotifier listens on a connection of its own, outside every pool.

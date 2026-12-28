@@ -98,7 +98,10 @@ func TestTheQueueStoreSpeaksToTheQueuesSchemaAsTheServiceRole(t *testing.T) {
 	store := NewPgQueueStore(pool)
 
 	queues, err := store.Queues(ctx)
-	want := []Queue{{Name: "email", Visibility: 45 * time.Second, Handler: QueueHandler{Function: "send-email", Batch: 2, Timeout: 5000}}}
+	want := []Queue{{
+		Name: "email", Visibility: 45 * time.Second, Hold: 7 * 24 * time.Hour,
+		Handler: QueueHandler{Function: "send-email", Batch: 2, Timeout: 5000},
+	}}
 	if err != nil || !reflect.DeepEqual(queues, want) {
 		t.Fatalf("queues = %+v, %v", queues, err)
 	}
@@ -230,8 +233,8 @@ func TestTheServiceWorksAQueueOnADatabase(t *testing.T) {
 func TestTheQueueStoreSaysWhatItCouldNotDo(t *testing.T) {
 	pool := scratchRunPool(t)
 	exec := `create schema queues;
-		create table queues.config (queue text, visibility interval, handler jsonb);
-		insert into queues.config values ('odd', '30 seconds', '{"batch":"ten"}')`
+		create table queues.config (queue text, visibility interval, retention interval, handler jsonb);
+		insert into queues.config values ('odd', '30 seconds', null, '{"batch":"ten"}')`
 	mustRun(t, pool, exec)
 	store, ctx := NewPgQueueStore(pool), context.Background()
 	queues, err := store.Queues(ctx)

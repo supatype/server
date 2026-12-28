@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptrace"
 	"strconv"
+	"sync/atomic"
 	"time"
 
 	"github.com/supatype/server/internal/schedules/spec"
@@ -67,13 +69,17 @@ func (f *FunctionInvoker) post(ctx context.Context, call BatchCall, wantsAnswer 
 	if err != nil {
 		return Result{Outcome: OutcomeError, Reason: err.Error()}, nil
 	}
-	var client Doer = &http.Client{}
-	if f.Client != nil {
-		client = f.Client
-	}
-	resp, err := client.Do(req)
+	// A call that never had a connection did not reach the function.
+	var connected atomic.Bool
+	req = req.WithContext(httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+		GotConn: func(httptrace.GotConnInfo) { connected.Store(true) },
+	}))
+	resp, err := f.client(wantsAnswer).Do(req)
 	if err != nil {
-		return Result{Outcome: OutcomeUnavailable, Reason: "calling the function: " + err.Error()}, nil
+		return Result{
+			Outcome: OutcomeUnavailable, Reason: "calling the function: " + err.Error(),
+			Unreached: f.Client == nil && !connected.Load(),
+		}, nil
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if wantsAnswer {
@@ -81,6 +87,19 @@ func (f *FunctionInvoker) post(ctx context.Context, call BatchCall, wantsAnswer 
 	}
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxAnswer))
 	return resultOf(resp.StatusCode), nil
+}
+
+// client is what makes the call. A handler's call follows no redirect: the batch goes to the
+// function and nowhere it points.
+func (f *FunctionInvoker) client(handler bool) Doer {
+	switch {
+	case f.Client != nil:
+		return f.Client
+	case handler:
+		return &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	default:
+		return &http.Client{}
+	}
 }
 
 func (f *FunctionInvoker) request(ctx context.Context, call BatchCall) (*http.Request, error) {

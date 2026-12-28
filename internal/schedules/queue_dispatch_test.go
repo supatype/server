@@ -3,7 +3,6 @@ package schedules
 import (
 	"context"
 	"reflect"
-	"strings"
 	"testing"
 	"time"
 
@@ -60,16 +59,15 @@ func TestCountsAreOfWhatSettleApplied(t *testing.T) {
 
 func TestAFailedSettleIsRetriedAndTheFunctionIsNotCalledAgain(t *testing.T) {
 	r := newQueueRig(t, queueNamed("email"))
-	r.store.put("email", "0:1", "0:2", "0:3")
+	r.store.put("email", "0:1", "0:2")
 	r.fns.answer["email-fn"] = `{"ack":["0:1","0:2"]}`
 	r.store.settleErr = []error{errAway, errAway, errAway}
 	r.step()
 
-	if len(r.fns.made()) != 1 || len(r.store.settles) != 3 {
-		t.Fatalf("%d calls and %d settles, want 1 and 3", len(r.fns.made()), len(r.store.settles))
+	if len(r.fns.made()) != 1 || len(r.store.settles) != 4 {
+		t.Fatalf("%d calls and %d settles, want 1 and 4", len(r.fns.made()), len(r.store.settles))
 	}
-	res := r.runs.finished[0].res
-	if res.Outcome != OutcomeError || !strings.Contains(res.Reason, "settle") || res.Detail.Acked != 0 {
+	if res := r.runs.finished[0].res; res.Outcome != OutcomeOK || res.Detail.Acked != 2 {
 		t.Errorf("run = %+v detail %+v", res, res.Detail)
 	}
 }

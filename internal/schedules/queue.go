@@ -16,6 +16,12 @@ import (
 	"time"
 )
 
+// The most one call of a handler is sent, and the most queues.send takes for one message.
+const (
+	maxBatchBytes = 4 << 20
+	maxSentBytes  = 1 << 20
+)
+
 // TriggerQueue is what started a queue handler's run.
 const TriggerQueue = "queue"
 
@@ -43,6 +49,10 @@ type Queue struct {
 	Name       string
 	Visibility time.Duration
 	Handler    QueueHandler
+	// Hold is the longest a message stays in the queue, and so the longest delay. Zero is unknown.
+	Hold time.Duration
+	// Unreadable is a handler this server could not read: the queue is not worked.
+	Unreadable bool
 }
 
 // QueueHandler is the declared consumer of a queue.
@@ -59,6 +69,8 @@ type Message struct {
 	Attempt int             `json:"attempt"`
 	Message json.RawMessage `json:"message"`
 	SentAt  time.Time       `json:"sentAt"`
+	// Oversize is a message too large to be sent to a handler; its body was not read.
+	Oversize bool `json:"-"`
 }
 
 // Ack is one entry of the acks queues.settle takes.
@@ -91,6 +103,9 @@ type QueueStore interface {
 	Receive(ctx context.Context, queue, member string, limit int) ([]Message, error)
 	Settle(ctx context.Context, queue, member string, acks []Ack) ([]Unsettled, error)
 	Release(ctx context.Context, queue, member string) error
+	// Delay reads a retry's after and caps it at limit, when limit is above zero. ok is false for one
+	// that is not a finite delay of zero or more.
+	Delay(ctx context.Context, after string, limit time.Duration) (delay string, ok bool, err error)
 }
 
 // Notifier listens for pg_topics_stamped on a connection of its own. Listen calls connected once it
@@ -111,6 +126,8 @@ type BatchCall struct {
 type BatchInvoker interface {
 	// Ready says why the function cannot be called, or nil.
 	Ready(function string) error
+	// Probe asks the worker whether it can take a call of the function, running no user code.
+	Probe(ctx context.Context, function string) error
 	// InvokeBatch makes the call. The answer is returned only when the outcome is OutcomeOK.
 	InvokeBatch(ctx context.Context, call BatchCall) (Result, []byte)
 }
@@ -121,6 +138,8 @@ type QueueDeps struct {
 	Store    QueueStore
 	Notifier Notifier
 	Invoker  BatchInvoker
+	// Leader elects the one replica that works the queues. Nil leaves it to the clock's leadership.
+	Leader Leader
 	// Poll is how often each queue is looked at without a notification. Zero means DefaultTick.
 	Poll time.Duration
 	// Refresh is how often queues.config is read. Zero means DefaultQueueRefresh.

@@ -51,6 +51,8 @@ type Result struct {
 	Reason  string `json:"reason,omitempty"`
 	// Detail is what a queue handler's run stores; nil for a timed job.
 	Detail *RunDetail `json:"-"`
+	// Unreached is a call that never got to the function, so it was not an attempt at the messages.
+	Unreached bool `json:"-"`
 }
 
 // Invoker calls a job's function. due is the moment the job was scheduled for.

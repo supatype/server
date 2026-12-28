@@ -29,11 +29,20 @@ type RunStore interface {
 	LastRun(ctx context.Context, jobName string) (*LastResult, error)
 	Runs(ctx context.Context, jobName string, limit int, before int64) ([]RunRecord, error)
 	PruneRuns(ctx context.Context, before time.Time) error
+	// CloseStale ends the rows still running that started before startedBefore.
+	CloseStale(ctx context.Context, startedBefore, now time.Time) error
 }
 
 // defaultRetentionDays is how long self-host keeps history when no plan limit or env setting says
 // otherwise.
 const defaultRetentionDays = 30
+
+const (
+	// staleRunAfter is longer than any run lasts: a row still running by then has no server behind it.
+	staleRunAfter = 24 * time.Hour
+	// maxQueueRuns is how many finished runs one queue keeps.
+	maxQueueRuns = 10_000
+)
 
 func (s *Service) runStore() RunStore {
 	s.runsMu.Lock()
@@ -69,6 +78,9 @@ func (s *Service) pruneRuns(ctx context.Context, now time.Time) {
 		return
 	}
 	s.lastPrune = now
+	if err := st.CloseStale(ctx, now.Add(-staleRunAfter), now); err != nil {
+		s.log.WithError(err).Warn("timed jobs: could not close runs left running")
+	}
 	cutoff := now.Add(-time.Duration(s.retentionDays()) * 24 * time.Hour)
 	if err := st.PruneRuns(ctx, cutoff); err != nil {
 		s.log.WithError(err).Warn("timed jobs: could not prune run history")

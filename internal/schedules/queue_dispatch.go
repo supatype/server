@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gofrs/uuid"
@@ -58,6 +59,17 @@ type dispatcher struct {
 	busy     map[string]bool
 	again    map[string]bool
 	reported map[string]string
+
+	// down and doubted are what reachable keeps; drainEnds is when stopping gives up on a batch.
+	down      map[string]*outage
+	doubted   map[string]bool
+	drainEnds time.Time
+
+	// leader, when set, elects the one replica that works the queues. lease is the stepping
+	// goroutine's; holds says to the others that it is held.
+	leader Leader
+	lease  Lease
+	holds  atomic.Bool
 }
 
 func newDispatcher(deps QueueDeps, host dispatcherHost) *dispatcher {
@@ -68,7 +80,8 @@ func newDispatcher(deps QueueDeps, host dispatcherHost) *dispatcher {
 		grace: orDefault(deps.Grace, utilities.ShutdownGrace), reconnectMin: listenRetryMin,
 		settleDelays: []time.Duration{200 * time.Millisecond, time.Second, 3 * time.Second},
 		queues:       map[string]Queue{}, busy: map[string]bool{}, again: map[string]bool{},
-		reported: map[string]string{},
+		reported: map[string]string{}, down: map[string]*outage{}, doubted: map[string]bool{},
+		leader: deps.Leader,
 	}
 	// stop calls it, once the grace has passed or every batch has finished.
 	d.batches, d.abortBatches = context.WithCancel(context.Background()) // #nosec G118 -- cancelled by stop
@@ -99,7 +112,7 @@ func (d *dispatcher) run(ctx context.Context) {
 // step is one pass: follow the config, keep the listener, and wake every queue, since a message that
 // comes back after a backoff or a lapsed visibility notifies nobody.
 func (d *dispatcher) step(ctx context.Context) {
-	if !d.leading() {
+	if !d.elect(ctx) {
 		d.forget()
 		return
 	}
@@ -115,6 +128,7 @@ func (d *dispatcher) step(ctx context.Context) {
 func (d *dispatcher) stop() {
 	d.mu.Lock()
 	d.stopping = true
+	d.drainEnds = time.Now().Add(d.grace)
 	d.mu.Unlock()
 	d.stopListening()
 	abort := time.AfterFunc(d.grace, d.abortBatches)
@@ -122,6 +136,7 @@ func (d *dispatcher) stop() {
 	defer abort.Stop()
 	d.passes.Wait()
 	d.listeners.Wait()
+	d.drop()
 }
 
 // forget drops what was read, for a replica that does not lead.
@@ -131,6 +146,8 @@ func (d *dispatcher) forget() {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	clear(d.queues)
+	clear(d.down)
+	clear(d.doubted)
 }
 
 // read replaces the queues with what queues.config says now. A read that fails keeps the last one.
@@ -144,8 +161,8 @@ func (d *dispatcher) read(ctx context.Context) {
 	}
 	next := make(map[string]Queue, len(queues))
 	for _, q := range queues {
-		if q.Handler.Function == "" {
-			d.reportOnce(q.Name, "the handler names no function, so the queue is left out", nil)
+		if q.Unreadable || q.Handler.Function == "" {
+			d.reportOnce(q.Name, "the handler cannot be read or names no function, so the queue is left out", nil)
 			continue
 		}
 		next[q.Name] = bounded(q)
@@ -217,7 +234,7 @@ func (d *dispatcher) pass(name string) {
 		}
 	}
 	if p.received && d.halted() {
-		d.release(p)
+		d.release(p.queue, p.member)
 	}
 }
 
@@ -238,7 +255,7 @@ func (d *dispatcher) rerun(name string) bool {
 func (d *dispatcher) halted() bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return d.stopping || !d.leading()
+	return d.stopping || !d.leads()
 }
 
 // active is the queue as last read, unless it is gone or nothing more may be received.

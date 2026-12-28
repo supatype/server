@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -25,6 +27,10 @@ type fakeQueues struct {
 	settleErr []error
 	unsettled []Unsettled
 	released  []string
+	limits    []int
+	// onReceive runs after a receive that took messages; onSettle may answer for a settle or a renewal.
+	onReceive func()
+	onSettle  func(acks []Ack) error
 }
 
 func newFakeQueues(queues ...Queue) *fakeQueues {
@@ -49,13 +55,42 @@ func (f *fakeQueues) Receive(_ context.Context, queue, _ string, max int) ([]Mes
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.receives[queue]++
+	f.limits = append(f.limits, max)
 	n := min(max, len(f.waiting[queue]))
 	out := f.waiting[queue][:n]
 	f.waiting[queue] = f.waiting[queue][n:]
+	out = slices.Clone(out)
+	for i := range out {
+		// As the store reads them: a message over the cap comes without its body.
+		if len(out[i].Message) > maxBatchBytes {
+			out[i].Message, out[i].Oversize = nil, true
+		}
+	}
+	if len(out) > 0 && f.onReceive != nil {
+		f.onReceive()
+	}
 	return out, nil
 }
 
+// Delay reads the afters the tests use: "<n> seconds".
+func (f *fakeQueues) Delay(_ context.Context, after string, limit time.Duration) (string, bool, error) {
+	var n int
+	if _, err := fmt.Sscanf(after, "%d seconds", &n); err != nil || n < 0 {
+		return "", false, nil
+	}
+	d := time.Duration(n) * time.Second
+	if limit > 0 {
+		d = min(d, limit)
+	}
+	return fmt.Sprintf("%d seconds", int(d.Seconds())), true, nil
+}
+
 func (f *fakeQueues) Settle(_ context.Context, _, _ string, acks []Ack) ([]Unsettled, error) {
+	if f.onSettle != nil {
+		if err := f.onSettle(acks); err != nil {
+			return nil, err
+		}
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if len(acks) > 0 && acks[0].Kind == kindRenew {
@@ -94,6 +129,27 @@ type fakeFunctions struct {
 	result Result
 	block  map[string]chan struct{}
 	ready  error
+	probe  error
+	probes int
+}
+
+func (f *fakeFunctions) Probe(context.Context, string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.probes++
+	return f.probe
+}
+
+func (f *fakeFunctions) set(change func()) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	change()
+}
+
+func (f *fakeFunctions) probed() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.probes
 }
 
 func (f *fakeFunctions) Ready(string) error {

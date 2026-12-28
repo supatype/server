@@ -99,7 +99,9 @@ func (h *handlerSet) keep(queues []Queue, err error) map[string]bool {
 	h.failure = ""
 	h.functions = make(map[string]bool, len(queues))
 	for _, q := range queues {
-		h.functions[q.Handler.Function] = true
+		if q.Handler.Function != "" {
+			h.functions[q.Handler.Function] = true
+		}
 	}
 	return h.functions
 }

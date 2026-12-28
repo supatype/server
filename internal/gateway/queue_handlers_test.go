@@ -34,6 +34,10 @@ func (handlerStore) Settle(context.Context, string, string, []schedules.Ack) ([]
 
 func (handlerStore) Release(context.Context, string, string) error { return nil }
 
+func (handlerStore) Delay(_ context.Context, after string, _ time.Duration) (string, bool, error) {
+	return after, true, nil
+}
+
 type idleLeader struct{}
 
 func (idleLeader) TryAcquire(context.Context) (schedules.Lease, error) { return nil, nil }

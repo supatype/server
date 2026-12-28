@@ -156,8 +156,24 @@ func scanRun(rows pgx.Rows) (RunRecord, error) {
 }
 
 func (s *PgRunStore) PruneRuns(ctx context.Context, before time.Time) error {
-	_, err := s.pool.Exec(ctx, `delete from integrations.job_runs
-		where started_at < $1 and status <> 'running'`, before.UTC())
+	if _, err := s.pool.Exec(ctx, `delete from integrations.job_runs
+		where started_at < $1 and status <> 'running'`, before.UTC()); err != nil {
+		return err
+	}
+	// A queue can make runs far faster than age removes them.
+	_, err := s.pool.Exec(ctx, `delete from integrations.job_runs where id in (
+		select id from (
+			select id, row_number() over (partition by job_name order by id desc) as place
+			from integrations.job_runs where status <> 'running' and job_name like 'queue:%'
+		) ranked where place > $1)`, maxQueueRuns)
+	return err
+}
+
+func (s *PgRunStore) CloseStale(ctx context.Context, startedBefore, now time.Time) error {
+	_, err := s.pool.Exec(ctx, `update integrations.job_runs
+		set status = $3, finished_at = $2, error = 'the server stopped before this run finished',
+			duration_ms = (extract(epoch from ($2::timestamptz - started_at)) * 1000)::bigint
+		where status = 'running' and started_at < $1`, startedBefore.UTC(), now.UTC(), OutcomeUnavailable)
 	return err
 }
 

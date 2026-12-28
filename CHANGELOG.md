@@ -1,5 +1,13 @@
 # Changelog
 
+## [2.32.1](https://github.com/supatype/server/compare/v2.32.0...v2.32.1) (2026-12-28)
+
+
+### Bug Fixes
+
+* **gateway:** let a signed URL be read without an API key ([#257](https://github.com/supatype/server/issues/257)) ([acc1a0e](https://github.com/supatype/server/commit/acc1a0e3f280ff61d169915152fcab3813e939aa))
+* **proxy:** open the tunnel only after the backend accepts the upgrade ([#260](https://github.com/supatype/server/issues/260)) ([4a4e183](https://github.com/supatype/server/commit/4a4e1838c8585b442a3d1447c715f4163172c7a4))
+
 ## [2.32.0](https://github.com/supatype/server/compare/v2.31.1...v2.32.0) (2026-12-27)
 
 

@@ -133,6 +133,41 @@ func TestAnUnreadableSwitchTurnsEveryOperationOff(t *testing.T) {
 	}
 }
 
+// blinkingSwitchStore is a store that stops answering once down is set.
+type blinkingSwitchStore struct {
+	apiconfig.MCPSwitchStore
+	down bool
+}
+
+func (s *blinkingSwitchStore) Get(ctx context.Context, tenant string) (apiconfig.MCPSwitch, error) {
+	if s.down {
+		return nil, errors.New("keyspace: circuit breaker open")
+	}
+	return s.MCPSwitchStore.Get(ctx, tenant)
+}
+
+// The keyspace client stops for 30 seconds after three slow reads. Tools must not vanish with it.
+func TestAStoreThatBlinksKeepsTheLastSwitch(t *testing.T) {
+	store := &blinkingSwitchStore{MCPSwitchStore: apiconfig.NewFileMCPSwitchStore(filepath.Join(t.TempDir(), "switch.json"))}
+	if err := store.Set(context.Background(), testTenant, apiconfig.MCPSwitch{"Task": {Operations: []string{"create"}}}); err != nil {
+		t.Fatal(err)
+	}
+	a := newAppRigWith(t, appManifest(), WithMCPSwitch(store))
+	read := restCall{method: http.MethodGet, target: "/rest/v1/task?select=id"}
+	if code, _, body := read.send(t, a, read.token(t)); code != http.StatusOK {
+		t.Fatalf("before the store went down: status %d %v, want 200", code, body)
+	}
+
+	store.down = true
+	if code, _, body := read.send(t, a, read.token(t)); code != http.StatusOK {
+		t.Errorf("with the store down: status %d %v, want 200", code, body)
+	}
+	create := restCall{method: http.MethodPost, target: "/rest/v1/task", body: `{"title":"x"}`}
+	if code, _, body := create.send(t, a, create.token(t)); code != http.StatusForbidden || body["error"] != "not_exposed" {
+		t.Errorf("an operation switched off before the store went down: status %d %v, want 403 not_exposed", code, body)
+	}
+}
+
 // Where the switch is kept follows the deployment: the platform keyspace on a managed pod, a file
 // beside the API config otherwise, and never a file on a managed pod, whether or not it has a keyspace.
 func TestTheSwitchIsKeptWhereTheDeploymentCanKeepIt(t *testing.T) {

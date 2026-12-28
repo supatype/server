@@ -20,8 +20,13 @@ type MCPSwitch map[string]proxy.DisabledOps
 // server answers many of them under Cloud header tenancy and the switch of one must never reach
 // another.
 type MCPSwitchStore interface {
-	Get(ctx context.Context, tenant string) (MCPSwitch, error)
+	MCPSwitchReader
 	Set(ctx context.Context, tenant string, sw MCPSwitch) error
+}
+
+// MCPSwitchReader is the half of the store that serving a call needs.
+type MCPSwitchReader interface {
+	Get(ctx context.Context, tenant string) (MCPSwitch, error)
 }
 
 // ─── FileMCPSwitchStore ───────────────────────────────────────────────────────
@@ -119,9 +124,9 @@ func (s *KeyspaceMCPSwitchStore) Set(ctx context.Context, tenant string, sw MCPS
 
 // Overlay is app with the tenant's switch laid over it, which can only remove exposure. A nil store
 // lays nothing over. A switch that cannot be read turns every operation off and says why in err:
-// serving what an operator narrowed because the store blinked is the failure the switch exists to
-// prevent, and a refused call can be retried.
-func Overlay(ctx context.Context, store MCPSwitchStore, tenant string, app *proxy.AppMCP) (*proxy.AppMCP, error) {
+// serving what an operator narrowed is the failure the switch exists to prevent. LastKnownMCPSwitch
+// is what keeps a store that blinked from getting here.
+func Overlay(ctx context.Context, store MCPSwitchReader, tenant string, app *proxy.AppMCP) (*proxy.AppMCP, error) {
 	if store == nil || app == nil {
 		return app, nil
 	}

@@ -32,6 +32,15 @@ func TestTimedJobsAreOffForADSNThatCannotBeRead(t *testing.T) {
 	}
 }
 
+// A setting only the queue store's pool reads is refused there, after the leader has accepted the DSN.
+func TestTimedJobsAreOffForAPoolSettingThatCannotBeRead(t *testing.T) {
+	manifest := func() *proxy.RouteManifest { return nil }
+	badPool := &config.Config{SQLDatabaseURL: "postgres://x/y?pool_max_conns=many"}
+	if off := newSchedulesService(badPool, manifest, false, false).Off(); !strings.Contains(off, "queues: open the database") {
+		t.Errorf("an unreadable pool setting should turn the feature off with a reason, got off = %q", off)
+	}
+}
+
 // A job's function is called where /functions/v1/<name> forwards it, not under the hooks namespace, and
 // the internal token is signed with the project's JWT secret.
 func TestAJobsFunctionIsCalledWhereTheFunctionsProxyForwardsIt(t *testing.T) {

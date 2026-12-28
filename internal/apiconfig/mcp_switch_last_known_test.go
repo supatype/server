@@ -51,3 +51,52 @@ func TestLastKnownSwitchOfNoStoreIsNoStore(t *testing.T) {
 		t.Errorf("got %v, want nil", got)
 	}
 }
+
+func TestLastKnownSwitchForgetsTenantsTooOldToServe(t *testing.T) {
+	ctx := context.Background()
+	clock := time.Now()
+	l := NewLastKnownMCPSwitch(NewKeyspaceMCPSwitchStore(newKV(), func(tenant string) string { return tenant })).(*LastKnownMCPSwitch)
+	l.now = func() time.Time { return clock }
+	_, _ = l.Get(ctx, "old")
+	clock = clock.Add(lastKnownSwitchFor + time.Second)
+	_, _ = l.Get(ctx, "new")
+	if _, ok := l.known["old"]; ok || len(l.known) != 1 {
+		t.Errorf("known = %v, want only the new tenant", l.known)
+	}
+}
+
+// slowSwitch answers with sw after during has run.
+type slowSwitch struct {
+	sw     MCPSwitch
+	during func()
+}
+
+func (s *slowSwitch) Get(context.Context, string) (MCPSwitch, error) {
+	if s.sw == nil {
+		return nil, errors.New("down")
+	}
+	sw, during := s.sw, s.during
+	if s.during = nil; during != nil {
+		during()
+	}
+	return sw, nil
+}
+
+func TestLastKnownSwitchIsNotReplacedByAnOlderSlowRead(t *testing.T) {
+	ctx := context.Background()
+	clock := time.Now()
+	store := &slowSwitch{sw: MCPSwitch{}}
+	l := NewLastKnownMCPSwitch(store).(*LastKnownMCPSwitch)
+	l.now = func() time.Time { return clock }
+	store.during = func() {
+		clock = clock.Add(time.Second)
+		store.sw = MCPSwitch{"*": {All: true}}
+		_, _ = l.Get(ctx, "a")
+	}
+	_, _ = l.Get(ctx, "a")
+
+	store.sw = nil
+	if sw, err := l.Get(ctx, "a"); err != nil || !sw["*"].All {
+		t.Errorf("last known = %v, %v, want the newer switch", sw, err)
+	}
+}

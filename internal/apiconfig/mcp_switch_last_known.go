@@ -2,6 +2,7 @@ package apiconfig
 
 import (
 	"context"
+	"maps"
 	"sync"
 	"time"
 
@@ -39,16 +40,20 @@ func NewLastKnownMCPSwitch(store MCPSwitchReader) MCPSwitchReader {
 
 // Get returns the store's error when it has read no switch for tenant, or none recently enough.
 func (l *LastKnownMCPSwitch) Get(ctx context.Context, tenant string) (MCPSwitch, error) {
+	start := l.now()
 	sw, err := l.store.Get(ctx, tenant)
 
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	last, ok := l.known[tenant]
 	if err == nil {
-		l.known[tenant] = knownSwitch{sw: sw, readAt: l.now()}
+		// A slow read that began before the one kept must not bring back an older switch.
+		if !ok || !start.Before(last.readAt) {
+			l.keep(tenant, knownSwitch{sw: sw, readAt: start})
+		}
 		return sw, nil
 	}
-	last, ok := l.known[tenant]
-	if !ok || l.now().Sub(last.readAt) > lastKnownSwitchFor {
+	if !ok || start.Sub(last.readAt) > lastKnownSwitchFor {
 		return nil, err
 	}
 	if !last.failing {
@@ -57,4 +62,13 @@ func (l *LastKnownMCPSwitch) Get(ctx context.Context, tenant string) (MCPSwitch,
 		l.known[tenant] = last
 	}
 	return last.sw, nil
+}
+
+// keep remembers k. A tenant seen for the first time clears out those too old to serve, so names
+// made up in a request header cannot pile up.
+func (l *LastKnownMCPSwitch) keep(tenant string, k knownSwitch) {
+	if _, ok := l.known[tenant]; !ok {
+		maps.DeleteFunc(l.known, func(_ string, old knownSwitch) bool { return k.readAt.Sub(old.readAt) > lastKnownSwitchFor })
+	}
+	l.known[tenant] = k
 }

@@ -263,7 +263,7 @@ func (c *conn) GetTenantConfig(ctx context.Context, ref string) (*TenantConfig, 
 			c.recordSuccess()
 			return nil, nil
 		}
-		c.recordFailure()
+		c.recordError(rctx)
 		return nil, fmt.Errorf("keyspace: GET %s: %w", key, err)
 	}
 
@@ -289,7 +289,7 @@ func (c *conn) GetBytes(ctx context.Context, key string) ([]byte, error) {
 			c.recordSuccess()
 			return nil, nil
 		}
-		c.recordFailure()
+		c.recordError(rctx)
 		return nil, fmt.Errorf("keyspace: GET %s: %w", key, err)
 	}
 	c.recordSuccess()
@@ -327,7 +327,7 @@ func (c *conn) Del(ctx context.Context, keys ...string) error {
 	defer cancel()
 	result := c.vc.Do(rctx, c.vc.B().Del().Key(keys...).Build())
 	if err := result.Error(); err != nil {
-		c.recordFailure()
+		c.recordError(rctx)
 		return fmt.Errorf("keyspace: DEL %v: %w", keys, err)
 	}
 	c.recordSuccess()
@@ -388,7 +388,7 @@ func CheckExpireAt(expireAt, now time.Time) error {
 // feeds the outcome to the circuit breaker.
 func (c *conn) run(ctx context.Context, name, key string, cmd vkgo.Completed) error {
 	if err := c.vc.Do(ctx, cmd).Error(); err != nil {
-		c.recordFailure()
+		c.recordError(ctx)
 		return fmt.Errorf("keyspace: %s %s: %w", name, key, err)
 	}
 	c.recordSuccess()
@@ -407,7 +407,7 @@ func (c *conn) ScanPage(ctx context.Context, cursor uint64, pattern string, coun
 	defer cancel()
 	entry, err := c.vc.Do(rctx, c.vc.B().Scan().Cursor(cursor).Match(pattern).Count(int64(count)).Build()).AsScanEntry()
 	if err != nil {
-		c.recordFailure()
+		c.recordError(rctx)
 		return nil, 0, fmt.Errorf("keyspace: SCAN: %w", err)
 	}
 	c.recordSuccess()
@@ -423,7 +423,7 @@ func (c *conn) TTLSeconds(ctx context.Context, key string) (int, error) {
 	defer cancel()
 	n, err := c.vc.Do(rctx, c.vc.B().Ttl().Key(key).Build()).AsInt64()
 	if err != nil {
-		c.recordFailure()
+		c.recordError(rctx)
 		return 0, fmt.Errorf("keyspace: TTL %s: %w", key, err)
 	}
 	c.recordSuccess()
@@ -452,6 +452,16 @@ func (c *conn) checkCircuit() error {
 	}
 
 	return ErrCircuitOpen
+}
+
+// recordError counts a failed command, unless the caller gave up on it: clients that disconnect say
+// nothing about the keyspace, and three of them in a row used to stop it for everyone.
+func (c *conn) recordError(ctx context.Context) {
+	if errors.Is(ctx.Err(), context.Canceled) {
+		c.probeInFlight.Store(false)
+		return
+	}
+	c.recordFailure()
 }
 
 func (c *conn) recordFailure() {

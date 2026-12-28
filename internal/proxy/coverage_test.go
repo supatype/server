@@ -366,30 +366,6 @@ func TestWebSocketProxyReportsAnUnreachableUpstream(t *testing.T) {
 	}
 }
 
-// httptest.ResponseRecorder is not a Hijacker, which is the case this branch
-// exists for: a middleware that wrapped the writer and lost the capability.
-func TestWebSocketProxyRefusesAWriterItCannotHijack(t *testing.T) {
-	upstream, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer upstream.Close() //nolint:errcheck
-	go func() {
-		conn, err := upstream.Accept()
-		if err == nil {
-			_ = conn.Close()
-		}
-	}()
-
-	rec := httptest.NewRecorder()
-	WebSocketProxy(mustParse(t, "http://"+upstream.Addr().String()), nil).
-		ServeHTTP(rec, upgradeRequest("/realtime/v1"))
-
-	if rec.Code != http.StatusInternalServerError {
-		t.Errorf("status = %d, want 500", rec.Code)
-	}
-}
-
 // The whole point: bytes written by the client come out at the upstream and
 // back again.
 func TestWebSocketProxySplicesBothDirections(t *testing.T) {
@@ -420,7 +396,7 @@ func TestWebSocketProxySplicesBothDirections(t *testing.T) {
 		mu.Lock()
 		request = append(request, buf[:n]...)
 		mu.Unlock()
-		_, _ = conn.Write([]byte("from-upstream"))
+		_, _ = conn.Write([]byte(switching + "from-upstream"))
 	}()
 
 	// A real server, because hijacking needs one.
@@ -442,13 +418,17 @@ func TestWebSocketProxySplicesBothDirections(t *testing.T) {
 	if err := conn.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
 		t.Fatal(err)
 	}
-	answer := make([]byte, 64)
-	n, err := conn.Read(answer)
-	if err != nil && !errors.Is(err, io.EOF) {
+	reader := bufio.NewReader(conn)
+	resp, err := http.ReadResponse(reader, nil)
+	if err != nil {
 		t.Fatalf("reading the upstream's answer: %v", err)
 	}
-	if string(answer[:n]) != "from-upstream" {
-		t.Errorf("client received %q", answer[:n])
+	if resp.StatusCode != http.StatusSwitchingProtocols {
+		t.Fatalf("status = %d, want 101", resp.StatusCode)
+	}
+	answer, err := io.ReadAll(reader)
+	if err != nil || string(answer) != "from-upstream" {
+		t.Errorf("client received %q, %v", answer, err)
 	}
 
 	<-served
@@ -465,55 +445,6 @@ func TestWebSocketProxySplicesBothDirections(t *testing.T) {
 	}
 	if !strings.Contains(forwarded, "X-Forwarded-For: 127.0.0.1") {
 		t.Errorf("the client's address was not forwarded:\n%s", forwarded)
-	}
-}
-
-// The request must be rewritten for the upstream before it goes down a raw
-// socket: RequestURI wins over URL when both are set, and chi's StripPrefix
-// only touches URL.
-func TestPrepareUpstreamWebSocketRequest(t *testing.T) {
-	target := mustParse(t, "http://upstream:4000")
-
-	req := upgradeRequest("/realtime/v1/websocket")
-	req.RequestURI = "/realtime/v1/websocket"
-	req.URL.Path = "/websocket"
-	prepareUpstreamWebSocketRequest(req, target, "", "api.example.com")
-
-	if req.RequestURI != "" {
-		t.Errorf("RequestURI = %q, want it cleared so URL is used", req.RequestURI)
-	}
-	if req.URL.Host != "upstream:4000" || req.Host != "upstream:4000" {
-		t.Errorf("host = %q / %q", req.URL.Host, req.Host)
-	}
-	if req.Header.Get("X-Forwarded-Host") != "api.example.com" {
-		t.Errorf("X-Forwarded-Host = %q", req.Header.Get("X-Forwarded-Host"))
-	}
-}
-
-// An empty path is not a valid request-target.
-func TestPrepareUpstreamWebSocketRequestFillsAnEmptyPath(t *testing.T) {
-	req := upgradeRequest("/")
-	req.URL.Path = ""
-	prepareUpstreamWebSocketRequest(req, mustParse(t, "http://upstream:4000"), "", "api.example.com")
-
-	if req.URL.Path != "/" {
-		t.Errorf("path = %q, want /", req.URL.Path)
-	}
-}
-
-func TestPortOrDefault(t *testing.T) {
-	for name, tc := range map[string]struct{ raw, fallback, want string }{
-		"an explicit port": {"http://h:8080", "80", "8080"},
-		"no port, http":    {"http://h", "80", "80"},
-		"no port, https":   {"https://h", "443", "443"},
-	} {
-		parsed, err := url.Parse(tc.raw)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if got := portOrDefault(parsed, tc.fallback); got != tc.want {
-			t.Errorf("%s: got %q, want %q", name, got, tc.want)
-		}
 	}
 }
 
@@ -1050,85 +981,17 @@ func (h *hijackableWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	return h.conn, bufio.NewReadWriter(bufio.NewReader(h.conn), bufio.NewWriter(h.conn)), nil
 }
 
-// listening returns a listener that accepts and holds connections until the
-// test ends, so a dial succeeds without the upstream saying anything.
-func listening(t *testing.T) net.Listener {
-	t.Helper()
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = listener.Close() })
-
-	go func() {
-		for {
-			conn, err := listener.Accept()
-			if err != nil {
-				return
-			}
-			t.Cleanup(func() { _ = conn.Close() })
-		}
-	}()
-	return listener
-}
-
-// A connection that cannot be taken over cannot be spliced. Reporting it is
-// the only option: the upgrade has not been answered yet, so a status can
-// still be sent.
+// A connection that cannot be taken over cannot be joined. Nothing has been
+// answered yet, so the client is told.
 func TestWebSocketProxyReportsAFailedHijack(t *testing.T) {
-	upstream := listening(t)
+	target := scriptedBackend(t, switching, false)
 
 	rec := httptest.NewRecorder()
 	w := &hijackableWriter{ResponseWriter: rec, hijackErr: errors.New("cannot hijack")}
-	WebSocketProxy(mustParse(t, "http://"+upstream.Addr().String()), nil).
-		ServeHTTP(w, upgradeRequest("/realtime/v1"))
+	WebSocketProxy(target, nil).ServeHTTP(w, upgradeRequest("/realtime/v1"))
 
-	// Nothing can be said to the client: the handler has given up the
-	// connection's protocol without owning it. What matters is that it returns.
-	if w.statusCode != 0 {
-		t.Errorf("a status was written after a failed hijack: %d", w.statusCode)
-	}
-}
-
-// errorBody fails on the first read, which is what a request whose body cannot
-// be relayed looks like.
-type errorBody struct{}
-
-func (errorBody) Read([]byte) (int, error) { return 0, errors.New("body read failed") }
-func (errorBody) Close() error             { return nil }
-
-// If the upgrade request cannot be written to the upstream there is nothing to
-// splice, and both connections have to be released rather than leaked.
-func TestWebSocketProxyGivesUpWhenTheUpgradeCannotBeForwarded(t *testing.T) {
-	upstream := listening(t)
-
-	client, server := net.Pipe()
-	defer client.Close() //nolint:errcheck
-	defer server.Close() //nolint:errcheck
-
-	req := upgradeRequest("/realtime/v1")
-	req.Body = errorBody{}
-	req.ContentLength = 10
-
-	rec := httptest.NewRecorder()
-	w := &hijackableWriter{ResponseWriter: rec, conn: server}
-
-	finished := make(chan struct{})
-	go func() {
-		defer close(finished)
-		WebSocketProxy(mustParse(t, "http://"+upstream.Addr().String()), nil).ServeHTTP(w, req)
-	}()
-
-	select {
-	case <-finished:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the handler did not return after the upgrade could not be forwarded")
-	}
-
-	// The hijacked connection is closed, so a client waiting on it is not left
-	// hanging.
-	if _, err := server.Write([]byte("x")); err == nil {
-		t.Error("the hijacked connection was left open")
+	if w.statusCode != http.StatusBadGateway {
+		t.Errorf("status = %d, want 502", w.statusCode)
 	}
 }
 

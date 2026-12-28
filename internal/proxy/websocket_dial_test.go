@@ -39,41 +39,25 @@ func withDialTimeout(t *testing.T, d time.Duration) {
 	dialTimeout = d
 }
 
-// dialWithin dials target with ctx and fails the test unless the dial fails
-// within limit.
-func dialWithin(t *testing.T, ctx context.Context, target *url.URL, limit time.Duration) {
-	t.Helper()
-	done := make(chan error, 1)
-	go func() {
-		conn, err := dialTarget(ctx, target)
-		if err == nil {
-			_ = conn.Close()
-		}
-		done <- err
-	}()
-	select {
-	case err := <-done:
-		if err == nil {
-			t.Fatal("dial to a silent target succeeded")
-		}
-	case <-time.After(limit):
-		t.Fatalf("dial still running after %s", limit)
-	}
-}
-
-// A target that never answers fails the dial once dialTimeout has passed,
-// rather than holding the request open for good.
-func TestWebSocketDialGivesUpOnASilentTarget(t *testing.T) {
-	withDialTimeout(t, 100*time.Millisecond)
-	dialWithin(t, context.Background(), silentTarget(t), promptly)
-}
-
 // A client that goes away stops the dial its request started.
 func TestWebSocketDialStopsWhenTheRequestIsCancelled(t *testing.T) {
 	withDialTimeout(t, time.Hour)
 	ctx, cancel := context.WithCancel(context.Background())
 	time.AfterFunc(100*time.Millisecond, cancel)
-	dialWithin(t, ctx, silentTarget(t), promptly)
+	req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/", nil)
+	req.Header.Set("Connection", "Upgrade")
+	req.Header.Set("Upgrade", "websocket")
+	target := silentTarget(t)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		WebSocketProxy(target, http.NotFoundHandler()).ServeHTTP(httptest.NewRecorder(), req)
+	}()
+	select {
+	case <-done:
+	case <-time.After(promptly):
+		t.Fatalf("dial still running after %s", promptly)
+	}
 }
 
 // The proxy answers 502 when the dial to a silent target gives up.

@@ -77,25 +77,6 @@ func TestWebSocketProxy_ReachesATLSTargetOverTLS(t *testing.T) {
 	}
 }
 
-// The port a target is dialed on when its URL names none.
-func TestWebSocketTargetDefaultPorts(t *testing.T) {
-	for raw, want := range map[string]string{
-		"http://realtime":     "realtime:80",
-		"ws://realtime":       "realtime:80",
-		"https://realtime":    "realtime:443",
-		"wss://realtime":      "realtime:443",
-		"wss://realtime:8443": "realtime:8443",
-	} {
-		u, err := url.Parse(raw)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if got := targetAddr(u); got != want {
-			t.Errorf("targetAddr(%s) = %s, want %s", raw, got, want)
-		}
-	}
-}
-
 // A WebSocket upgrade is HTTP/1.1, so the TLS handshake must offer only
 // HTTP/1.1. Once the HTTP proxy has made a request, the shared transport's
 // TLS settings offer h2 as well; a WebSocket dial that took them as they are

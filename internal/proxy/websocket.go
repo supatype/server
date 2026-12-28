@@ -2,24 +2,23 @@ package proxy
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
-	"errors"
-	"io"
 	"net"
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
-
-	"github.com/sirupsen/logrus"
 )
 
 // WebSocketProxy returns an http.Handler that proxies WebSocket connections
-// to target. It detects "Connection: Upgrade" + "Upgrade: websocket", hijacks
-// the connection, dials target directly, and splices the two TCP connections
-// bidirectionally. Non-WebSocket requests are passed to fallback.
+// to target. A "Connection: Upgrade" + "Upgrade: websocket" request is sent to
+// target as one HTTP request, and the two connections are joined only if target
+// answers 101. Any other answer is relayed as that request's response.
+// Non-WebSocket requests are passed to fallback.
 func WebSocketProxy(target *url.URL, fallback http.Handler) http.Handler {
 	return webSocketProxy(target, "", fallback)
 }
@@ -27,64 +26,69 @@ func WebSocketProxy(target *url.URL, fallback http.Handler) http.Handler {
 // webSocketProxy is WebSocketProxy sending upstreamHost as the upgrade's Host,
 // or the target's own host when upstreamHost is empty.
 func webSocketProxy(target *url.URL, upstreamHost string, fallback http.Handler) http.Handler {
+	// Read once, here: a tunnel can outlive the request that opened it.
+	drainTime := spliceDrainTime
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !isWebSocketUpgrade(r) {
 			fallback.ServeHTTP(w, r)
 			return
 		}
-
-		backendConn, err := dialTarget(r.Context(), target)
-		if err != nil {
-			logrus.WithError(err).Error("websocket proxy: dial upstream failed")
-			http.Error(w, "bad gateway", http.StatusBadGateway)
+		// A handshake has no body. One would be read as the tunnel's first bytes.
+		if r.ContentLength != 0 {
+			http.Error(w, "bad request", http.StatusBadRequest)
 			return
 		}
-		clientConn, buffered, ok := hijackClient(w)
-		if !ok {
-			_ = backendConn.Close()
-			return
-		}
-
-		prepareUpstreamWebSocketRequest(r, target, upstreamHost, r.Host)
-		if err := forwardUpgrade(backendConn, r, buffered); err != nil {
-			_ = clientConn.Close()
-			_ = backendConn.Close()
-			logrus.WithError(err).Error("websocket proxy: write upgrade request failed")
-			return
-		}
-		splice(clientConn, backendConn)
+		ctx, cancel := context.WithCancel(r.Context())
+		defer cancel()
+		upgradeProxy(target, upstreamHost).ServeHTTP(&upgradeWriter{ResponseWriter: w, end: cancel, drainTime: drainTime}, r.WithContext(ctx))
 	})
 }
 
-// dialTimeout is how long reaching a WebSocket target may take, the TLS
-// handshake included, before the request is answered 502.
+// dialTimeout is how long reaching a WebSocket target may take, and as long
+// again its TLS handshake, before the request is answered 502.
 var dialTimeout = 10 * time.Second
 
-// dialTarget connects to target: over TLS for https and wss, and over plain
-// TCP for anything else. The dial gives up after dialTimeout, or as soon as
-// ctx, the client's request, is cancelled.
-func dialTarget(ctx context.Context, target *url.URL) (net.Conn, error) {
-	dialer := &net.Dialer{Timeout: dialTimeout}
-	if !isTLSTarget(target) {
-		return dialer.DialContext(ctx, "tcp", targetAddr(target))
+// upgradeHeadTimeout is how long a target that was reached has to answer an
+// upgrade request with its response head.
+var upgradeHeadTimeout = 30 * time.Second
+
+// maxUpgradeHead bounds the response head a target answers an upgrade with.
+const maxUpgradeHead = 64 << 10
+
+// upgradeProxy forwards one upgrade request to target. It is the ordinary
+// reverse proxy, which joins the connections only on a 101 for the protocol
+// asked for, on a connection of its own that is never used again.
+func upgradeProxy(target *url.URL, upstreamHost string) http.Handler {
+	httpTarget := *target
+	httpTarget.Scheme = "http"
+	if isTLSTarget(target) {
+		httpTarget.Scheme = "https"
 	}
-	tlsDialer := &tls.Dialer{NetDialer: dialer, Config: upstreamTLSConfig(target.Hostname())}
-	return tlsDialer.DialContext(ctx, "tcp", targetAddr(target))
+	rp := newReverseProxy(&httpTarget, ProxyOpts{UpstreamHost: upstreamHost, ModifyResponse: closeUnlessSwitched})
+	dialer := &net.Dialer{Timeout: dialTimeout}
+	rp.Transport = &http.Transport{
+		DialContext:            dialer.DialContext,
+		TLSClientConfig:        upstreamTLSConfig(target.Hostname()),
+		TLSHandshakeTimeout:    dialTimeout,
+		ResponseHeaderTimeout:  upgradeHeadTimeout,
+		MaxResponseHeaderBytes: maxUpgradeHead,
+		DisableKeepAlives:      true,
+	}
+	return rp
+}
+
+// closeUnlessSwitched ends the client's connection after a refused upgrade: a
+// client may already have written frames on it, which are not requests.
+func closeUnlessSwitched(resp *http.Response) error {
+	if resp.StatusCode != http.StatusSwitchingProtocols {
+		resp.Header.Set("Connection", "close")
+	}
+	return nil
 }
 
 // isTLSTarget reports whether target is reached over TLS.
 func isTLSTarget(target *url.URL) bool {
 	return target.Scheme == "https" || target.Scheme == "wss"
-}
-
-// targetAddr is the host and port to dial for target, with the scheme's
-// default port when the URL names none.
-func targetAddr(target *url.URL) string {
-	port := "80"
-	if isTLSTarget(target) {
-		port = "443"
-	}
-	return net.JoinHostPort(target.Hostname(), portOrDefault(target, port))
 }
 
 // upstreamRoots is the certificate pool a TLS upstream is verified against;
@@ -109,110 +113,85 @@ func upstreamTLSConfig(serverName string) *tls.Config {
 	}
 }
 
-// hijackClient takes over the client connection, answering the request itself
-// when it cannot. The reader holds whatever the client sent after the upgrade
-// request that the server had already read off the socket.
-//
-// It asks through http.ResponseController, which follows Unwrap down to the
-// connection. Middleware wraps the writer (the gateway's CORS layer does outside
-// dev mode), and asking the wrapper itself for http.Hijacker failed every
-// upgrade behind it with 500.
-func hijackClient(w http.ResponseWriter) (net.Conn, *bufio.Reader, bool) {
-	conn, rw, err := http.NewResponseController(w).Hijack()
-	if errors.Is(err, http.ErrNotSupported) {
-		http.Error(w, "websocket not supported", http.StatusInternalServerError)
-		return nil, nil, false
-	}
+// upgradeWriter is the client's side of an upgrade: its Hijack hands over a
+// connection that still yields what the server had already read from it, and
+// that ends the tunnel once one side has hung up.
+type upgradeWriter struct {
+	http.ResponseWriter
+	// end cancels the request, which closes the target's side.
+	end       context.CancelFunc
+	drainTime time.Duration
+}
+
+// Unwrap lets http.ResponseController reach Flush on the writer underneath.
+func (w *upgradeWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+// Hijack asks through http.ResponseController, which follows Unwrap down to the
+// connection: middleware wraps the writer.
+func (w *upgradeWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	conn, rw, err := http.NewResponseController(w.ResponseWriter).Hijack()
 	if err != nil {
-		logrus.WithError(err).Error("websocket proxy: hijack failed")
-		return nil, nil, false
+		return nil, nil, err
 	}
-	return conn, rw.Reader, true
+	// A client may send its first frame with the upgrade request. Those bytes
+	// are no longer on the socket. Peeking what is buffered cannot fail.
+	early, _ := rw.Peek(rw.Reader.Buffered())
+	tunnel := &tunnelConn{Conn: conn, early: bytes.NewReader(bytes.Clone(early)), end: w.end, drainTime: w.drainTime}
+	return tunnel, rw, nil
 }
 
-// forwardUpgrade writes the upgrade request to the backend, then the bytes the
-// client sent after it that the server had already buffered. A client may send
-// its first frame in the same write as the upgrade; those bytes are no longer
-// on the socket, so splicing the connection alone would drop them.
-func forwardUpgrade(backend net.Conn, r *http.Request, buffered *bufio.Reader) error {
-	if err := r.Write(backend); err != nil {
-		return err
-	}
-	n := buffered.Buffered()
-	if n == 0 {
-		return nil
-	}
-	// Peeking no more than is buffered cannot fail.
-	pending, _ := buffered.Peek(n)
-	_, err := backend.Write(pending)
-	return err
+// spliceDrainTime is how long the second direction of a tunnel may keep going
+// once the first has ended.
+var spliceDrainTime = 5 * time.Second
+
+// tunnelConn is the client's connection once upgraded. When either side hangs
+// up, the other direction gets drainTime to deliver what is in flight,
+// so a peer that never answers the end cannot hold the pair open.
+type tunnelConn struct {
+	net.Conn
+	early *bytes.Reader
+	end   context.CancelFunc
+	once  sync.Once
+
+	drainTime time.Duration
 }
 
-// spliceDrainTime is how long the second direction of a spliced connection
-// may keep going once the first has ended.
-const spliceDrainTime = 5 * time.Second
-
-// splice copies bytes both ways between client and backend until both
-// directions have ended, then closes both connections.
-//
-// When one side hangs up, the end has to reach the other side: a WebSocket
-// client waits for the server to close TCP after a close frame, and realtime
-// keeps a socket for a client that is gone. So the first direction to end
-// half-closes the connection it was writing to, passing the end along while
-// the other direction still delivers what is in flight. The other direction
-// then gets spliceDrainTime to finish before both are closed regardless, so
-// a peer that never answers the end cannot hold the pair open.
-func splice(client, backend net.Conn) {
-	done := make(chan struct{}, 2)
-	cp := func(dst, src net.Conn) {
-		_, _ = io.Copy(dst, src)
-		closeWrite(dst)
-		done <- struct{}{}
+func (c *tunnelConn) Read(p []byte) (int, error) {
+	if c.early.Len() > 0 {
+		return c.early.Read(p)
 	}
-	go cp(backend, client)
-	go cp(client, backend)
-	<-done
-	deadline := time.Now().Add(spliceDrainTime)
-	_ = client.SetDeadline(deadline)
-	_ = backend.SetDeadline(deadline)
-	<-done
-	_ = client.Close()
-	_ = backend.Close()
+	n, err := c.Conn.Read(p)
+	if err != nil {
+		c.drain()
+	}
+	return n, err
+}
+
+// CloseWrite is how the target's hang-up reaches the client.
+func (c *tunnelConn) CloseWrite() error {
+	c.drain()
+	return closeWrite(c.Conn)
+}
+
+func (c *tunnelConn) drain() {
+	c.once.Do(func() {
+		time.AfterFunc(c.drainTime, func() {
+			c.end()
+			_ = c.Close()
+		})
+	})
 }
 
 // closeWrite ends the write side of conn, or the whole connection when it
 // cannot be half-closed.
-func closeWrite(conn net.Conn) {
+func closeWrite(conn net.Conn) error {
 	if hc, ok := conn.(interface{ CloseWrite() error }); ok {
-		_ = hc.CloseWrite()
-		return
+		return hc.CloseWrite()
 	}
-	_ = conn.Close()
-}
-
-// prepareUpstreamWebSocketRequest rewrites r for forwarding over a raw TCP dial,
-// mirroring rewriteForUpstream. http.Request.Write prefers RequestURI when set;
-// chi StripPrefix only updates URL.Path, so we must clear RequestURI here.
-// upstreamHost is the Host to send, or empty for the target's own.
-func prepareUpstreamWebSocketRequest(r *http.Request, target *url.URL, upstreamHost, clientFacingHost string) {
-	r.RequestURI = ""
-	r.URL.Scheme = target.Scheme
-	r.URL.Host = target.Host
-	if r.URL.Path == "" {
-		r.URL.Path = "/"
-	}
-	r.Host = upstreamHostFor(target, upstreamHost)
-	augmentForwardedHeaders(r, clientFacingHost)
+	return conn.Close()
 }
 
 func isWebSocketUpgrade(r *http.Request) bool {
 	return strings.EqualFold(r.Header.Get("Upgrade"), "websocket") &&
 		strings.Contains(strings.ToLower(r.Header.Get("Connection")), "upgrade")
-}
-
-func portOrDefault(u *url.URL, defaultPort string) string {
-	if p := u.Port(); p != "" {
-		return p
-	}
-	return defaultPort
 }

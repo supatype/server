@@ -501,11 +501,17 @@ func newHookMiddleware(d *Deps) func(http.Handler) http.Handler {
 	return modelhooks.Middleware(newHookOptions(d))
 }
 
+// hookDispatcher is what every hook call leaves this server through. The worker refuses one not
+// signed with its secret, so the two are set in one place.
+func hookDispatcher(cfg *config.Config) *modelhooks.Dispatcher {
+	return modelhooks.NewDispatcher(nil, cfg.JWTSecret).WithWorkerSecret(cfg.WorkerSecret)
+}
+
 // newHookOptions is what the REST middleware and the app MCP's transaction path are both built from, so
 // the dispatcher, resolver, claims, callback and after rows are one set of rules.
 func newHookOptions(d *Deps) modelhooks.Options {
 	return modelhooks.Options{
-		Dispatcher: modelhooks.NewDispatcher(nil, d.Config.JWTSecret),
+		Dispatcher: hookDispatcher(d.Config),
 		Hooks: func(req *http.Request) map[string]modelhooks.TableHooksView {
 			m := d.ManifestFor(req)
 			if m == nil {

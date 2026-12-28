@@ -11,6 +11,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/supatype/server/internal/workerauth"
 )
 
 // probeTimeout bounds asking a worker what it serves.
@@ -30,6 +32,7 @@ func (f *FunctionInvoker) Probe(ctx context.Context, function string) error {
 	if err != nil {
 		return fmt.Errorf("asking the functions worker: %w", err)
 	}
+	workerauth.Sign(req, f.WorkerSecret)
 	resp, err := f.client(true).Do(req)
 	if err != nil {
 		return fmt.Errorf("the functions worker did not answer: %w", err)

@@ -62,6 +62,7 @@ func denoSupervisor(cfg *config.Config, externalURL string) *deno.Manager {
 		deno.EdgeSubprocessEnv(cfg, strings.TrimSpace(externalURL)),
 		strings.TrimSpace(cfg.Mode) == "dev",
 	)
+	manager.DenyRead(strings.TrimSpace(cfg.DenoDenyRead))
 	if cfg.FunctionsLogToStdout {
 		manager.LogTo(os.Stdout)
 	}

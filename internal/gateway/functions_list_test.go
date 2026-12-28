@@ -283,7 +283,7 @@ func TestTheWorkerListAnswerIsCapped(t *testing.T) {
 // need of it, and a failed list must not hand it over.
 func TestTheWorkerAddressIsNotInAnError(t *testing.T) {
 	const secretHost = "worker-secret.internal"
-	_, err := askWorker(t.Context(), &http.Client{}, "http://"+secretHost+":99999\x7f")
+	_, err := askWorker(t.Context(), &http.Client{}, "http://"+secretHost+":99999\x7f", "")
 	if err == nil {
 		t.Fatal("a malformed worker address did not fail")
 	}

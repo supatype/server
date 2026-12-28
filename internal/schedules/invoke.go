@@ -32,6 +32,9 @@ type FunctionInvoker struct {
 	Resolve func(function string) (string, error)
 	// Secret is the project's JWT secret the internal token is signed with. Empty sends no token.
 	Secret string
+	// WorkerSecret signs the probe, which the worker answers itself (package workerauth). A call of the
+	// function is never signed, since that request reaches the project's code.
+	WorkerSecret string
 	// Client makes the request. Nil means a default client.
 	Client Doer
 	// Now is the clock the token's lifetime starts from. Nil means time.Now.

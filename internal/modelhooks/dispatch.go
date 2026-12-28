@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/supatype/server/internal/stff"
+	"github.com/supatype/server/internal/workerauth"
 )
 
 // DefaultTimeout is used on the request path when a hook declares none. Well below the edge-function
@@ -69,6 +70,8 @@ type Dispatcher struct {
 	// URL for previous() carries its own token, and a hook's verdict only affects the request that
 	// invoked it.
 	secret []byte
+	// workerSecret signs every call, so the worker knows it is this server's (workerauth).
+	workerSecret string
 	// defaultTimeout applies to a hook that declares none. Zero means DefaultTimeout.
 	defaultTimeout time.Duration
 }
@@ -80,10 +83,18 @@ func (d *Dispatcher) WithDefaultTimeout(timeout time.Duration) *Dispatcher {
 	return d
 }
 
-// NewDispatcher builds a dispatcher. A nil client means the default HTTP client.
+// WithWorkerSecret sets the secret this dispatcher signs its calls to the functions worker with, and
+// returns the dispatcher. Without it the worker refuses every call.
+func (d *Dispatcher) WithWorkerSecret(secret string) *Dispatcher {
+	d.workerSecret = secret
+	return d
+}
+
+// NewDispatcher builds a dispatcher. A nil client means an HTTP client that follows no redirect.
 func NewDispatcher(client Doer, secret string) *Dispatcher {
 	if client == nil {
-		client = &http.Client{}
+		// A hook answering with a redirect is unavailable: see workerauth.Client.
+		client = workerauth.Client()
 	}
 	return &Dispatcher{client: client, secret: []byte(secret)}
 }
@@ -122,6 +133,7 @@ func (d *Dispatcher) Call(
 	// Identity encoding for the same reason hookshttp sets it: a gzipped response carries no length.
 	req.Header.Set("Accept-Encoding", "identity")
 	d.sign(req, payload)
+	workerauth.Sign(req, d.workerSecret)
 
 	res, err := d.client.Do(req)
 	if err != nil {

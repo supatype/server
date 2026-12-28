@@ -99,7 +99,7 @@ func TestNewLogStreamIsNilWithoutAWorker(t *testing.T) {
 	// nil is what makes the route answer "not implemented" rather than existing and never yielding a
 	// line. A deployment supervising Deno in-process has no worker to tail.
 	for _, url := range []string{"", "   ", "\t\n"} {
-		if got := newLogStream(url); got != nil {
+		if got := newLogStream(url, ""); got != nil {
 			t.Errorf("newLogStream(%q) = %+v, want nil", url, got)
 		}
 	}
@@ -107,7 +107,7 @@ func TestNewLogStreamIsNilWithoutAWorker(t *testing.T) {
 
 func TestNewLogStreamTrimsTheTrailingSlash(t *testing.T) {
 	// The path is appended directly, so a kept slash would request "//functions/v1/_logs".
-	got := newLogStream("  http://worker:9000///  ")
+	got := newLogStream("  http://worker:9000///  ", "")
 	if got == nil {
 		t.Fatal("newLogStream returned nil for a real URL")
 	}
@@ -125,7 +125,7 @@ func TestNewLogStreamTrimsTheTrailingSlash(t *testing.T) {
 
 func TestTailWithoutAWorkerSaysSoRatherThanStreamingNothing(t *testing.T) {
 	rec := httptest.NewRecorder()
-	tailFunctionLogs(nil)(rec, httptest.NewRequest(http.MethodGet, "/logs/tail", nil))
+	tailFunctionLogs(nil, "")(rec, httptest.NewRequest(http.MethodGet, "/logs/tail", nil))
 
 	if rec.Code != http.StatusNotImplemented {
 		t.Errorf("status = %d, want %d", rec.Code, http.StatusNotImplemented)
@@ -137,7 +137,7 @@ func TestTailWithoutAWorkerSaysSoRatherThanStreamingNothing(t *testing.T) {
 
 func TestTailRefusesToStreamThroughAWriterThatCannotFlush(t *testing.T) {
 	w := &unflushableWriter{}
-	tailFunctionLogs(staticWorker("http://example.invalid"))(
+	tailFunctionLogs(staticWorker("http://example.invalid"), "")(
 		w, httptest.NewRequest(http.MethodGet, "/logs/tail", nil))
 
 	if w.status != http.StatusInternalServerError {
@@ -151,7 +151,7 @@ func TestTailRefusesToStreamThroughAWriterThatCannotFlush(t *testing.T) {
 func TestTailReportsAWorkerItCannotReach(t *testing.T) {
 	// A bad gateway, not a 500: the fault is the worker's reachability, not this server's.
 	rec := httptest.NewRecorder()
-	tailFunctionLogs(staticWorker("http://127.0.0.1:1"))(rec, httptest.NewRequest(http.MethodGet, "/logs/tail", nil))
+	tailFunctionLogs(staticWorker("http://127.0.0.1:1"), "")(rec, httptest.NewRequest(http.MethodGet, "/logs/tail", nil))
 
 	if rec.Code != http.StatusBadGateway {
 		t.Errorf("status = %d, want %d", rec.Code, http.StatusBadGateway)
@@ -176,7 +176,7 @@ func TestTailRelaysTheWorkerStreamWithHeadersThatDefeatBuffering(t *testing.T) {
 	defer worker.Close()
 
 	rec := httptest.NewRecorder()
-	tailFunctionLogs(staticWorker(worker.URL))(rec, httptest.NewRequest(http.MethodGet, "/logs/tail", nil))
+	tailFunctionLogs(staticWorker(worker.URL), "")(rec, httptest.NewRequest(http.MethodGet, "/logs/tail", nil))
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", rec.Code)
@@ -206,7 +206,7 @@ func TestOpenRejectsAWorkerThatAnswersAnythingOtherThan200(t *testing.T) {
 	}))
 	defer worker.Close()
 
-	body, err := newLogStream(worker.URL).open(context.Background())
+	body, err := newLogStream(worker.URL, "").open(context.Background())
 	if err == nil {
 		_ = body.Close()
 		t.Fatal("open accepted a 503, so a refusal would read as an empty tail")
@@ -320,7 +320,7 @@ func TestTailStreamsThroughAWrapperThatUnwraps(t *testing.T) {
 	defer worker.Close()
 
 	rec := httptest.NewRecorder()
-	tailFunctionLogs(staticWorker(worker.URL))(unwrappingWriter{rec}, httptest.NewRequest(http.MethodGet, "/logs/tail", nil))
+	tailFunctionLogs(staticWorker(worker.URL), "")(unwrappingWriter{rec}, httptest.NewRequest(http.MethodGet, "/logs/tail", nil))
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "one") {
 		t.Errorf("status %d body %q, want the stream relayed", rec.Code, rec.Body.String())
 	}

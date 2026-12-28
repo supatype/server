@@ -6,13 +6,14 @@ import (
 	"github.com/supatype/server/internal/functions"
 	"github.com/supatype/server/internal/modes"
 	"github.com/supatype/server/internal/utilities"
+	"github.com/supatype/server/internal/workerauth"
 )
 
 // functionsAdminAPI is the functions admin API, as both of its addresses serve it. Its env routes act
 // on this server's functions directory; its list is the functions calls are sent to, asked of the
 // workers that run them (functionsLister).
 func functionsAdminAPI(d *Deps) http.Handler {
-	list := functionsLister(d.Config, d.ManifestFor, workerListClient())
+	list := functionsLister(d.Config, d.ManifestFor, workerauth.Client())
 	return functions.HandlerListing(d.Config, d.Config.DenoFunctionsDir, d.FunctionLogs(), list, functionsLogWorker(d.Config, d.ManifestFor))
 }
 

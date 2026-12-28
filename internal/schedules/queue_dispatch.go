@@ -4,7 +4,6 @@ import (
 	"context"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/gofrs/uuid"
@@ -65,11 +64,16 @@ type dispatcher struct {
 	doubted   map[string]bool
 	drainEnds time.Time
 
-	// leader, when set, elects the one replica that works the queues. lease is the stepping
-	// goroutine's; holds says to the others that it is held.
-	leader Leader
-	lease  Lease
-	holds  atomic.Bool
+	// locks, when set, keeps another replica off a queue this one is working; held is what it has.
+	locks QueueLocks
+	held  map[string]bool
+
+	// memory bounds the messages held across queues, and large is the queues that have held one past
+	// the queues.send limit. receiving ends a wait for memory when this replica stops.
+	memory        *byteBudget
+	large         map[string]bool
+	receiving     context.Context
+	stopReceiving context.CancelFunc
 }
 
 func newDispatcher(deps QueueDeps, host dispatcherHost) *dispatcher {
@@ -81,10 +85,12 @@ func newDispatcher(deps QueueDeps, host dispatcherHost) *dispatcher {
 		settleDelays: []time.Duration{200 * time.Millisecond, time.Second, 3 * time.Second},
 		queues:       map[string]Queue{}, busy: map[string]bool{}, again: map[string]bool{},
 		reported: map[string]string{}, down: map[string]*outage{}, doubted: map[string]bool{},
-		leader: deps.Leader,
+		locks: deps.Locks, held: map[string]bool{}, large: map[string]bool{},
+		memory: newByteBudget(queueBudget(deps.MemoryBytes)),
 	}
 	// stop calls it, once the grace has passed or every batch has finished.
-	d.batches, d.abortBatches = context.WithCancel(context.Background()) // #nosec G118 -- cancelled by stop
+	d.batches, d.abortBatches = context.WithCancel(context.Background())    // #nosec G118 -- cancelled by stop
+	d.receiving, d.stopReceiving = context.WithCancel(context.Background()) // #nosec G118 -- cancelled by stop
 	return d
 }
 
@@ -112,8 +118,9 @@ func (d *dispatcher) run(ctx context.Context) {
 // step is one pass: follow the config, keep the listener, and wake every queue, since a message that
 // comes back after a backoff or a lapsed visibility notifies nobody.
 func (d *dispatcher) step(ctx context.Context) {
-	if !d.elect(ctx) {
+	if !d.leading() {
 		d.forget()
+		d.unclaimIdle()
 		return
 	}
 	if d.lastRead.IsZero() || d.now().Sub(d.lastRead) >= d.refresh {
@@ -131,12 +138,18 @@ func (d *dispatcher) stop() {
 	d.drainEnds = time.Now().Add(d.grace)
 	d.mu.Unlock()
 	d.stopListening()
+	d.stopReceiving()
+	d.unclaimIdle()
 	abort := time.AfterFunc(d.grace, d.abortBatches)
 	defer d.abortBatches()
 	defer abort.Stop()
 	d.passes.Wait()
 	d.listeners.Wait()
-	d.drop()
+	if d.locks != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), releaseTimeout)
+		defer cancel()
+		d.locks.Close(ctx)
+	}
 }
 
 // forget drops what was read, for a replica that does not lead.
@@ -229,13 +242,23 @@ func (d *dispatcher) pass(name string) {
 	for {
 		for d.batch(p) {
 		}
+		// Released before the lock goes, and both before the queue stops counting as busy.
+		if d.halted() {
+			d.handBack(p)
+		}
 		if !d.rerun(name) {
 			break
 		}
 	}
-	if p.received && d.halted() {
+}
+
+// handBack releases what the pass still holds and gives the queue's lock back.
+func (d *dispatcher) handBack(p *queuePass) {
+	if p.received {
 		d.release(p.queue, p.member)
+		p.received = false
 	}
+	d.unclaim(p.queue)
 }
 
 // rerun reports whether the queue was woken during the pass, and ends the pass when it was not.
@@ -255,7 +278,7 @@ func (d *dispatcher) rerun(name string) bool {
 func (d *dispatcher) halted() bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return d.stopping || !d.leads()
+	return d.stopping || !d.leading()
 }
 
 // active is the queue as last read, unless it is gone or nothing more may be received.

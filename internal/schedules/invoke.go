@@ -1,7 +1,6 @@
 package schedules
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -45,7 +44,7 @@ func (f *FunctionInvoker) Invoke(ctx context.Context, job *spec.Job, due time.Ti
 	res, _ := f.post(ctx, BatchCall{
 		Job: job.Name, Function: job.Schedule.Function,
 		Timeout: time.Duration(job.Schedule.TimeoutMs()) * time.Millisecond,
-		Body:    payload(job.Name, due),
+		Body:    callBody{payload(job.Name, due)},
 	}, false)
 	return res
 }
@@ -115,10 +114,12 @@ func (f *FunctionInvoker) request(ctx context.Context, call BatchCall) (*http.Re
 	if err != nil {
 		return nil, fmt.Errorf("minting the internal token: %w", err)
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(call.Body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, call.Body.reader())
 	if err != nil {
 		return nil, fmt.Errorf("building the request: %w", err)
 	}
+	req.ContentLength = call.Body.length()
+	req.GetBody = func() (io.ReadCloser, error) { return call.Body.reader(), nil }
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set(ScheduleHeader, call.Job)
 	if token != "" {

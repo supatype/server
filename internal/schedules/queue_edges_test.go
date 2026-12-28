@@ -86,10 +86,14 @@ func TestAReceiveThatFailsIsSaidUnlessThePushRemovedTheQueue(t *testing.T) {
 	}
 }
 
-func TestLeadershipLostDuringAReceiveReleasesWithoutCalling(t *testing.T) {
+func TestABatchThereIsNoTimeForIsReleasedWithoutCalling(t *testing.T) {
 	r, f := faultyRig(t, queueNamed("email"))
 	r.store.put("email", "0:1")
-	f.onReceive = func() { r.lead.setAlive(false) }
+	f.onReceive = func() {
+		r.d.mu.Lock()
+		defer r.d.mu.Unlock()
+		r.d.stopping, r.d.drainEnds = true, time.Now()
+	}
 	f.release = errAway
 	r.step()
 	if len(r.fns.made()) != 0 || len(r.store.released) != 1 {

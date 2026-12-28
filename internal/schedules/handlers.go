@@ -35,6 +35,12 @@ type handlerSet struct {
 }
 
 // newHandlerSet is nil where this server works no queues.
+//
+// A server on per-tenant manifests is one of those (deps.Off): it has no tenant's database to read
+// queues.config from, so it cannot tell a handler from another function. In Supatype Cloud it does not
+// front project functions: each project's gateway serves its own, and the shared server is routed only
+// /auth/v1. A deployment that sent /functions/v1 through such a server would need the handlers' names
+// in the tenant manifest.
 func newHandlerSet(deps Deps, log *logrus.Entry) *handlerSet {
 	if deps.Off != "" || deps.Queues.Store == nil {
 		return nil

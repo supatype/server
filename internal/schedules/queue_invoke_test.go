@@ -21,7 +21,7 @@ func answering(t *testing.T, status int, body string, got *seen) *FunctionInvoke
 }
 
 func batchCall() BatchCall {
-	return BatchCall{Job: "queue:email", Function: "send-email", Timeout: 5 * time.Second, Body: []byte(`{"queue":"email"}`)}
+	return BatchCall{Job: "queue:email", Function: "send-email", Timeout: 5 * time.Second, Body: callBody{[]byte(`{"queue":"email"}`)}}
 }
 
 func TestABatchCallCarriesTheInternalTokenAndReturnsTheAnswer(t *testing.T) {

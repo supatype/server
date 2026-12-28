@@ -3,6 +3,7 @@ package schedules
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -15,13 +16,20 @@ import (
 // data would lose every ack with it, so the afters are dropped and backoff applies.
 func (d *dispatcher) settle(q Queue, member string, acks []Ack, held *holding) ([]Unsettled, error) {
 	limit := d.now().Add(max(2*q.Visibility, time.Minute))
+	// lost is a try the database may have applied without its answer arriving.
+	lost := false
 	for attempt := 0; ; {
 		ctx, cancel := context.WithTimeout(d.batches, queueCallTimeout)
 		unsettled, err := d.store.Settle(ctx, q.Name, member, acks)
 		cancel()
 		if err == nil {
+			if lost {
+				unsettled = d.appliedBefore(q.Name, unsettled)
+			}
 			return unsettled, nil
 		}
+		var answered *pgconn.PgError
+		lost = lost || !errors.As(err, &answered)
 		if isDataError(err) && dropAfters(acks) {
 			continue
 		}
@@ -37,6 +45,19 @@ func (d *dispatcher) settle(q Queue, member string, acks []Ack, held *holding) (
 		}
 		attempt++
 	}
+}
+
+// notHeld is pg_topics's refusal of an ack for a record the member no longer holds.
+const notHeld = "this member does not hold the record"
+
+// appliedBefore drops the refusals that only say an earlier try went through: the retries stop at the
+// hold's deadline, so nobody else can have taken the messages.
+func (d *dispatcher) appliedBefore(queue string, unsettled []Unsettled) []Unsettled {
+	left := slices.DeleteFunc(slices.Clone(unsettled), func(u Unsettled) bool { return u.Error == notHeld })
+	if len(left) < len(unsettled) {
+		d.log.WithField("queue", queue).Info("queue handlers: a settle's reply was lost; its retry found it done")
+	}
+	return left
 }
 
 // capDelays caps each retry's after at the queue's hold limit. One that is not a delay is dropped, so

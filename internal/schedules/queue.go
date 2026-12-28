@@ -119,7 +119,7 @@ type BatchCall struct {
 	Job      string
 	Function string
 	Timeout  time.Duration
-	Body     []byte
+	Body     callBody
 }
 
 // BatchInvoker calls a queue handler's function and hands back its answer.
@@ -138,12 +138,26 @@ type QueueDeps struct {
 	Store    QueueStore
 	Notifier Notifier
 	Invoker  BatchInvoker
-	// Leader elects the one replica that works the queues. Nil leaves it to the clock's leadership.
-	Leader Leader
+	// Locks holds one lock per queue, so that two replicas do not work one at once. Nil leaves it to the
+	// clock's leadership.
+	Locks QueueLocks
+	// MemoryBytes is the most message bytes held at once across all queues. Zero takes it from the
+	// container's memory limit.
+	MemoryBytes int64
 	// Poll is how often each queue is looked at without a notification. Zero means DefaultTick.
 	Poll time.Duration
 	// Refresh is how often queues.config is read. Zero means DefaultQueueRefresh.
 	Refresh time.Duration
 	// Grace is how long a running batch may finish at shutdown. Zero means utilities.ShutdownGrace.
 	Grace time.Duration
+}
+
+// QueueLocks holds a lock per queue for this replica. Losing the connection loses them all.
+type QueueLocks interface {
+	// Lock takes the queue's lock, or reports that another replica has it. One already held is
+	// checked and reported as taken.
+	Lock(ctx context.Context, queue string) (bool, error)
+	Unlock(ctx context.Context, queue string)
+	// Close gives every lock back.
+	Close(ctx context.Context)
 }

@@ -57,7 +57,7 @@ func newSchedulesService(cfg *config.Config, manifest func() *proxy.RouteManifes
 
 // openSchedulesDatabase sets what deps needs of the project database, none of which connects yet.
 func openSchedulesDatabase(deps *schedules.Deps, dsn string) error {
-	leader, queueLeader, err := schedules.NewPgLeaders(dsn)
+	leader, locks, err := schedules.NewPgLeaders(dsn)
 	if err != nil {
 		return err
 	}
@@ -65,7 +65,7 @@ func openSchedulesDatabase(deps *schedules.Deps, dsn string) error {
 	if err != nil {
 		return err
 	}
-	deps.Leader, deps.DSN, deps.Queues.Store, deps.Queues.Leader = leader, dsn, queues, queueLeader
+	deps.Leader, deps.DSN, deps.Queues.Store, deps.Queues.Locks = leader, dsn, queues, locks
 	return nil
 }
 

@@ -2,7 +2,6 @@ package schedules
 
 import (
 	"context"
-	"encoding/json"
 	"slices"
 	"time"
 
@@ -22,7 +21,17 @@ func (d *dispatcher) batch(p *queuePass) bool {
 	if !ok || !d.reachable(q) {
 		return false
 	}
+	room, err := d.memory.reserve(d.receiving, d.worstCase(q))
+	if err != nil {
+		return false
+	}
+	defer room.release()
+	// Asked again: the wait for room can be long.
+	if q, ok = d.active(p.queue); !ok || !d.claim(q.Name) {
+		return false
+	}
 	got := d.take(q, p.member)
+	room.resize(int64(got.bytes))
 	if got.count() == 0 {
 		return false
 	}
@@ -31,14 +40,26 @@ func (d *dispatcher) batch(p *queuePass) bool {
 	return d.workAll(q, p.member, got)
 }
 
-// mayInvoke reports whether a batch already received is still to be worked: by the leader, or by a
-// stopping replica with drain time left. Otherwise the pass releases it.
-func (d *dispatcher) mayInvoke() bool {
+// worstCase is the most a batch of q can hold, short of a message put on it past the send limit.
+func (d *dispatcher) worstCase(q Queue) int64 {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.large[q.Name] {
+		return maxBatchBytes
+	}
+	return min(int64(q.Handler.Batch)*maxSentBytes, maxBatchBytes)
+}
+
+// mayInvoke reports whether a batch already received is still to be worked: while the queue is still
+// this replica's, and if it is stopping while drain time is left. Leadership is not asked: the lock
+// keeps the next leader off the queue, and releasing would spend an attempt.
+func (d *dispatcher) mayInvoke(queue string) bool {
 	d.mu.Lock()
 	stopping, drainEnds := d.stopping, d.drainEnds
+	mine := d.locks == nil || d.held[queue]
 	d.mu.Unlock()
-	if !stopping {
-		return d.leads()
+	if !mine || !stopping {
+		return mine
 	}
 	return d.batches.Err() == nil && (drainEnds.IsZero() || time.Until(drainEnds) >= min(time.Second, d.grace/2))
 }
@@ -50,7 +71,7 @@ func (d *dispatcher) workAll(q Queue, member string, got taken) bool {
 	held := newHolding(detailOf(got.messages).IDs, got.started.Add(q.Visibility))
 	defer d.keepHidden(q, member, held)()
 	for i, part := range parts {
-		if !d.mayInvoke() {
+		if !d.mayInvoke(q.Name) {
 			return false
 		}
 		if !d.work(q, member, part, held) {
@@ -121,10 +142,7 @@ func detailOf(messages []Message) *RunDetail {
 
 // invoke calls the handler's function with the batch.
 func (d *dispatcher) invoke(q Queue, messages []Message) (Result, []byte) {
-	body, err := json.Marshal(struct {
-		Queue    string    `json:"queue"`
-		Messages []Message `json:"messages"`
-	}{q.Name, messages})
+	body, err := batchBody(q.Name, messages)
 	if err != nil {
 		return Result{Outcome: OutcomeError, Reason: "encoding the messages: " + err.Error()}, nil
 	}

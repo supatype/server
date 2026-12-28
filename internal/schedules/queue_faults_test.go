@@ -230,7 +230,7 @@ func sizedRig(t *testing.T, sizes ...int) *queueRig {
 func carried(t *testing.T, call BatchCall) int {
 	t.Helper()
 	var body struct{ Messages []Message }
-	if err := json.Unmarshal(call.Body, &body); err != nil {
+	if err := json.Unmarshal(call.Body.Bytes(), &body); err != nil {
 		t.Fatal(err)
 	}
 	total := 0

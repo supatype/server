@@ -33,13 +33,13 @@ func NewPgLeader(dsn string) (*PgLeader, error) {
 	return pgLeaderFor(cfg, LockName), nil
 }
 
-// NewPgLeaders is the clock's leader and the queues', each on a connection of its own on dsn.
-func NewPgLeaders(dsn string) (clock, queues *PgLeader, err error) {
+// NewPgLeaders is the clock's leader and the queues' locks, each on a connection of its own on dsn.
+func NewPgLeaders(dsn string) (clock *PgLeader, queues *PgQueueLocks, err error) {
 	cfg, err := pgx.ParseConfig(dsn)
 	if err != nil {
 		return nil, nil, err
 	}
-	return pgLeaderFor(cfg, LockName), pgLeaderFor(cfg, QueueLockName), nil
+	return pgLeaderFor(cfg, LockName), pgQueueLocksFor(cfg), nil
 }
 
 func pgLeaderFor(cfg *pgx.ConnConfig, name string) *PgLeader {

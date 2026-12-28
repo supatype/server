@@ -20,7 +20,7 @@ func workerAt(url string) *FunctionInvoker {
 }
 
 func batchOf(function string, timeout time.Duration) BatchCall {
-	return BatchCall{Job: "queue:q", Function: function, Timeout: timeout, Body: []byte(`{}`)}
+	return BatchCall{Job: "queue:q", Function: function, Timeout: timeout, Body: callBody{[]byte(`{}`)}}
 }
 
 func TestOnlyACallThatNeverGotThereIsUnreached(t *testing.T) {
@@ -113,70 +113,6 @@ func TestTheQueuePoolIsSmall(t *testing.T) {
 			t.Errorf("%s: %d connections, want %d", dsn, got, want)
 		}
 		store.pool.Close()
-	}
-}
-
-// sharedLock is one advisory lock that several dispatchers ask for.
-type sharedLock struct {
-	mu   sync.Mutex
-	held bool
-}
-
-type sharedLease struct{ lock *sharedLock }
-
-func (l *sharedLock) TryAcquire(context.Context) (Lease, error) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if l.held {
-		return nil, nil
-	}
-	l.held = true
-	return &sharedLease{l}, nil
-}
-
-func (*sharedLease) Alive(context.Context) bool { return true }
-
-func (s *sharedLease) Release(context.Context) {
-	s.lock.mu.Lock()
-	defer s.lock.mu.Unlock()
-	s.lock.held = false
-}
-
-func TestTheNextReplicaWaitsForTheLastOnesBatch(t *testing.T) {
-	lock := &sharedLock{}
-	old := newQueueRig(t, queueNamed("email"))
-	next := newQueueRig(t, queueNamed("email"))
-	old.d.leader, next.d.leader = lock, lock
-	old.store.put("email", "0:1")
-	next.store.put("email", "0:2")
-	block := make(chan struct{})
-	old.fns.block["email-fn"] = block
-	old.d.step(context.Background())
-	eventually(t, "the old replica's call started", func() bool { return len(old.fns.made()) == 1 })
-
-	old.lead.setAlive(false)
-	old.d.step(context.Background())
-	next.step()
-	if len(next.fns.made()) != 0 {
-		t.Fatal("two replicas worked one queue at once")
-	}
-	close(block)
-	old.d.passes.Wait()
-	old.d.step(context.Background())
-	next.step()
-	if len(next.fns.made()) != 1 {
-		t.Errorf("the next replica made %d calls once the last one's batch ended", len(next.fns.made()))
-	}
-}
-
-func TestAStoppingReplicaGivesTheQueuesUpAfterTheDrain(t *testing.T) {
-	lock := &sharedLock{}
-	r := newQueueRig(t, queueNamed("email"))
-	r.d.leader = lock
-	r.step()
-	r.d.stop()
-	if lock.held {
-		t.Error("the lock was kept")
 	}
 }
 

@@ -110,7 +110,10 @@ func (d *dispatcher) renewOnce(ctx context.Context, limit time.Duration, q Queue
 	if err != nil {
 		return err
 	}
-	held.extend(at.Add(q.Visibility))
+	// Nothing held is nothing to extend, and settle's retries must still end.
+	if len(lapsed) < len(ids) {
+		held.extend(at.Add(q.Visibility))
+	}
 	// One settled while this ran is refused too, and is not a loss.
 	still := held.left()
 	lapsed = slices.DeleteFunc(lapsed, func(u Unsettled) bool { return !slices.Contains(still, u.ID) })

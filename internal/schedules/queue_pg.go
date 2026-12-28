@@ -19,10 +19,20 @@ const stampedChannel = "pg_topics_stamped"
 const queueMaxConns = 4
 
 // PgQueueStore is the queues schema on the project database.
-type PgQueueStore struct{ pool *pgxpool.Pool }
+type PgQueueStore struct {
+	pool *pgxpool.Pool
+	// receives limits how many connections receiving may use at once.
+	receives chan struct{}
+}
+
+// reservedConns are kept from receives, for renewals and settles.
+const reservedConns = 2
 
 // NewPgQueueStore uses a pool on the server's SQL login.
-func NewPgQueueStore(pool *pgxpool.Pool) *PgQueueStore { return &PgQueueStore{pool: pool} }
+func NewPgQueueStore(pool *pgxpool.Pool) *PgQueueStore {
+	slots := max(1, int(pool.Config().MaxConns)-reservedConns)
+	return &PgQueueStore{pool: pool, receives: make(chan struct{}, slots)}
+}
 
 // OpenPgQueueStore is the store on a pool of its own on dsn. Opening does not connect, so it can answer
 // from the first request, before the run history store is open.
@@ -31,7 +41,7 @@ func OpenPgQueueStore(dsn string) (*PgQueueStore, error) {
 	if err != nil {
 		return nil, fmt.Errorf("queues: open the database: %w", err)
 	}
-	cfg.MaxConns = min(cfg.MaxConns, queueMaxConns)
+	cfg.MaxConns = max(2, min(cfg.MaxConns, queueMaxConns))
 	pool, err := pgxpool.NewWithConfig(context.Background(), cfg)
 	if err != nil {
 		return nil, fmt.Errorf("queues: open the database: %w", err)
@@ -107,6 +117,12 @@ func (s *PgQueueStore) asService(ctx context.Context, fn func(pgx.Tx) error) err
 
 // Receive takes up to limit messages, hidden from others for the queue's visibility.
 func (s *PgQueueStore) Receive(ctx context.Context, queue, member string, limit int) ([]Message, error) {
+	select {
+	case s.receives <- struct{}{}:
+		defer func() { <-s.receives }()
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 	var out []Message
 	err := s.asService(ctx, func(tx pgx.Tx) error {
 		// A message over the cap is not sent to this server at all: no call could take it.

@@ -21,8 +21,8 @@ func TestAQueueIsEmptiedInBatchesAndEachRunIsRecorded(t *testing.T) {
 		t.Fatalf("calls = %+v", calls)
 	}
 	want := `{"queue":"email","messages":[{"id":"0:1","attempt":1,"message":{"n":1},"sentAt":"0001-01-01T00:00:00Z"},{"id":"0:2","attempt":1,"message":{"n":1},"sentAt":"0001-01-01T00:00:00Z"}]}`
-	if string(calls[0].Body) != want {
-		t.Errorf("body = %s", calls[0].Body)
+	if string(calls[0].Body.Bytes()) != want {
+		t.Errorf("body = %s", calls[0].Body.Bytes())
 	}
 	if r.store.receives["email"] != 3 {
 		t.Errorf("%d receives, want 3: two batches and the empty one", r.store.receives["email"])

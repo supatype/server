@@ -2,6 +2,7 @@ package schedules
 
 import (
 	"context"
+	"slices"
 	"strconv"
 	"time"
 )
@@ -29,10 +30,13 @@ func (t *taken) add(messages []Message) {
 
 // room is how many more messages may be asked for at once: no more than fit in one call if each is
 // as large as queues.send takes. Zero ends the batch.
-func (t *taken) room(batch int) int {
+func (t *taken) room(batch int, large bool) int {
 	left := maxBatchBytes - t.bytes
 	if t.bytes > 0 && left < maxSentBytes {
 		return 0
+	}
+	if large {
+		return min(batch-t.count(), 1)
 	}
 	return min(batch-t.count(), max(1, left/maxSentBytes))
 }
@@ -43,18 +47,35 @@ func (d *dispatcher) take(q Queue, member string) taken {
 	got := taken{started: d.now()}
 	ctx, cancel := context.WithTimeout(d.batches, queueCallTimeout)
 	defer cancel()
-	for n := got.room(q.Handler.Batch); n > 0; n = got.room(q.Handler.Batch) {
+	for n := got.room(q.Handler.Batch, d.isLarge(q.Name)); n > 0; n = got.room(q.Handler.Batch, d.isLarge(q.Name)) {
 		messages, err := d.store.Receive(ctx, q.Name, member, n)
 		if err != nil {
 			d.receiveFailed(ctx, q.Name, err)
 			break
 		}
 		got.add(messages)
+		d.noteLarge(q.Name, messages)
 		if len(messages) < n {
 			break
 		}
 	}
 	return got
+}
+
+func (d *dispatcher) isLarge(queue string) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.large[queue]
+}
+
+// noteLarge remembers a queue that has held a message past the send limit: it is then asked for one
+// message at a time, so that no receive can bring in several of them.
+func (d *dispatcher) noteLarge(queue string, messages []Message) {
+	if slices.ContainsFunc(messages, func(m Message) bool { return m.Oversize || len(m.Message) > maxSentBytes }) {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		d.large[queue] = true
+	}
 }
 
 // splitByBytes cuts messages into parts of at most maxBatchBytes, each of at least one message.

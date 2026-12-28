@@ -26,6 +26,8 @@ func WebSocketProxy(target *url.URL, fallback http.Handler) http.Handler {
 // webSocketProxy is WebSocketProxy sending upstreamHost as the upgrade's Host,
 // or the target's own host when upstreamHost is empty.
 func webSocketProxy(target *url.URL, upstreamHost string, fallback http.Handler) http.Handler {
+	// Read once, here: a tunnel can outlive the request that opened it.
+	drainTime := spliceDrainTime
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !isWebSocketUpgrade(r) {
 			fallback.ServeHTTP(w, r)
@@ -38,7 +40,7 @@ func webSocketProxy(target *url.URL, upstreamHost string, fallback http.Handler)
 		}
 		ctx, cancel := context.WithCancel(r.Context())
 		defer cancel()
-		upgradeProxy(target, upstreamHost).ServeHTTP(&upgradeWriter{ResponseWriter: w, end: cancel}, r.WithContext(ctx))
+		upgradeProxy(target, upstreamHost).ServeHTTP(&upgradeWriter{ResponseWriter: w, end: cancel, drainTime: drainTime}, r.WithContext(ctx))
 	})
 }
 
@@ -117,7 +119,8 @@ func upstreamTLSConfig(serverName string) *tls.Config {
 type upgradeWriter struct {
 	http.ResponseWriter
 	// end cancels the request, which closes the target's side.
-	end context.CancelFunc
+	end       context.CancelFunc
+	drainTime time.Duration
 }
 
 // Unwrap lets http.ResponseController reach Flush on the writer underneath.
@@ -133,7 +136,7 @@ func (w *upgradeWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	// A client may send its first frame with the upgrade request. Those bytes
 	// are no longer on the socket. Peeking what is buffered cannot fail.
 	early, _ := rw.Peek(rw.Reader.Buffered())
-	tunnel := &tunnelConn{Conn: conn, early: bytes.NewReader(bytes.Clone(early)), end: w.end}
+	tunnel := &tunnelConn{Conn: conn, early: bytes.NewReader(bytes.Clone(early)), end: w.end, drainTime: w.drainTime}
 	return tunnel, rw, nil
 }
 
@@ -142,13 +145,15 @@ func (w *upgradeWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 var spliceDrainTime = 5 * time.Second
 
 // tunnelConn is the client's connection once upgraded. When either side hangs
-// up, the other direction gets spliceDrainTime to deliver what is in flight,
+// up, the other direction gets drainTime to deliver what is in flight,
 // so a peer that never answers the end cannot hold the pair open.
 type tunnelConn struct {
 	net.Conn
 	early *bytes.Reader
 	end   context.CancelFunc
 	once  sync.Once
+
+	drainTime time.Duration
 }
 
 func (c *tunnelConn) Read(p []byte) (int, error) {
@@ -170,7 +175,7 @@ func (c *tunnelConn) CloseWrite() error {
 
 func (c *tunnelConn) drain() {
 	c.once.Do(func() {
-		time.AfterFunc(spliceDrainTime, func() {
+		time.AfterFunc(c.drainTime, func() {
 			c.end()
 			_ = c.Close()
 		})

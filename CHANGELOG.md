@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.34.0](https://github.com/supatype/server/compare/v2.33.1...v2.34.0) (2026-12-28)
+
+
+### Features
+
+* **functions:** sign the server's own calls to the functions worker ([#264](https://github.com/supatype/server/issues/264)) ([0e9062a](https://github.com/supatype/server/commit/0e9062a83ab32249791ad5b2a08becc5e56bb5c2))
+
 ## [2.33.1](https://github.com/supatype/server/compare/v2.33.0...v2.33.1) (2026-12-28)
 
 

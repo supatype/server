@@ -196,6 +196,10 @@ func rfc7239QuotedString(s string) string {
 // strips CORS headers from the upstream response (supatype-server is the sole
 // source of CORS truth), and adds any HeaderOverrides before forwarding.
 func New(target *url.URL, opts ProxyOpts) http.Handler {
+	return newReverseProxy(target, opts)
+}
+
+func newReverseProxy(target *url.URL, opts ProxyOpts) *httputil.ReverseProxy {
 	// Rewrite, not the deprecated Director: in Director mode the ReverseProxy
 	// appends the client address to X-Forwarded-For after Director returns, so
 	// the chain augmentForwardedHeaders had already extended named the client
@@ -203,6 +207,7 @@ func New(target *url.URL, opts ProxyOpts) http.Handler {
 	// nothing, which leaves this hop's handling entirely to the code below.
 	rp := &httputil.ReverseProxy{Rewrite: func(pr *httputil.ProxyRequest) {
 		carryForwardingHeaders(pr)
+		keepOnlyWebSocketUpgrade(pr.Out.Header)
 		rewriteForUpstream(pr.Out, pr.In.Host, target, opts)
 	}}
 
@@ -324,5 +329,15 @@ func rewriteForUpstream(out *http.Request, clientFacingHost string, target *url.
 		for k, v := range opts.HeaderFunc(out) {
 			out.Header.Set(k, v)
 		}
+	}
+}
+
+// keepOnlyWebSocketUpgrade drops a request to switch to any protocol but
+// websocket. Another one, h2c among them, would carry whole requests over the
+// joined connections.
+func keepOnlyWebSocketUpgrade(h http.Header) {
+	if upgrade := h.Get("Upgrade"); upgrade != "" && !strings.EqualFold(upgrade, "websocket") {
+		h.Del("Upgrade")
+		h.Del("Connection")
 	}
 }

@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"fmt"
@@ -326,12 +327,23 @@ type ConnLimits struct {
 	Strategy        string
 }
 
+const (
+	// defaultMaxIdleConns is kept open when the pool has no size to follow.
+	defaultMaxIdleConns = 2
+
+	// defaultConnMaxIdleTime closes connections a quiet server no longer needs.
+	defaultConnMaxIdleTime = 5 * time.Minute
+)
+
+// newConnLimitsFromConfig reads the fixed limits. An unset idle limit follows the pool size:
+// database/sql reads 0 as "keep no idle connection", which made every auth query log in to
+// Postgres again. A negative limit still asks for none.
 func newConnLimitsFromConfig(dbCfg *conf.DBConfiguration) *ConnLimits {
 	return &ConnLimits{
 		MaxOpenConns:    dbCfg.MaxPoolSize,
-		MaxIdleConns:    dbCfg.MaxIdlePoolSize,
+		MaxIdleConns:    cmp.Or(dbCfg.MaxIdlePoolSize, dbCfg.MaxPoolSize, defaultMaxIdleConns),
 		ConnMaxLifetime: dbCfg.ConnMaxLifetime,
-		ConnMaxIdleTime: dbCfg.ConnMaxIdleTime,
+		ConnMaxIdleTime: cmp.Or(dbCfg.ConnMaxIdleTime, defaultConnMaxIdleTime),
 		Strategy:        connLimitsErrorStrategy,
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -43,4 +44,15 @@ func TestApplyFollowsTheContainerLimit(t *testing.T) {
 			require.Equal(t, tc.want, got)
 		})
 	}
+}
+
+// Apply must keep a limit the runtime already has, whatever the machine running this allows.
+func TestApplyKeepsALimitTheRuntimeAlreadyHas(t *testing.T) {
+	const own = 1 << 40
+	before := debug.SetMemoryLimit(own)
+	t.Cleanup(func() { debug.SetMemoryLimit(before) })
+
+	Apply()
+
+	require.Equal(t, int64(own), debug.SetMemoryLimit(-1))
 }

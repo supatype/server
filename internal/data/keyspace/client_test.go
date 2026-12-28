@@ -435,6 +435,30 @@ func TestTheCircuitOpensAfterRepeatedFailures(t *testing.T) {
 	}
 }
 
+// A client that disconnects cancels its read. That is no failure of the keyspace.
+func TestCancelledReadsDoNotOpenTheCircuit(t *testing.T) {
+	c := connectedClient(t)
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	for range cbFailThreshold {
+		if _, err := c.GetBytes(cancelled, key(t, "k")); !errors.Is(err, context.Canceled) {
+			t.Fatalf("err = %v, want the cancellation", err)
+		}
+	}
+	if _, err := c.GetBytes(context.Background(), key(t, "k")); err != nil {
+		t.Errorf("the next read failed: %v", err)
+	}
+
+	expired, stop := context.WithTimeout(context.Background(), -time.Second)
+	defer stop()
+	for range cbFailThreshold {
+		_, _ = c.GetBytes(expired, key(t, "k"))
+	}
+	if err := c.checkCircuit(); !errors.Is(err, ErrCircuitOpen) {
+		t.Errorf("reads that time out must still open the circuit, got %v", err)
+	}
+}
+
 // One success is enough to close it, because the point is to stop hammering a
 // service that is down, not to punish it once it is back.
 func TestASuccessClosesTheCircuit(t *testing.T) {

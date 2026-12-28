@@ -67,7 +67,7 @@ type appMCP struct {
 	keys        MCPKeyStore
 	// switches is the runtime switch, read on every call so a change takes effect at once, as the REST
 	// overrides do; tenantOf names whose switch this request is under. Nil switches lays nothing over.
-	switches apiconfig.MCPSwitchStore
+	switches apiconfig.MCPSwitchReader
 	tenantOf func(*http.Request) string
 	keyLimit *clientLimiter
 	// writes is the transaction path SQL tools and bulk calls run on. Its Available says whether this server can.
@@ -102,7 +102,7 @@ func newAppMCP(d *Deps) *appMCP {
 		restSchema:  d.RestSchema,
 		sessions:    d.Studio.SessionCheck,
 		keys:        d.MCPKeys,
-		switches:    d.MCPSwitch,
+		switches:    apiconfig.NewLastKnownMCPSwitch(d.MCPSwitch),
 		tenantOf: func(r *http.Request) string {
 			return restcache.TenantRef(r, d.Config.ManagedProjectRef, d.Config.VerifiesTenantHeader())
 		},

@@ -1,5 +1,14 @@
 # Changelog
 
+## [2.32.2](https://github.com/supatype/server/compare/v2.32.1...v2.32.2) (2026-12-28)
+
+
+### Bug Fixes
+
+* **auth:** keep idle database connections when no idle limit is set ([#258](https://github.com/supatype/server/issues/258)) ([eb5a10a](https://github.com/supatype/server/commit/eb5a10a5688e1d7997997767a9960d94f75a3cbf))
+* **gateway:** narrow the public object exemption to reads of one object ([#262](https://github.com/supatype/server/issues/262)) ([7d7ff23](https://github.com/supatype/server/commit/7d7ff2353209f160370b122fdef99dabeb31d583))
+* **server:** keep the heap inside the container's memory limit ([#261](https://github.com/supatype/server/issues/261)) ([ca1ec4b](https://github.com/supatype/server/commit/ca1ec4be006435b7ab0c859564a8a1d72f5c8350))
+
 ## [2.32.1](https://github.com/supatype/server/compare/v2.32.0...v2.32.1) (2026-12-28)
 
 

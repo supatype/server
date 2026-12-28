@@ -21,6 +21,7 @@ func TestASignedReadNeedsNoAPIKey(t *testing.T) {
 		"/storage/v1/object/sign/docs/folder/a.png?token=t&download=1",
 		"/storage/v1/object/sign/docs/my%20file%3F%23%25.png?token=t",
 		"/storage/v1/object/sign/docs/%252e%252e?token=t",
+		"/storage/v1/object/sign/docs/a%5Cb.txt?token=t",
 	}
 	for _, method := range []string{http.MethodGet, http.MethodHead} {
 		for _, target := range targets {

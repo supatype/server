@@ -134,11 +134,17 @@ func TestAPrefixIsNotReusedWhileItIsBeingReleased(t *testing.T) {
 	}
 	wg.Wait()
 
-	// Every box must have been removed once its holders were done.
-	client.lock.Lock()
-	left := len(client.requests)
-	client.lock.Unlock()
-	if left != 0 {
+	// Every box must be removed once its holders are done. The goroutine that made the request holds
+	// one too, and lets go of it just after waking the callers, so the last box may outlive them briefly.
+	entries := func() int {
+		client.lock.Lock()
+		defer client.lock.Unlock()
+		return len(client.requests)
+	}
+	for deadline := time.Now().Add(5 * time.Second); entries() != 0 && time.Now().Before(deadline); {
+		time.Sleep(time.Millisecond)
+	}
+	if left := entries(); left != 0 {
 		t.Errorf("in-flight map leaked %d entries", left)
 	}
 }

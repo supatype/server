@@ -165,7 +165,8 @@ type DBConfiguration struct {
 	// integer form i.e.: [1, 100] -> [1%, 100%]
 	ConnPercentage int `json:"conn_percentage" split_words:"true"`
 
-	// MaxPoolSize defaults to 0 (unlimited).
+	// MaxPoolSize defaults to 0 (unlimited). MaxIdlePoolSize follows it when unset, and a
+	// negative value keeps no idle connections. ConnMaxIdleTime defaults to five minutes.
 	MaxPoolSize       int           `json:"max_pool_size" split_words:"true"`
 	MaxIdlePoolSize   int           `json:"max_idle_pool_size" split_words:"true"`
 	ConnMaxLifetime   time.Duration `json:"conn_max_lifetime,omitempty" split_words:"true"`

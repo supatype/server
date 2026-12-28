@@ -1,7 +1,6 @@
 package deno
 
 import (
-	"bufio"
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -368,11 +367,10 @@ func (m *Manager) drain(stdout, stderr io.Reader, restartLine string, kill func(
 	var wg sync.WaitGroup
 	read := func(r io.Reader, level string, onLine func(string)) {
 		defer wg.Done()
-		scanner := bufio.NewScanner(r)
-		for scanner.Scan() {
-			m.appendLog(level, scanner.Text())
-			onLine(scanner.Text())
-		}
+		eachLine(r, func(line string) {
+			m.appendLog(level, line)
+			onLine(line)
+		})
 	}
 	wg.Add(2)
 	go read(stdout, "info", func(line string) {

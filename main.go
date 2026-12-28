@@ -10,6 +10,7 @@ import (
 
 	"github.com/sirupsen/logrus"
 	"github.com/supatype/server/cmd"
+	"github.com/supatype/server/internal/memlimit"
 	"github.com/supatype/server/internal/observability"
 )
 
@@ -21,6 +22,8 @@ func init() {
 }
 
 func main() {
+	memlimit.Apply()
+
 	cmd.EmbeddedMigrations = embeddedMigrations
 
 	execCtx, execCancel := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGHUP, syscall.SIGINT)

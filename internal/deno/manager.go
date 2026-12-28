@@ -29,7 +29,7 @@ const logRingSize = 1000 // max log lines retained in memory
 // function prints nor a log line quoting a caller's path is taken for a request.
 const (
 	restartRequest  = "supatype:restart-worker"
-	restartTokenEnv = "SUPATYPE_WORKER_RESTART_TOKEN"
+	restartTokenEnv = "SUPATYPE_WORKER_RESTART_TOKEN" // #nosec G101 -- a variable's name, not its value
 )
 
 // command builds the child process.

@@ -30,9 +30,22 @@ func NewPgLeader(dsn string) (*PgLeader, error) {
 	if err != nil {
 		return nil, err
 	}
-	db := stdlib.OpenDB(*cfg)
+	return pgLeaderFor(cfg, LockName), nil
+}
+
+// NewPgLeaders is the clock's leader and the queues' locks, each on a connection of its own on dsn.
+func NewPgLeaders(dsn string) (clock *PgLeader, queues *PgQueueLocks, err error) {
+	cfg, err := pgx.ParseConfig(dsn)
+	if err != nil {
+		return nil, nil, err
+	}
+	return pgLeaderFor(cfg, LockName), pgQueueLocksFor(cfg), nil
+}
+
+func pgLeaderFor(cfg *pgx.ConnConfig, name string) *PgLeader {
+	db := stdlib.OpenDB(*cfg.Copy())
 	db.SetMaxOpenConns(1)
-	return &PgLeader{db: db, name: LockName}, nil
+	return &PgLeader{db: db, name: name}
 }
 
 // NewLeader elects a leader on a pool the caller made.

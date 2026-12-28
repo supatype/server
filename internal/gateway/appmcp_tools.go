@@ -167,6 +167,10 @@ func writeInvalidInput(w http.ResponseWriter, e *inputError) {
 // minted token and the markers, and finds out who is asking by asking the auth server with that token.
 func (a *appMCP) callFunction(w http.ResponseWriter, call toolCall) {
 	r := call.req
+	if refusesHandlerCall(r, a.cfg.ServiceRoleKey, a.handlers, call.tool.Backing.Function) {
+		writeHandlerRefusal(w)
+		return
+	}
 	target, ok := a.functionTarget(w, r, call.tool.Backing.Function)
 	if !ok {
 		return

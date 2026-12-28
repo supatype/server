@@ -56,6 +56,7 @@ type fakeRunStore struct {
 
 	pruneErr   error
 	pruneCalls []time.Time
+	staleCalls []time.Time
 }
 
 func (f *fakeRunStore) StartRun(_ context.Context, jobName, trigger string, at time.Time) (int64, error) {
@@ -385,4 +386,11 @@ func TestOpenRunsOpensTheStoreAndGivesUpAtShutdown(t *testing.T) {
 	if st, ok := live.runStore().(*PgRunStore); ok && st.pool != nil {
 		st.pool.Close()
 	}
+}
+
+func (f *fakeRunStore) CloseStale(_ context.Context, startedBefore, _ time.Time) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.staleCalls = append(f.staleCalls, startedBefore)
+	return nil
 }

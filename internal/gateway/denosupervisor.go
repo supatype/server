@@ -10,6 +10,7 @@ package gateway
 // to start: the rest of the stack is still worth serving.
 
 import (
+	"context"
 	"net"
 	"os"
 	"os/exec"
@@ -65,6 +66,17 @@ func denoSupervisor(cfg *config.Config, externalURL string) *deno.Manager {
 		manager.LogTo(os.Stdout)
 	}
 	return manager
+}
+
+// startDenoWorker runs the worker until Stop, not until ctx ends: what is draining at shutdown, a
+// queue handler's batch and open requests, still calls functions.
+func startDenoWorker(ctx context.Context, m *deno.Manager) { m.Start(context.WithoutCancel(ctx)) }
+
+// stopDenoWorker stops the worker, when this server runs one.
+func stopDenoWorker(m *deno.Manager) {
+	if m != nil {
+		m.Stop()
+	}
 }
 
 // denoPort is the configured port, or the default when it is unset or is not a

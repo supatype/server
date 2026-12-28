@@ -117,11 +117,11 @@ func newToolRig(t *testing.T, mutate func(*proxy.RouteManifest)) *toolRig {
 }
 
 // newToolRigWith is the app rig pointed at worker as its functions worker, with exec as its transaction path.
-func newToolRigWith(t *testing.T, m *proxy.RouteManifest, worker *functionWorker, exec *txwrite.Executor) *appRig {
+func newToolRigWith(t *testing.T, m *proxy.RouteManifest, worker *functionWorker, exec *txwrite.Executor, extra ...DepsOption) *appRig {
 	t.Helper()
 	a := &appRig{sessions: &fakeSessions{}, keys: &fakeKeys{}}
 	a.rig = newRigWith(t, "dev", m,
-		[]DepsOption{WithAppMCP(a.keys, appIssuer), WithSessionCheck(a.sessions.check), WithTxWrite(exec)},
+		append([]DepsOption{WithAppMCP(a.keys, appIssuer), WithSessionCheck(a.sessions.check), WithTxWrite(exec)}, extra...),
 		withMCPKey, func(c *config.Config) { c.FunctionsWorkerURL, c.AnonKey = worker.srv.URL, toolAnonKey })
 	return a
 }

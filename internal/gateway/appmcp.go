@@ -23,6 +23,7 @@ import (
 	"github.com/supatype/server/internal/origins"
 	"github.com/supatype/server/internal/proxy"
 	"github.com/supatype/server/internal/restcache"
+	"github.com/supatype/server/internal/schedules"
 	"github.com/supatype/server/internal/studioauth"
 	"github.com/supatype/server/internal/txwrite"
 	"github.com/supatype/server/internal/utilities"
@@ -80,6 +81,8 @@ type appMCP struct {
 	// cfg and inProcessDeno resolve where a function tool is sent, as the invocation proxy does.
 	cfg           *config.Config
 	inProcessDeno bool
+	// handlers says which functions work a queue, which no tool may call.
+	handlers *schedules.Service
 	// toolHTTP calls function tools, which are never followed through a redirect.
 	toolHTTP *http.Client
 }
@@ -110,6 +113,7 @@ func newAppMCP(d *Deps) *appMCP {
 		now:           time.Now,
 		cfg:           d.Config,
 		inProcessDeno: d.Deno != nil,
+		handlers:      d.Schedules,
 		toolHTTP:      newToolHTTPClient(),
 	}
 }

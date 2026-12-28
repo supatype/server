@@ -981,28 +981,6 @@ func (h *hijackableWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	return h.conn, bufio.NewReadWriter(bufio.NewReader(h.conn), bufio.NewWriter(h.conn)), nil
 }
 
-// listening returns a listener that accepts and holds connections until the
-// test ends, so a dial succeeds without the upstream saying anything.
-func listening(t *testing.T) net.Listener {
-	t.Helper()
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = listener.Close() })
-
-	go func() {
-		for {
-			conn, err := listener.Accept()
-			if err != nil {
-				return
-			}
-			t.Cleanup(func() { _ = conn.Close() })
-		}
-	}()
-	return listener
-}
-
 // A connection that cannot be taken over cannot be joined. Nothing has been
 // answered yet, so the client is told.
 func TestWebSocketProxyReportsAFailedHijack(t *testing.T) {

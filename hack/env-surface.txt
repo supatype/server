@@ -17,13 +17,11 @@
 # in it. Renaming SUPATYPE_* to SUPATYPE_* should rewrite this file wholesale and
 # change nothing else about what the service reads.
 #
-# total: 645 names
+# total: 644 names
 
 DATABASE_URL
     struct internal/conf.GlobalConfiguration
     struct internal/config.Config
-GOMEMLIMIT
-    call internal/memlimit/memlimit.go:24
 KEYSPACE_ADDR
     struct internal/config.Config
 LOG_LEVEL

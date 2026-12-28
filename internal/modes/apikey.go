@@ -3,6 +3,8 @@ package modes
 import (
 	"encoding/json"
 	"net/http"
+	"net/url"
+	"slices"
 	"strings"
 
 	jwt "github.com/golang-jwt/jwt/v5"
@@ -29,13 +31,14 @@ var apiKeyProtectedPrefixes = []string{
 // cannot send a header:
 //   - CORS preflight (OPTIONS) carries no custom headers, so gating it breaks
 //     every browser request;
-//   - public storage objects are fetched by <img src> and plain links.
+//   - public storage objects are fetched by <img src> and plain links;
+//   - so are signed URLs, whose token the storage service judges (isSignedRead).
 func apiKeyRequired(r *http.Request) bool {
 	if r.Method == http.MethodOptions {
 		return false
 	}
 	path := r.URL.Path
-	if strings.HasPrefix(path, "/storage/v1/object/public/") {
+	if strings.HasPrefix(path, "/storage/v1/object/public/") || isSignedRead(r) {
 		return false
 	}
 	for _, prefix := range apiKeyProtectedPrefixes {
@@ -44,6 +47,33 @@ func apiKeyRequired(r *http.Request) bool {
 		}
 	}
 	return false
+}
+
+// isSignedRead reports whether r reads one object through a signed URL: a GET or HEAD of
+// /storage/v1/object/sign/<bucket>/<path> carrying one token. The storage service routes on the path
+// as written and serves only what the token names, so the path is judged as written too, and one that
+// is not plainly a bucket and an object keeps needing a key.
+func isSignedRead(r *http.Request) bool {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		return false
+	}
+	object, ok := strings.CutPrefix(r.URL.EscapedPath(), "/storage/v1/object/sign/")
+	if !ok {
+		return false
+	}
+	segments := strings.Split(object, "/")
+	if len(segments) < 2 || slices.ContainsFunc(segments, isStepSegment) {
+		return false
+	}
+	tokens := r.URL.Query()["token"]
+	return len(tokens) == 1 && tokens[0] != ""
+}
+
+// isStepSegment reports whether an escaped path segment is path structure rather than a name, once
+// decoded: empty, "." or "..", or holding a separator.
+func isStepSegment(segment string) bool {
+	name, err := url.PathUnescape(segment)
+	return err != nil || name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\`)
 }
 
 // extractAPIKey reads the key from the header, the bearer token, or the query

@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.35.1](https://github.com/supatype/server/compare/v2.35.0...v2.35.1) (2026-12-29)
+
+
+### Bug Fixes
+
+* **auth:** treat a Microsoft email without xms_edov as unverified ([#281](https://github.com/supatype/server/issues/281)) ([a81cbf9](https://github.com/supatype/server/commit/a81cbf97dbf12d2226afb29602cbba16eb8f177d))
+
 ## [2.35.0](https://github.com/supatype/server/compare/v2.34.2...v2.35.0) (2026-12-29)
 
 

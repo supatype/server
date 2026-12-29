@@ -377,3 +377,27 @@ func (ts *AccountLinkingTestSuite) TestSSOLinkToTheOneAccount() {
 	require.Equal(ts.T(), LinkAccount, decision.Decision)
 	require.Equal(ts.T(), user.ID, decision.User.ID)
 }
+
+// A refused Microsoft login leaves an identity holding an email nobody proved. It must not decide
+// where a later, verified login for that email goes.
+func (ts *AccountLinkingTestSuite) TestUnverifiedMicrosoftIdentityDoesNotDecideLinking() {
+	const email = "test@example.com"
+	owner := ts.createUser(email, false)
+	stranger := ts.createUser("", false)
+	leftover, err := NewIdentity(stranger, "azure", map[string]interface{}{
+		"sub":            "stranger",
+		"iss":            provider.IssuerAzureMicrosoft,
+		"email":          email,
+		"email_verified": false,
+	})
+	require.NoError(ts.T(), err)
+	require.NoError(ts.T(), ts.db.Create(leftover))
+
+	decision, err := DetermineAccountLinking(ts.db, ts.config, []provider.Email{
+		{Email: email, Verified: true, Primary: true},
+	}, ts.config.JWT.Aud, "google", "owner", false)
+	require.NoError(ts.T(), err)
+
+	require.Equal(ts.T(), LinkAccount, decision.Decision)
+	require.Equal(ts.T(), owner.ID, decision.User.ID)
+}

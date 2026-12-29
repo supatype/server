@@ -79,6 +79,12 @@ func ParseIDToken(ctx context.Context, provider *oidc.Provider, config *oidc.Con
 		return nil, nil, err
 	}
 
+	if IsMicrosoftIssuer(token.Issuer) {
+		for i := range data.Emails {
+			data.Emails[i].IgnoresAutoconfirm = true
+		}
+	}
+
 	if !options.SkipAccessTokenCheck && token.AccessTokenHash != "" {
 		if err := token.VerifyAccessToken(options.AccessToken); err != nil {
 			return nil, nil, err
@@ -268,40 +274,24 @@ type AzureIDTokenClaims struct {
 	XMicrosoftEmailDomainOwnerVerified any    `json:"xms_edov"`
 }
 
+// IsEmailVerified reports whether Microsoft says the email's domain belongs to the tenant that sent
+// it. A tenant administrator can put any address in the email claim, so a token without xms_edov says
+// nothing about who owns the address, and it counts as unverified. See:
+// https://learn.microsoft.com/en-us/entra/identity-platform/migrate-off-email-claim-authorization
 func (c *AzureIDTokenClaims) IsEmailVerified() bool {
-	emailVerified := false
-
-	edov := c.XMicrosoftEmailDomainOwnerVerified
-
-	// If xms_edov is not set, and an email is present or xms_edov is true,
-	// only then is the email regarded as verified.
-	// https://learn.microsoft.com/en-us/azure/active-directory/develop/migrate-off-email-claim-authorization#using-the-xms_edov-optional-claim-to-determine-email-verification-status-and-migrate-users
-	if edov == nil {
-		// An email is provided, but xms_edov is not -- probably not
-		// configured, so we must assume the email is verified as Azure
-		// will only send out a potentially unverified email address in
-		// single-tenanat apps.
-		emailVerified = c.Email != ""
-	} else {
-		edovBool := false
-
-		// Azure can't be trusted with how they encode the xms_edov
-		// claim. Sometimes it's "xms_edov": "1", sometimes "xms_edov": true.
-		switch v := edov.(type) {
-		case bool:
-			edovBool = v
-
-		case string:
-			edovBool = v == "1" || v == "true"
-
-		default:
-			edovBool = false
-		}
-
-		emailVerified = c.Email != "" && edovBool
+	if c.Email == "" {
+		return false
 	}
 
-	return emailVerified
+	// Microsoft sends the claim as a boolean or as a string: true, "1" or "true".
+	switch edov := c.XMicrosoftEmailDomainOwnerVerified.(type) {
+	case bool:
+		return edov
+	case string:
+		return edov == "1" || edov == "true"
+	default:
+		return false
+	}
 }
 
 // removeAzureClaimsFromCustomClaims contains the list of claims to be removed

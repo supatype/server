@@ -51,6 +51,14 @@ func IsAzureCIAMIssuer(issuer string) bool {
 	return azureCIAMIssuerRegexp.MatchString(issuer)
 }
 
+// IsMicrosoftIssuer reports whether issuer is any of Microsoft's: v2.0 and older sign-in tokens, and
+// external (CIAM) tenants. IsAzureIssuer is only the v2.0 ones, whose claims parseAzureIDToken reads.
+func IsMicrosoftIssuer(issuer string) bool {
+	return strings.HasPrefix(issuer, "https://login.microsoftonline.com/") ||
+		strings.HasPrefix(issuer, "https://sts.windows.net/") ||
+		IsAzureCIAMIssuer(issuer)
+}
+
 // NewAzureProvider creates a Azure account provider.
 func NewAzureProvider(ext conf.OAuthProviderConfiguration, scopes string, cache *OIDCProviderCache) (OAuthProvider, error) {
 	if err := ext.ValidateOAuth(); err != nil {

@@ -89,6 +89,15 @@ func determineSSOAccountLinking(tx *storage.Connection, aud, ssoEmail string, ca
 	return result, nil
 }
 
+// hasUnverifiedMicrosoftEmail reports whether identity came from Microsoft with an email Microsoft did
+// not vouch for. A refused login leaves such an identity behind, and it says nothing about who owns the
+// address.
+func hasUnverifiedMicrosoftEmail(identity *Identity) bool {
+	issuer, _ := identity.IdentityData["iss"].(string)
+	verified, _ := identity.IdentityData["email_verified"].(bool)
+	return provider.IsMicrosoftIssuer(issuer) && !verified
+}
+
 // DetermineAccountLinking uses the provided data and database state to compute a decision on whether:
 // - A new User should be created (CreateAccount)
 // - A new Identity should be created (LinkAccount) with a UserID pointing to an existing user account
@@ -107,7 +116,7 @@ func DetermineAccountLinking(tx *storage.Connection, config *conf.GlobalConfigur
 	// candidateEmail lowercases it.
 	var primaryEmail string
 	for _, email := range emails {
-		if email.Verified || config.Mailer.Autoconfirm {
+		if email.IsTrusted(config.Mailer.Autoconfirm) {
 			verifiedEmails = append(verifiedEmails, strings.ToLower(email.Email))
 		}
 		if email.Primary {
@@ -188,6 +197,9 @@ func DetermineAccountLinking(tx *storage.Connection, config *conf.GlobalConfigur
 	// now let's see if there are any existing and similar identities in
 	// the same linking domain
 	for _, identity := range similarIdentities {
+		if hasUnverifiedMicrosoftEmail(identity) {
+			continue
+		}
 		if GetAccountLinkingDomain(identity.Provider, config.Experimental.ProvidersWithOwnLinkingDomain) == candidateLinkingDomain {
 			linkingIdentities = append(linkingIdentities, identity)
 		}

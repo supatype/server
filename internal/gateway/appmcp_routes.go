@@ -5,12 +5,11 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"net/url"
-	"slices"
 	"strings"
 	"time"
 
 	jwt "github.com/golang-jwt/jwt/v5"
+	"github.com/supatype/server/internal/customhost"
 	"github.com/supatype/server/internal/mcpproof"
 	"github.com/supatype/server/internal/origins"
 	"github.com/supatype/server/internal/proxy"
@@ -167,29 +166,13 @@ func (a *appMCP) useKey(r *http.Request, raw string) (MCPKey, *appRefusal) {
 func (a *appMCP) resourceFor(named string) (string, bool) {
 	if named != "" {
 		resource, ok := origins.Resource(named)
-		return resource, ok && isAppResource(resource) && origins.Has(a.origins, resource)
+		return resource, ok && customhost.IsAppResource(resource) && origins.Has(a.origins, resource)
 	}
 	origin, ok := strings.CutSuffix(a.issuer, "/auth/v1")
 	if !ok || origin == "" {
 		return "", false
 	}
 	return origin + "/mcp/v1", true
-}
-
-// isAppResource reports whether s is an app MCP address: https (http only for a local host, as
-// self-host development runs), host and path `/mcp/v1`, and nothing else.
-func isAppResource(s string) bool {
-	u, err := url.Parse(s)
-	if err != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Path != "/mcp/v1" {
-		return false
-	}
-	switch u.Scheme {
-	case "https":
-		return true
-	case "http":
-		return slices.Contains([]string{"localhost", "127.0.0.1", "::1"}, u.Hostname())
-	}
-	return false
 }
 
 // mintKeyToken is shaped like the OAuth token for the app resource: the audience, the scopes the key
@@ -238,28 +221,11 @@ func (a *appMCP) listOrigins(w http.ResponseWriter, r *http.Request) {
 		a.refuseProof(w, r)
 		return
 	}
-	answer := map[string]any{"origins": a.appOrigins}
+	// signin_on_origin says this project's auth server answers as an issuer on each of those origins, so
+	// the MCP may name it there. A server from before it did leaves this out.
+	answer := map[string]any{"origins": a.appOrigins, "signin_on_origin": true}
 	if app, on := a.app(r); on && app.Name != "" {
 		answer["name"] = app.Name
 	}
 	utilities.WriteJSON(w, http.StatusOK, answer)
-}
-
-// appOriginsOf is the normalised, distinct origins of the app resources (path /mcp/v1) in resources.
-func appOriginsOf(resources []string, platform string) []string {
-	out := []string{}
-	seen := map[string]struct{}{platform: {}}
-	for _, raw := range resources {
-		resource, ok := origins.Resource(raw)
-		if !ok || !isAppResource(resource) {
-			continue
-		}
-		origin, _ := origins.Origin(resource)
-		if _, dup := seen[origin]; dup {
-			continue
-		}
-		seen[origin] = struct{}{}
-		out = append(out, origin)
-	}
-	return out
 }

@@ -6,6 +6,7 @@ import (
 	"github.com/lestrrat-go/jwx/v2/jwa"
 	jwk "github.com/lestrrat-go/jwx/v2/jwk"
 	"github.com/supatype/server/internal/auth/models"
+	"github.com/supatype/server/internal/auth/oauthserver"
 	"github.com/supatype/server/internal/conf"
 )
 
@@ -75,8 +76,10 @@ type OpenIDConfigurationResponse struct {
 // Both endpoints return the same comprehensive metadata since OIDC Discovery is a superset of OAuth 2.0 metadata
 func (a *API) WellKnownOpenID(w http.ResponseWriter, r *http.Request) error {
 	w.Header().Set("Cache-Control", "public, max-age=600")
+	// The document names the host it was asked on, so a shared cache must not answer one host with another's.
+	w.Header().Add("Vary", "X-Forwarded-Host")
 
-	return sendJSON(w, http.StatusOK, buildOpenIDConfiguration(a.config))
+	return sendJSON(w, http.StatusOK, buildOpenIDConfiguration(a.config, oauthserver.IssuerFor(a.config, r)))
 }
 
 // discoveryScopes lists the scopes the server will grant. openid is left out when ID tokens cannot
@@ -96,9 +99,9 @@ func discoveryScopes(canSignIDTokens bool) []string {
 	return scopes
 }
 
-// buildOpenIDConfiguration builds the discovery document for a configuration.
-func buildOpenIDConfiguration(config *conf.GlobalConfiguration) OpenIDConfigurationResponse {
-	issuer := config.JWT.Issuer
+// buildOpenIDConfiguration builds the discovery document of issuer for a configuration.
+func buildOpenIDConfiguration(config *conf.GlobalConfiguration, issuer string) OpenIDConfigurationResponse {
+	asWritten := issuer
 
 	// Ensure issuer doesn't end with a slash to avoid double slashes in URLs
 	for len(issuer) > 0 && issuer[len(issuer)-1] == '/' {
@@ -116,7 +119,7 @@ func buildOpenIDConfiguration(config *conf.GlobalConfiguration) OpenIDConfigurat
 	}
 
 	response := OpenIDConfigurationResponse{
-		Issuer:                config.JWT.Issuer,
+		Issuer:                asWritten,
 		AuthorizationEndpoint: issuer + "/oauth/authorize",
 		TokenEndpoint:         issuer + "/oauth/token",
 		JWKSURL:               issuer + "/.well-known/jwks.json",

@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -63,5 +64,28 @@ func TestTheAppListenerServesThePublicValues(t *testing.T) {
 	rec := appRequest(h, http.MethodGet, publicenv.JSONPath)
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"env":{"MAPS_KEY":"m1"}`) {
 		t.Errorf("%s: %d %q", publicenv.JSONPath, rec.Code, rec.Body.String())
+	}
+}
+
+// A page on the project's custom domain is told to call that domain, on both listeners. Any other host
+// gets the deployment's own address, whatever it claims to be.
+func TestPublicEnvNamesTheCustomDomainAPageIsOn(t *testing.T) {
+	const custom = "https://app.acme.test"
+	cfg := managedAppConfig()
+	cfg.AnonKey = publicEnvAnon
+	hosts := WithAppMCPHosts([]string{publicEnvURL + "/mcp/v1", custom + "/mcp/v1"})
+	manifest := WithManifestFor(func(*http.Request) *proxy.RouteManifest { return &proxy.RouteManifest{Schema: "public"} })
+	app := NewAppHandler(&cfg, siteStub(), manifest, WithAPIExternalURL(publicEnvURL), hosts)
+	api := buildPublicEnv(&Deps{Config: &cfg, APIExternalURL: publicEnvURL, MCPHosts: []string{custom + "/mcp/v1"}})
+	for name, h := range map[string]http.Handler{"app listener": app, "api": api} {
+		for host, want := range map[string]string{"app.acme.test": custom, "evil.test": publicEnvURL, "": publicEnvURL} {
+			req := httptest.NewRequest(http.MethodGet, publicenv.ScriptPath, nil)
+			req.Header.Set("X-Forwarded-Host", host)
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			if !strings.Contains(rec.Body.String(), `"url":"`+want+`"`) {
+				t.Errorf("%s, page on %q: %q, want url %s", name, host, rec.Body.String(), want)
+			}
+		}
 	}
 }

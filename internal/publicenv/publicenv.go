@@ -10,6 +10,7 @@
 package publicenv
 
 import (
+	"cmp"
 	"encoding/base64"
 	"encoding/json"
 	"maps"
@@ -73,34 +74,37 @@ func PublicURL(supatypeURL, apiExternalURL string) string {
 // about why it failed: the reason in the script is the only way the client can
 // name the fault on its first call.
 func Handler(v Values) http.Handler {
-	return HandlerWith(v, nil)
+	return HandlerWith(v, nil, nil)
 }
 
-// rendered is both bodies for one set of the site's public values.
+// rendered is both bodies for one address and one set of the site's public values.
 type rendered struct {
+	url    string
 	values map[string]string
 	doc    []byte
 	script []byte
 }
 
-// render makes the JSON document and the script for v with the site's values env. json.Marshal
+// render makes the JSON document and the script for v at url with the site's values env. json.Marshal
 // escapes <, >, & and U+2028/U+2029, so the literal cannot close the script element or end the
 // statement early. A struct of strings and a map of strings cannot fail to marshal.
-func render(v Values, env map[string]string) rendered {
-	v.Env = env
+func render(v Values, url string, env map[string]string) rendered {
+	v.URL, v.Env = url, env
 	doc, _ := json.Marshal(v)
-	return rendered{values: maps.Clone(env), doc: doc, script: scriptOf(doc)}
+	return rendered{url: url, values: maps.Clone(env), doc: doc, script: scriptOf(doc)}
 }
 
 // HandlerWith is Handler with the site's public values read from env on every request, so a change
 // to them reaches the next page load with no restart. env may be nil, and may return nothing. A
-// misconfigured deployment serves none of them: the fault is the whole answer. The bodies are made
-// again only when the values differ from the ones last made, not on every request.
-func HandlerWith(v Values, env func(*http.Request) map[string]string) http.Handler {
+// misconfigured deployment serves none of them: the fault is the whole answer. address, which may also
+// be nil, is the project's own custom domain a request arrived on, or "": a page there is given that
+// domain instead of v.URL. The bodies are made again only when the address or the values differ from the
+// ones last made, not on every request.
+func HandlerWith(v Values, env func(*http.Request) map[string]string, address func(*http.Request) string) http.Handler {
 	v.URL = strings.TrimSpace(v.URL)
 	v.AnonKey = strings.TrimSpace(v.AnonKey)
 	problem := misconfiguration(v)
-	fixed := render(v, nil)
+	fixed := render(v, v.URL, nil)
 	if problem != "" {
 		reason, _ := json.Marshal(struct {
 			Error string `json:"error"`
@@ -110,14 +114,20 @@ func HandlerWith(v Values, env func(*http.Request) map[string]string) http.Handl
 	var last atomic.Pointer[rendered]
 	last.Store(&fixed)
 	bodies := func(r *http.Request) *rendered {
-		if env == nil || problem != "" {
+		if problem != "" {
 			return &fixed
 		}
-		values := env(r)
-		if cur := last.Load(); maps.Equal(cur.values, values) {
+		url, values := v.URL, map[string]string(nil)
+		if env != nil {
+			values = env(r)
+		}
+		if address != nil {
+			url = cmp.Or(address(r), url)
+		}
+		if cur := last.Load(); cur.url == url && maps.Equal(cur.values, values) {
 			return cur
 		}
-		next := render(v, values)
+		next := render(v, url, values)
 		last.Store(&next)
 		return &next
 	}

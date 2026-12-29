@@ -102,6 +102,7 @@ func (s *Server) OAuthServerAuthorize(w http.ResponseWriter, r *http.Request) er
 	ctx := r.Context()
 	db := s.db.WithContext(ctx)
 	config := s.config
+	issuer := IssuerFor(config, r)
 
 	query := r.URL.Query()
 
@@ -143,12 +144,12 @@ func (s *Server) OAuthServerAuthorize(w http.ResponseWriter, r *http.Request) er
 		if errors.As(err, &authzErr) {
 			errorCode = authzErr.code
 		}
-		errorRedirectURL := s.buildErrorRedirectURL(params.RedirectURI, errorCode, err.Error(), params.State)
+		errorRedirectURL := buildErrorRedirectURL(params.RedirectURI, errorCode, err.Error(), params.State, issuer)
 		http.Redirect(w, r, errorRedirectURL, http.StatusFound)
 		return nil
 	}
 	if err := checkClientMayUseResource(client, params.Resource, config.OAuthServer.DynamicRegistrationResources); err != nil {
-		errorRedirectURL := s.buildErrorRedirectURL(params.RedirectURI, oAuth2ErrorUnauthorizedClient, err.Error(), params.State)
+		errorRedirectURL := buildErrorRedirectURL(params.RedirectURI, oAuth2ErrorUnauthorizedClient, err.Error(), params.State, issuer)
 		http.Redirect(w, r, errorRedirectURL, http.StatusFound)
 		return nil
 	}
@@ -164,11 +165,12 @@ func (s *Server) OAuthServerAuthorize(w http.ResponseWriter, r *http.Request) er
 		CodeChallengeMethod: params.CodeChallengeMethod,
 		TTL:                 config.OAuthServer.AuthorizationTTL,
 		Nonce:               params.Nonce,
+		Issuer:              customIssuer(config, issuer),
 	})
 
 	if err := models.CreateOAuthServerAuthorization(db, authorization); err != nil {
 		// Error creating authorization - redirect with server_error
-		errorRedirectURL := s.buildErrorRedirectURL(params.RedirectURI, oAuth2ErrorServerError, "error creating authorization", params.State)
+		errorRedirectURL := buildErrorRedirectURL(params.RedirectURI, oAuth2ErrorServerError, "error creating authorization", params.State, issuer)
 		http.Redirect(w, r, errorRedirectURL, http.StatusFound)
 		return nil
 	}
@@ -179,7 +181,7 @@ func (s *Server) OAuthServerAuthorize(w http.ResponseWriter, r *http.Request) er
 	// Redirect to authorization path with authorization_id
 	if !s.hasAuthorizationPage(params.Resource) {
 		// OAuth authorization path not configured - redirect with server_error
-		errorRedirectURL := s.buildErrorRedirectURL(params.RedirectURI, oAuth2ErrorServerError, "oauth authorization path not configured", params.State)
+		errorRedirectURL := buildErrorRedirectURL(params.RedirectURI, oAuth2ErrorServerError, "oauth authorization path not configured", params.State, issuer)
 		http.Redirect(w, r, errorRedirectURL, http.StatusFound)
 		return nil
 	}
@@ -367,7 +369,7 @@ func (s *Server) OAuthServerConsent(w http.ResponseWriter, r *http.Request) erro
 			if authorization.State != nil {
 				state = *authorization.State
 			}
-			redirectURL = s.buildErrorRedirectURL(authorization.RedirectURI, oAuth2ErrorAccessDenied, "User denied the request", state)
+			redirectURL = buildErrorRedirectURL(authorization.RedirectURI, oAuth2ErrorAccessDenied, "User denied the request", state, s.issuerOf(authorization))
 
 			observability.LogEntrySetField(r, "oauth_consent_action", string(OAuthServerConsentActionDeny))
 		}
@@ -613,13 +615,13 @@ func (s *Server) buildSuccessRedirectURL(authorization *models.OAuthServerAuthor
 	if authorization.State != nil && *authorization.State != "" {
 		q.Set("state", *authorization.State)
 	}
-	s.setIssuer(q)
+	setIssuer(q, s.issuerOf(authorization))
 	u.RawQuery = q.Encode()
 	return u.String()
 }
 
 // buildErrorRedirectURL builds an error redirect URL with the given parameters
-func (s *Server) buildErrorRedirectURL(redirectURI, errorCode, errorDescription, state string) string {
+func buildErrorRedirectURL(redirectURI, errorCode, errorDescription, state, issuer string) string {
 	u, _ := url.Parse(redirectURI)
 	q := u.Query()
 	q.Set("error", errorCode)
@@ -627,17 +629,17 @@ func (s *Server) buildErrorRedirectURL(redirectURI, errorCode, errorDescription,
 	if state != "" {
 		q.Set("state", state)
 	}
-	s.setIssuer(q)
+	setIssuer(q, issuer)
 	u.RawQuery = q.Encode()
 	return u.String()
 }
 
 // setIssuer adds the iss parameter RFC 9207 asks of every authorization response redirected to a client:
-// the issuer that made it, the same value as the token iss claim and the metadata issuer. Nothing is
-// added when no issuer is configured.
-func (s *Server) setIssuer(q url.Values) {
-	if s.config.JWT.Issuer != "" {
-		q.Set("iss", s.config.JWT.Issuer)
+// the issuer that made it, the same value as the metadata issuer the client read. Nothing is added when
+// there is no issuer.
+func setIssuer(q url.Values, issuer string) {
+	if issuer != "" {
+		q.Set("iss", issuer)
 	}
 }
 

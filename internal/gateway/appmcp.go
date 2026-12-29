@@ -17,6 +17,7 @@ import (
 	"github.com/sirupsen/logrus"
 	"github.com/supatype/server/internal/apiconfig"
 	"github.com/supatype/server/internal/config"
+	"github.com/supatype/server/internal/customhost"
 	"github.com/supatype/server/internal/jwtsecret"
 	"github.com/supatype/server/internal/mcpproof"
 	"github.com/supatype/server/internal/modes"
@@ -97,7 +98,7 @@ func newAppMCP(d *Deps) *appMCP {
 		proofKey:    d.Config.MCPGatewayKey.Reveal(),
 		replay:      mcpproof.NewReplayCache(0),
 		origins:     origins.Set(d.MCPHosts, issuerOrigin(d.MCPIssuer)),
-		appOrigins:  appOriginsOf(d.MCPHosts, issuerOrigin(d.MCPIssuer)),
+		appOrigins:  customhost.Origins(d.MCPHosts, d.MCPIssuer),
 		manifestFor: d.ManifestFor,
 		restSchema:  d.RestSchema,
 		sessions:    d.Studio.SessionCheck,

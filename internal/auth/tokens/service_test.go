@@ -871,6 +871,20 @@ func (ts *IDTokenTestSuite) TestIDTokenWithAllScopes() {
 	require.NotNil(ts.T(), claims["phone_number_verified"], "phone_number_verified claim should be present with phone scope")
 }
 
+// An ID token names the issuer the client signed in at, else the project's own.
+func (ts *IDTokenTestSuite) TestIDTokenIssuer() {
+	srv := NewService(ts.Config, &panicHookManager{})
+	for given, want := range map[string]string{"https://app.acme.test/auth/v1": "https://app.acme.test/auth/v1", "": ts.Config.JWT.Issuer} {
+		idToken, err := srv.GenerateIDToken(GenerateIDTokenParams{
+			User: ts.User, ClientID: uuid.Must(uuid.NewV4()), Scopes: []string{models.ScopeOpenID}, Issuer: given,
+		})
+		require.NoError(ts.T(), err)
+		claims, err := parseIDTokenClaims(idToken, ts.Config)
+		require.NoError(ts.T(), err)
+		require.Equal(ts.T(), want, claims["iss"])
+	}
+}
+
 func (ts *IDTokenTestSuite) TestIDTokenWithOnlyOpenIDScope() {
 	srv := NewService(ts.Config, &panicHookManager{})
 

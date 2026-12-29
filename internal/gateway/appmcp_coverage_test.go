@@ -3,6 +3,7 @@ package gateway
 import (
 	"context"
 	"errors"
+	"github.com/supatype/server/internal/customhost"
 	"github.com/supatype/server/internal/jwtsecret"
 	"net/http"
 	"net/http/httptest"
@@ -243,17 +244,17 @@ func TestIsAppResourceNeedsTheAppPathAndASafeScheme(t *testing.T) {
 		"http://[bad/mcp/v1":               false,
 	}
 	for in, want := range cases {
-		if got := isAppResource(in); got != want {
+		if got := customhost.IsAppResource(in); got != want {
 			t.Errorf("isAppResource(%q) = %v, want %v", in, got, want)
 		}
 	}
 }
 
 func TestAppOriginsAreListedOncePerOriginAndNeverTheIssuers(t *testing.T) {
-	got := appOriginsOf([]string{
+	got := customhost.Origins([]string{
 		"https://app.acme.test/mcp/v1", "https://APP.acme.test:443/mcp/v1/", "https://proj.example/mcp/v1",
 		"https://other.test/mcp", "junk",
-	}, "https://proj.example")
+	}, "https://proj.example/auth/v1")
 	if len(got) != 1 || got[0] != "https://app.acme.test" {
 		t.Fatalf("origins = %v, want only app.acme.test once", got)
 	}

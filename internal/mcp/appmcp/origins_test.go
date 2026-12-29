@@ -117,3 +117,36 @@ func TestAPlatformHostRequestNeverAsksForHosts(t *testing.T) {
 		t.Fatalf("origins asked %d times on the platform host, want only the name read", n)
 	}
 }
+
+func signInServersOf(t *testing.T, h http.Handler, host string) []string {
+	t.Helper()
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, onHost(host, MetadataPath))
+	var doc struct {
+		AuthorizationServers []string `json:"authorization_servers"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &doc); err != nil {
+		t.Fatalf("status %d: %v", rec.Code, err)
+	}
+	return doc.AuthorizationServers
+}
+
+// A client on a custom domain signs in there, once the project's server answers as an issuer on it. A
+// server that does not say so yet would name another issuer in its own document, which clients refuse.
+func TestMetadataSendsAClientToSignInOnItsOwnDomain(t *testing.T) {
+	const listed = `{"origins":["https://` + customDomain + `"]`
+	for _, tc := range []struct{ name, origins, host, want string }{
+		{"on the custom domain", listed + `,"signin_on_origin":true}`, customDomain, "https://" + customDomain + "/auth/v1"},
+		{"with an older project server", listed + `}`, customDomain, testOrigin + "/auth/v1"},
+		{"on the platform host", listed + `,"signin_on_origin":true}`, "proj1.example.test", testOrigin + "/auth/v1"},
+		{"on a host that is not the project's", listed + `,"signin_on_origin":true}`, "evil.test", testOrigin + "/auth/v1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g, h := headerRig(t)
+			g.origins = tc.origins
+			if got := signInServersOf(t, h, tc.host); len(got) != 1 || got[0] != tc.want {
+				t.Fatalf("authorization_servers = %v, want %s", got, tc.want)
+			}
+		})
+	}
+}

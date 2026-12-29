@@ -136,6 +136,7 @@ type GenerateIDTokenParams struct {
 	Nonce    string     // OIDC nonce from authorization request (optional)
 	AuthTime *time.Time // Time when authentication occurred (optional, uses user.LastSignInAt if not provided)
 	Scopes   []string   // OAuth scopes granted (used to filter claims)
+	Issuer   string     // Issuer the client signed in at (optional, uses the project's own if not provided)
 }
 
 // RefreshTokenGrantParams contains parameters for refresh token grant
@@ -795,6 +796,11 @@ func (s *Service) GenerateIDToken(params GenerateIDTokenParams) (string, error) 
 		authTime = s.now() // Fallback to current time
 	}
 
+	issuer := params.Issuer
+	if issuer == "" {
+		issuer = config.JWT.Issuer
+	}
+
 	issuedAt := s.now().UTC()
 	// ID tokens typically expire in 1 hour (3600 seconds) per OIDC spec
 	expiresAt := issuedAt.Add(time.Hour)
@@ -807,7 +813,7 @@ func (s *Service) GenerateIDToken(params GenerateIDTokenParams) (string, error) 
 			Audience:  jwt.ClaimStrings{params.ClientID.String()},
 			IssuedAt:  jwt.NewNumericDate(issuedAt),
 			ExpiresAt: jwt.NewNumericDate(expiresAt),
-			Issuer:    config.JWT.Issuer,
+			Issuer:    issuer,
 		},
 		AuthTime: authTime.Unix(),
 		ClientID: params.ClientID.String(),

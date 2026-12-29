@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.36.0](https://github.com/supatype/server/compare/v2.35.1...v2.36.0) (2026-12-29)
+
+
+### Features
+
+* **storage:** require an opt-in for the deprecated local filesystem store ([#279](https://github.com/supatype/server/issues/279)) ([fb6c4f1](https://github.com/supatype/server/commit/fb6c4f1a8d22d3dc4c9f485732d3b6328256f8a7))
+
 ## [2.35.1](https://github.com/supatype/server/compare/v2.35.0...v2.35.1) (2026-12-29)
 
 

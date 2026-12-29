@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/supatype/server/internal/authheader"
 	"github.com/supatype/server/internal/jwtsecret"
 )
 
@@ -125,10 +126,21 @@ func claimsFingerprint(claims map[string]any) (string, bool) {
 }
 
 func bearerOrAPIKey(req *http.Request) string {
-	if auth := strings.TrimSpace(req.Header.Get("Authorization")); strings.HasPrefix(auth, "Bearer ") {
-		return strings.TrimSpace(strings.TrimPrefix(auth, "Bearer "))
+	if token := authheader.Bearer(req.Header.Get("Authorization")); token != "" {
+		return token
 	}
 	return strings.TrimSpace(req.Header.Get("apikey"))
+}
+
+// sharedScopeRoles are the token roles whose answers may fill a shared entry.
+// Any other role may read past the rules that made the table shareable.
+var sharedScopeRoles = map[string]bool{"": true, "anon": true, "authenticated": true}
+
+// elevatedCaller reports whether the request presents such a role. The claims
+// are read unverified on purpose: the answer can only narrow the cache scope.
+func elevatedCaller(req *http.Request) bool {
+	claims := parseJWTClaims(bearerOrAPIKey(req))
+	return claims != nil && !sharedScopeRoles[claims.Role]
 }
 
 // parseVerifiedJWT returns the claims of a token whose signature is valid under

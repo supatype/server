@@ -2,18 +2,18 @@ package modelhooks
 
 import (
 	"net/http"
-	"strings"
 
 	"github.com/golang-jwt/jwt/v5"
 
+	"github.com/supatype/server/internal/authheader"
 	"github.com/supatype/server/internal/jwtsecret"
 )
 
 // ClaimsFromBearer builds a ClaimsFunc that reads the caller from the request's bearer token.
 //
 // Verified with the same secret PostgREST validates against, so a hook is never told about an
-// identity the database will not honour. On any failure — no token, a bad signature, the project's
-// anon key rather than a user token — the hook sees `null`, which is what "an anonymous caller"
+// identity the database will not honour. On any failure (no token, a bad signature, the project's
+// anon key rather than a user token) the hook sees `null`, which is what "an anonymous caller"
 // means. Guessing would be worse than saying nothing: a hook that trusts `user.sub` to decide
 // something should be handed a verified subject or none at all.
 //
@@ -54,9 +54,5 @@ func ClaimsFromBearer(secrets jwtsecret.Set) ClaimsFunc {
 }
 
 func bearerToken(req *http.Request) string {
-	header := req.Header.Get("Authorization")
-	if len(header) < 7 || !strings.EqualFold(header[:7], "bearer ") {
-		return ""
-	}
-	return strings.TrimSpace(header[7:])
+	return authheader.Bearer(req.Header.Get("Authorization"))
 }

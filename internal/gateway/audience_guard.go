@@ -9,6 +9,7 @@ import (
 	"time"
 
 	jwt "github.com/golang-jwt/jwt/v5"
+	"github.com/supatype/server/internal/authheader"
 	"github.com/supatype/server/internal/jwtsecret"
 	"github.com/supatype/server/internal/mcpproof"
 	"github.com/supatype/server/internal/modes"
@@ -272,11 +273,7 @@ func refusedProof(w http.ResponseWriter, r *http.Request, version int) {
 }
 
 func bearerToken(r *http.Request) string {
-	auth := strings.TrimSpace(r.Header.Get("Authorization"))
-	if len(auth) <= 7 || !strings.EqualFold(auth[:7], "bearer ") {
-		return ""
-	}
-	return strings.TrimSpace(auth[7:])
+	return authheader.Bearer(r.Header.Get("Authorization"))
 }
 
 func refuseAudience(w http.ResponseWriter) {

@@ -273,36 +273,42 @@ func (d Deps) publicScope(req *http.Request, table string, tableAllowsPublic boo
 		logrus.WithField("table", table).Debug("restcache: public flag ignored: allow_public is false")
 		return false
 	}
-	if !d.publicScopeSafe(req.Context(), table) {
+	if elevatedCaller(req) {
+		logrus.WithField("table", table).Debug("restcache: public flag ignored: elevated caller")
+		return false
+	}
+	if !d.publicScopeSafe(req, table) {
 		logrus.WithField("table", table).
-			Warn("restcache: allow_public ignored: this table's read rule depends on the caller, " +
+			Warn("restcache: allow_public ignored: a table this request reads depends on the caller, " +
 				"so a shared cache entry would serve one caller's rows to another")
 		return false
 	}
 	return true
 }
 
-// publicScopeSafe reports whether responses for a table may share one entry.
+// publicScopeSafe reports whether a response may share one entry: every table it
+// reads, the path's and each embedded one, must answer all callers alike.
 //
 // Fails safe: when the classification cannot be read at all, no table is
 // treated as publicly cacheable. "We could not check" is not a reason to start
 // sharing responses between users.
-func (d Deps) publicScopeSafe(ctx context.Context, table string) bool {
+func (d Deps) publicScopeSafe(req *http.Request, table string) bool {
 	if d.IdentityScoped == nil {
 		return false
 	}
-	tables, ok := d.IdentityScoped(ctx)
-	if !ok {
+	embedded, readable := EmbeddedTables(req.URL.RawQuery)
+	tables, ok := d.IdentityScoped(req.Context())
+	if !readable || !ok {
 		return false
 	}
-	identityDependent, known := tables[table]
-	if !known {
-		// A table the schema does not describe (a view, or something created
-		// outside the schema). Its rules are unknown, so it does not get shared
-		// caching.
-		return false
+	for _, name := range append(embedded, table) {
+		// An unknown table (a view, or something created outside the schema) has
+		// unknown rules, so it does not get shared caching.
+		if identityDependent, known := tables[name]; !known || identityDependent {
+			return false
+		}
 	}
-	return !identityDependent
+	return true
 }
 
 // serveAndStore runs the upstream, relays its answer, and caches it if it may

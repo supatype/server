@@ -118,9 +118,32 @@ func identityScopedTablesFromAST(raw []byte) (map[string]bool, error) {
 		// A tenanted model is caller-dependent even when its read rule is public
 		// or absent, because tenant policy scopes the rows the rule can see.
 		tables[table] = modelIsTenanted(m.Options.Tenanted) ||
-			IsIdentityDependent(m.Annotations.Platform.Access["read"])
+			IsIdentityDependent(m.Annotations.Platform.Access["read"]) ||
+			hasRestrictedField(m.Annotations.Platform.Access["fields"])
 	}
 	return tables, nil
+}
+
+// hasRestrictedField reports whether any column has a read rule other than
+// public. Such a column is masked for some callers and not for others (a private
+// one is still read by roles that bypass masking), so the table's responses
+// differ by caller. Unreadable field rules count as restricted.
+func hasRestrictedField(raw json.RawMessage) bool {
+	if len(raw) == 0 {
+		return false
+	}
+	var fields map[string]struct {
+		Read json.RawMessage `json:"read"`
+	}
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return true
+	}
+	for _, field := range fields {
+		if len(field.Read) > 0 && !isPublicRule(field.Read) {
+			return true
+		}
+	}
+	return false
 }
 
 // modelIsTenanted reads a model's options.tenanted. An absent, null or false

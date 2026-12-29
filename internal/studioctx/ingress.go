@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"strings"
+
+	"github.com/supatype/server/internal/authheader"
 )
 
 // RefuseForgedClaim answers 401 to a request that carries a reserved claim and
@@ -35,8 +37,8 @@ func requestCarriesReservedClaim(req *http.Request) bool {
 // PresentedTokens is every value in the request that could be a bearer token.
 func PresentedTokens(req *http.Request) []string {
 	tokens := []string{strings.TrimSpace(req.Header.Get("apikey"))}
-	if auth := strings.TrimSpace(req.Header.Get("Authorization")); len(auth) > 7 && strings.EqualFold(auth[:7], "bearer ") {
-		tokens = append(tokens, strings.TrimSpace(auth[7:]))
+	if token := authheader.Bearer(req.Header.Get("Authorization")); token != "" {
+		tokens = append(tokens, token)
 	}
 	for _, values := range req.URL.Query() {
 		tokens = append(tokens, values...)

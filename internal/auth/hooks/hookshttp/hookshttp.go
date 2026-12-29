@@ -273,10 +273,24 @@ func (o *Dispatcher) runHTTPHook(
 		"Service currently unavailable due to hook")
 }
 
+// testTransportOverride is set only by AllowDefaultTransportForTest so tests in
+// other packages can intercept hook calls with http.DefaultTransport.
+var testTransportOverride func() http.RoundTripper
+
+// AllowDefaultTransportForTest routes hook requests through http.DefaultTransport
+// so tests outside this package can intercept them (for example with gock).
+// Production code never calls it.
+func AllowDefaultTransportForTest() {
+	testTransportOverride = func() http.RoundTripper { return http.DefaultTransport }
+}
+
 // transportFor picks the guarded transport for a hook URL. Plain http is only
 // allowed for the explicit local hosts that configuration permits, and those
 // hosts can only connect to loopback or private addresses.
 func (o *Dispatcher) transportFor(requestURL string) http.RoundTripper {
+	if testTransportOverride != nil {
+		return testTransportOverride()
+	}
 	parsed, err := url.Parse(requestURL)
 	if err == nil && strings.EqualFold(parsed.Scheme, "http") {
 		if !isAllowedLocalHTTPHost(parsed.Hostname()) {

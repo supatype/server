@@ -10,6 +10,7 @@ import (
 	"github.com/coreos/go-oidc/v3/oidc"
 	"github.com/supatype/server/internal/cimd"
 	"github.com/supatype/server/internal/utilities"
+	"golang.org/x/oauth2"
 )
 
 // maxProviderResponseBytes caps every response from an identity provider.
@@ -34,7 +35,19 @@ func newProviderHTTPClient(timeout time.Duration) *http.Client {
 }
 
 func withProviderClient(ctx context.Context, timeout time.Duration) context.Context {
+	// A caller that supplied its own client (tests, or a caller with a special
+	// network path) keeps it; otherwise install the guarded client.
+	if ctx.Value(oauth2.HTTPClient) != nil {
+		return ctx
+	}
 	return oidc.ClientContext(ctx, newProviderHTTPClient(timeout))
+}
+
+// SetTransportForTest replaces the provider HTTP transport. Tests outside this
+// package use it so httptest servers on loopback remain reachable; production
+// never calls it.
+func SetTransportForTest(rt http.RoundTripper) {
+	newProviderTransport = func(time.Duration) http.RoundTripper { return rt }
 }
 
 // providerTransport enforces https and a public address for every request,

@@ -116,7 +116,7 @@ func DetermineAccountLinking(tx *storage.Connection, config *conf.GlobalConfigur
 	// candidateEmail lowercases it.
 	var primaryEmail string
 	for _, email := range emails {
-		if email.Verified || (config.Mailer.Autoconfirm && !email.IgnoresAutoconfirm) {
+		if email.IsTrusted(config.Mailer.Autoconfirm) {
 			verifiedEmails = append(verifiedEmails, strings.ToLower(email.Email))
 		}
 		if email.Primary {

@@ -129,9 +129,15 @@ type Email struct {
 	Verified bool
 	Primary  bool
 
-	// IgnoresAutoconfirm keeps an unverified email from linking to an existing
-	// account even when the project confirms emails automatically.
+	// IgnoresAutoconfirm keeps an unverified email unconfirmed, and from linking
+	// to an existing account, even when the project confirms emails automatically.
 	IgnoresAutoconfirm bool
+}
+
+// IsTrusted reports whether the email can be used as the person's own without
+// a confirmation email. autoconfirm is the project's setting.
+func (e Email) IsTrusted(autoconfirm bool) bool {
+	return e.Verified || (autoconfirm && !e.IgnoresAutoconfirm)
 }
 
 // UserProvidedData is a struct that contains the user's data returned from the oauth provider

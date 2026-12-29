@@ -281,40 +281,50 @@ func (ts *ExternalTestSuite) azureIdentityOwner(user string) (*url.URL, *models.
 	return u, owner
 }
 
-// refusesUnverifiedAzureLink signs in with an email Microsoft did not vouch for, that another account
-// already has. It checks the login stayed off that account and hands the redirect to check.
-func (ts *ExternalTestSuite) refusesUnverifiedAzureLink(autoconfirm bool, check func(u *url.URL)) {
-	for desc, user := range map[string]string{
-		"xms_edov missing": azureUserNoEdov,
-		"xms_edov false":   azureUserUnverified,
-	} {
-		ts.Run(desc, func() {
-			ts.SetupTest()
-			ts.Config.Mailer.Autoconfirm = autoconfirm
-			existing, err := ts.createUser("azuretestid", "azure@example.com", "Azure Test", "", "")
-			ts.Require().NoError(err)
-
-			u, owner := ts.azureIdentityOwner(user)
-
-			ts.NotEqual(existing.ID, owner.ID)
-			ts.Empty(owner.GetEmail())
-			check(u)
-		})
+// eachUnverifiedAzureLogin runs test for every token whose email Microsoft did not vouch for, with
+// auto-confirm off and on. Auto-confirm trusts what other providers send, but a Microsoft tenant can put
+// any address in the email claim, so it makes no difference here.
+func (ts *ExternalTestSuite) eachUnverifiedAzureLogin(test func(user string)) {
+	for _, autoconfirm := range []bool{false, true} {
+		for desc, user := range map[string]string{
+			"xms_edov missing": azureUserNoEdov,
+			"xms_edov false":   azureUserUnverified,
+		} {
+			ts.Run(fmt.Sprintf("%s, autoconfirm %t", desc, autoconfirm), func() {
+				ts.SetupTest()
+				ts.Config.Mailer.Autoconfirm = autoconfirm
+				test(user)
+			})
+		}
 	}
 }
 
+func (ts *ExternalTestSuite) assertNeedsVerification(u *url.URL) {
+	ts.Equal("provider_email_needs_verification", u.Query().Get("error_code"))
+	ts.NotContains(u.Fragment, "access_token")
+}
+
 func (ts *ExternalTestSuite) TestExternalAzureUnverifiedEmailIsNotLinked() {
-	ts.refusesUnverifiedAzureLink(false, func(u *url.URL) {
-		ts.Equal("provider_email_needs_verification", u.Query().Get("error_code"))
-		ts.NotContains(u.Fragment, "access_token")
+	ts.eachUnverifiedAzureLogin(func(user string) {
+		existing, err := ts.createUser("azuretestid", "azure@example.com", "Azure Test", "", "")
+		ts.Require().NoError(err)
+
+		u, owner := ts.azureIdentityOwner(user)
+
+		ts.NotEqual(existing.ID, owner.ID)
+		ts.Empty(owner.GetEmail())
+		ts.assertNeedsVerification(u)
 	})
 }
 
-// Auto-confirm trusts what other providers send, but a Microsoft tenant can put any address in the
-// email claim, so an unverified one never opens the account that has it.
-func (ts *ExternalTestSuite) TestExternalAzureUnverifiedEmailIsNotLinkedWithAutoconfirm() {
-	ts.refusesUnverifiedAzureLink(true, func(u *url.URL) {
-		ts.Contains(u.Fragment, "access_token")
+func (ts *ExternalTestSuite) TestExternalAzureUnverifiedSignupMustConfirm() {
+	ts.eachUnverifiedAzureLogin(func(user string) {
+		u, owner := ts.azureIdentityOwner(user)
+
+		ts.Equal("azure@example.com", owner.GetEmail())
+		ts.False(owner.IsConfirmed())
+		ts.NotNil(owner.ConfirmationSentAt)
+		ts.assertNeedsVerification(u)
 	})
 }
 

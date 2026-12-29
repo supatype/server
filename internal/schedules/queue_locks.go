@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/supatype/server/internal/pgdial"
 )
 
 // lockPrefix starts the name each queue's advisory lock is keyed by.
@@ -29,7 +30,7 @@ type PgQueueLocks struct {
 
 // NewPgQueueLocks locks on dsn. It does not connect until a lock is asked for.
 func NewPgQueueLocks(dsn string) (*PgQueueLocks, error) {
-	cfg, err := pgx.ParseConfig(dsn)
+	cfg, err := pgdial.ParseConfig(dsn)
 	if err != nil {
 		return nil, err
 	}

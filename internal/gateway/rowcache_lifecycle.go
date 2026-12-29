@@ -4,12 +4,12 @@ import (
 	"context"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/sirupsen/logrus"
 	"github.com/supatype/server/internal/apiconfig"
 	"github.com/supatype/server/internal/config"
 	"github.com/supatype/server/internal/data"
 	"github.com/supatype/server/internal/data/keyspace"
+	"github.com/supatype/server/internal/pgdial"
 	"github.com/supatype/server/internal/rowcache"
 	"github.com/supatype/server/internal/rowcachelife"
 	"github.com/supatype/server/internal/tablefeed"
@@ -65,7 +65,7 @@ func databaseName(cfg *config.Config) string {
 	if dsn == "" {
 		return ""
 	}
-	pc, err := pgx.ParseConfig(dsn)
+	pc, err := pgdial.ParseConfig(dsn)
 	if err != nil {
 		logrus.WithError(err).Warn("serve: the SQL connection string could not be read, so the response cache has no table-change feed")
 		return ""

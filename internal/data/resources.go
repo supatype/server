@@ -23,6 +23,7 @@ import (
 	"github.com/sirupsen/logrus"
 	"github.com/supatype/server/internal/config"
 	"github.com/supatype/server/internal/data/keyspace"
+	"github.com/supatype/server/internal/pgdial"
 	"github.com/supatype/server/internal/txwrite"
 )
 
@@ -243,7 +244,7 @@ func (r *Resources) openPool(ctx context.Context, dsn string) (*pgxpool.Pool, er
 // attempted, since pgxpool connects lazily, so a database that is slow to come
 // up does not stop the process starting.
 func openAdminPool(_ context.Context, dsn string) (*pgxpool.Pool, error) {
-	poolCfg, err := pgxpool.ParseConfig(dsn)
+	poolCfg, err := pgdial.ParsePoolConfig(dsn)
 	if err != nil {
 		return nil, err
 	}

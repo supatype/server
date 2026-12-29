@@ -7,6 +7,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
 
+	"github.com/supatype/server/internal/pgdial"
 	"github.com/supatype/server/internal/serverdb"
 )
 
@@ -26,7 +27,7 @@ type PgLeader struct {
 // the DSN at once, so one that cannot be read is refused here. Opening does not connect; the first
 // TryAcquire does.
 func NewPgLeader(dsn string) (*PgLeader, error) {
-	cfg, err := pgx.ParseConfig(dsn)
+	cfg, err := pgdial.ParseConfig(dsn)
 	if err != nil {
 		return nil, err
 	}
@@ -35,7 +36,7 @@ func NewPgLeader(dsn string) (*PgLeader, error) {
 
 // NewPgLeaders is the clock's leader and the queues' locks, each on a connection of its own on dsn.
 func NewPgLeaders(dsn string) (clock *PgLeader, queues *PgQueueLocks, err error) {
-	cfg, err := pgx.ParseConfig(dsn)
+	cfg, err := pgdial.ParseConfig(dsn)
 	if err != nil {
 		return nil, nil, err
 	}

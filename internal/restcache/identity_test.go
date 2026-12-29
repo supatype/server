@@ -461,3 +461,30 @@ func TestTenantRefIgnoresAnUnverifiedHeader(t *testing.T) {
 		t.Errorf("unverified header on a project gateway: got %q, want proj-1", got)
 	}
 }
+
+// A verified payload cannot carry a value json.Marshal refuses, but the
+// fingerprint helper still reports failure rather than hashing nothing.
+func TestClaimsFingerprintReportsMarshalFailure(t *testing.T) {
+	if _, ok := claimsFingerprint(map[string]any{"bad": make(chan int)}); ok {
+		t.Fatal("claimsFingerprint accepted a value json cannot marshal")
+	}
+}
+
+// A valid JSON payload whose identity claims have the wrong types is not a
+// usable token identity.
+func TestDecodeJWTClaimsRejectsWrongClaimTypes(t *testing.T) {
+	if claims := decodeJWTClaims([]byte(`{"sub":123}`)); claims != nil {
+		t.Fatalf("decodeJWTClaims accepted numeric sub: %+v", claims)
+	}
+}
+
+// A null JSON payload decodes to no claims, like the old struct decode did.
+func TestDecodeJWTClaimsAcceptsNullPayload(t *testing.T) {
+	claims := decodeJWTClaims([]byte("null"))
+	if claims == nil {
+		t.Fatal("decodeJWTClaims rejected a null payload")
+	}
+	if claims.Sub != "" || claims.Role != "" || claims.claims == nil || len(claims.claims) != 0 {
+		t.Fatalf("unexpected claims: %+v", claims)
+	}
+}

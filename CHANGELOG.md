@@ -1,5 +1,18 @@
 # Changelog
 
+## [2.35.0](https://github.com/supatype/server/compare/v2.34.2...v2.35.0) (2026-12-29)
+
+
+### Features
+
+* answer on a custom domain with that domain's own address ([#277](https://github.com/supatype/server/issues/277)) ([d4be885](https://github.com/supatype/server/commit/d4be8853d9e8fbf98e8efa0e1129868619dfa01b))
+
+
+### Bug Fixes
+
+* **auth:** allow local identity providers in dev mode ([#280](https://github.com/supatype/server/issues/280)) ([bf4aee9](https://github.com/supatype/server/commit/bf4aee9263d1e1727456be93fb150aad1d6a1653))
+* **db:** fail Postgres connections to a dead machine in seconds ([#269](https://github.com/supatype/server/issues/269)) ([a25a156](https://github.com/supatype/server/commit/a25a156acf86e1b0792e9e15b5aa6c590d6d0d99))
+
 ## [2.34.2](https://github.com/supatype/server/compare/v2.34.1...v2.34.2) (2026-12-29)
 
 

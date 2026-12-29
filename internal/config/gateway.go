@@ -310,13 +310,20 @@ type Config struct {
 	StorageURL string `envconfig:"SUPATYPE_STORAGE_URL" default:"http://localhost:5000"`
 
 	// StorageProvider controls which storage backend is used.
-	// "local": the built-in filesystem handler (no external service required, dev default).
-	// "":      proxy to StorageURL (production / S3 mode).
+	// "":      proxy to StorageURL, the storage service.
+	// "local": the built-in filesystem store. Deprecated and unsupported; not
+	//          mounted by default. Prefer the storage service.
 	StorageProvider string `envconfig:"STORAGE_PROVIDER"`
 
-	// StoragePath is the root directory for local filesystem storage.
-	// Required when StorageProvider == "local".
+	// StoragePath is the root directory of the built-in filesystem store, read only
+	// when StorageProvider == "local". Deprecated and unsupported; not mounted by
+	// default. Prefer the storage service.
 	StoragePath string `envconfig:"STORAGE_PATH"`
+
+	// StorageAllowLocal opts in to the built-in filesystem store. Off by
+	// default: without it a configured local store is not mounted and /storage/v1
+	// answers 503.
+	StorageAllowLocal bool `envconfig:"STORAGE_ALLOW_LOCAL"`
 
 	// JWTSecret is the HS256 secret used to validate Bearer tokens issued by the auth service.
 	// The same variable the auth service reads for its own JWT configuration:

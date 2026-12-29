@@ -410,7 +410,7 @@ func TestProbeConfigFromStorageMode(t *testing.T) {
 		wantRemote string
 	}{
 		"local with a path": {
-			config.Config{StorageProvider: "local", StoragePath: "/srv/files"}, proxy.RouteManifest{},
+			config.Config{StorageProvider: "local", StoragePath: "/srv/files", StorageAllowLocal: true}, proxy.RouteManifest{},
 			"/srv/files", "",
 		},
 		"local with no path": {

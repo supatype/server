@@ -641,11 +641,10 @@ func TestStorageWithNoUpstream(t *testing.T) {
 	}
 }
 
-// A local store is served from disk rather than proxied, which is what makes
-// storage work out of the box with no MinIO.
+// An opted-in local store is served from disk rather than proxied.
 func TestLocalStorageIsServedFromDisk(t *testing.T) {
 	dir := t.TempDir()
-	cfg := config.Config{Mode: "dev", StorageProvider: "local", StoragePath: dir, JWTSecret: "s"}
+	cfg := config.Config{Mode: "dev", StorageProvider: "local", StoragePath: dir, StorageAllowLocal: true, JWTSecret: "s"}
 	d := depsFor(t, &cfg, &proxy.RouteManifest{Schema: "public"})
 
 	rec := httptest.NewRecorder()

@@ -16,7 +16,7 @@ It can:
 
 - Run Auth (`/auth/v1`) with migrations and background workers.
 - Proxy PostgREST (`/rest/v1`) and GraphQL (`/graphql/v1`).
-- Serve Storage via built-in local filesystem mode or proxy mode (`/storage/v1`).
+- Serve Storage by proxy, or via a deprecated built-in local filesystem mode that needs an opt-in (`/storage/v1`).
 - Proxy Edge Functions to a functions worker or in-process Deno (`/functions/v1`).
 - Expose Functions admin endpoints (`/admin/v1/functions`). With no functions directory set, the list is
   empty and the env routes answer 409.
@@ -186,10 +186,11 @@ SAML single sign-on (the service provider side of `/auth/v1/sso`):
 - An identity provider registered by `metadata_url` must use HTTPS, except when `SUPATYPE_MODE=dev`,
   where `http` is accepted too, for a local test identity provider.
 
-Local storage mode:
+Local storage mode (deprecated):
 
-- `STORAGE_PROVIDER=local`
-- `STORAGE_PATH=<directory>`
+The built-in local filesystem store is deprecated and is not mounted by default. Use the storage
+service file backend instead (set `STORAGE_BACKEND=file` and `STORAGE_FILE_PATH`), or SeaweedFS. To
+keep using the built-in store, set `STORAGE_ALLOW_LOCAL=1`.
 
 ## Migrations
 

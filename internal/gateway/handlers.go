@@ -330,9 +330,9 @@ func rewriteToGraphQLRPC(req *http.Request) *http.Request {
 	return rpc
 }
 
-// buildStorage serves objects from disk when a local store is configured, and
-// otherwise proxies to the storage service. Switched off, it answers every
-// request itself, ahead of both.
+// buildStorage serves objects from disk when a local store is configured and
+// opted in to, and otherwise proxies to the storage service. Switched off, it
+// answers every request itself, ahead of both.
 //
 // Whether it is switched off is asked per request: the route manifest's
 // services.storage, when it says, else SUPATYPE_STORAGE_DISABLED (serviceswitch). Read once at
@@ -357,11 +357,8 @@ func buildStorage(d *Deps) http.Handler {
 // storageServer is what serves /storage/v1 while storage is switched on, given the request's
 // manifest, which buildStorage has already looked up (a lock and a copy per tenant lookup).
 func storageServer(d *Deps) func(http.ResponseWriter, *http.Request, *proxy.RouteManifest) {
-	if d.Config.StorageProvider == "local" && d.Config.StoragePath != "" {
-		logrus.WithField("path", d.Config.StoragePath).
-			Info("mux: local storage handler mounted at /storage/v1")
-		local := objstore.HandlerWithPrevious(d.Config.StoragePath, d.Config.JWTSecret, d.Config.JWTSecretPrevious)
-		return func(w http.ResponseWriter, req *http.Request, _ *proxy.RouteManifest) { local.ServeHTTP(w, req) }
+	if d.Config.LocalStoreConfigured() {
+		return localStorageServer(d)
 	}
 	logrus.Info("mux: Storage proxy mounted at /storage/v1")
 	unreachable := whenUnreachable(storageUnavailable(d.Config.Mode))
@@ -378,6 +375,20 @@ func storageServer(d *Deps) func(http.ResponseWriter, *http.Request, *proxy.Rout
 		}
 		upstreamProxy(u, unreachable).ServeHTTP(safeStorageWriter(w, req), req)
 	}
+}
+
+// localStorageServer is the built-in object store. Deprecated and unsupported; not mounted by
+// default. Prefer the storage service. When it is not mounted, every request is answered as
+// storage being unavailable.
+func localStorageServer(d *Deps) func(http.ResponseWriter, *http.Request, *proxy.RouteManifest) {
+	logrus.WithField("path", d.Config.StoragePath).
+		Warn("the built-in local filesystem store is deprecated and is not mounted by default; set STORAGE_ALLOW_LOCAL=1 to keep it, or use the storage service")
+	if d.Config.LocalStoreRefused() {
+		unavailable := storageUnavailable(d.Config.Mode)
+		return func(w http.ResponseWriter, req *http.Request, _ *proxy.RouteManifest) { unavailable(w, req) }
+	}
+	local := objstore.HandlerWithPrevious(d.Config.StoragePath, d.Config.JWTSecret, d.Config.JWTSecretPrevious)
+	return func(w http.ResponseWriter, req *http.Request, _ *proxy.RouteManifest) { local.ServeHTTP(w, req) }
 }
 
 // whenUnreachable answers a request whose upstream is not listening with unavailable. A storage

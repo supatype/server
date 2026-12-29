@@ -17,7 +17,7 @@
 # in it. Renaming SUPATYPE_* to SUPATYPE_* should rewrite this file wholesale and
 # change nothing else about what the service reads.
 #
-# total: 646 names
+# total: 647 names
 
 DATABASE_URL
     struct internal/conf.GlobalConfiguration
@@ -48,6 +48,8 @@ RP_ID
     struct internal/conf.GlobalConfiguration
 SECRETS
     struct internal/conf.GlobalConfiguration
+STORAGE_ALLOW_LOCAL
+    struct internal/config.Config
 STORAGE_PATH
     struct internal/config.Config
 STORAGE_PROVIDER

@@ -9,20 +9,61 @@ import (
 	"github.com/supatype/server/internal/conf"
 )
 
-func TestHookRefusesLoopbackTarget(t *testing.T) {
-	internalHit := false
-	internal := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		internalHit = true
+func TestHookAllowsExplicitLocalHTTPTarget(t *testing.T) {
+	localHit := false
+	local := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		localHit = true
 		w.WriteHeader(http.StatusNoContent)
 	}))
-	defer internal.Close()
+	defer local.Close()
 
-	cfg := &conf.ExtensibilityPointConfiguration{URI: internal.URL}
-	if err := New().Dispatch(context.Background(), cfg, map[string]any{"event": "signup"}, &map[string]any{}); err == nil {
-		t.Fatal("dispatch succeeded against a loopback target")
+	cfg := &conf.ExtensibilityPointConfiguration{URI: local.URL}
+	if err := cfg.ValidateExtensibilityPoint(); err != nil {
+		t.Fatalf("config refused local http hook: %v", err)
 	}
-	if internalHit {
-		t.Fatal("the loopback hook target was reached")
+	if err := New(WithRetries(1)).Dispatch(context.Background(), cfg, map[string]any{"event": "signup"}, &map[string]any{}); err != nil {
+		t.Fatalf("dispatch to local http hook failed: %v", err)
+	}
+	if !localHit {
+		t.Fatal("the local http hook target was not reached")
+	}
+}
+
+func TestHookRejectsHTTPSLoopbackTarget(t *testing.T) {
+	httpsHit := false
+	front := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		httpsHit = true
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer front.Close()
+
+	cfg := &conf.ExtensibilityPointConfiguration{URI: front.URL}
+	if err := cfg.ValidateExtensibilityPoint(); err == nil {
+		t.Fatal("config accepted an https loopback hook")
+	}
+	if err := New(WithRetries(1)).Dispatch(context.Background(), cfg, map[string]any{"event": "signup"}, &map[string]any{}); err == nil {
+		t.Fatal("dispatch succeeded against an https loopback target")
+	}
+	if httpsHit {
+		t.Fatal("the https loopback hook target was reached")
+	}
+}
+
+func TestHookRejectsNonLocalHTTPTargets(t *testing.T) {
+	for _, rawURL := range []string{
+		"http://example.com/hook",
+		"http://10.0.0.1/hook",
+		"http://169.254.169.254/latest/meta-data",
+	} {
+		t.Run(rawURL, func(t *testing.T) {
+			cfg := &conf.ExtensibilityPointConfiguration{URI: rawURL}
+			if err := cfg.ValidateExtensibilityPoint(); err == nil {
+				t.Fatal("config accepted a non-local http hook")
+			}
+			if err := New(WithRetries(1)).Dispatch(context.Background(), cfg, map[string]any{"event": "signup"}, &map[string]any{}); err == nil {
+				t.Fatal("dispatch succeeded against a non-local http target")
+			}
+		})
 	}
 }
 

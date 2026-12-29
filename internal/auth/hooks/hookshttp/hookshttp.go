@@ -10,7 +10,10 @@ import (
 	"mime"
 	"net"
 	"net/http"
+	"net/netip"
+	"net/url"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/gofrs/uuid"
@@ -120,12 +123,8 @@ func (o *Dispatcher) runHTTPHook(
 	// only the context's expiry satisfies errors.Is(err,
 	// context.DeadlineExceeded), which is what the timeout branch below tests
 	// for. The context bounds the body read as well, so nothing is given up.
-	transport := o.transport
-	if transport == nil {
-		transport = cimd.NewGuardedTransport(o.hookTimeout)
-	}
 	client := http.Client{
-		Transport: transport,
+		Transport: o.transportFor(hookConfig.URI),
 		CheckRedirect: func(*http.Request, []*http.Request) error {
 			return http.ErrUseLastResponse
 		},
@@ -272,6 +271,70 @@ func (o *Dispatcher) runHTTPHook(
 	// Previously this returned nil, nil when retryAfterHeader was present
 	return nil, apierrors.NewInternalServerError(
 		"Service currently unavailable due to hook")
+}
+
+// transportFor picks the guarded transport for a hook URL. Plain http is only
+// allowed for the explicit local hosts that configuration permits, and those
+// hosts can only connect to loopback or private addresses.
+func (o *Dispatcher) transportFor(requestURL string) http.RoundTripper {
+	parsed, err := url.Parse(requestURL)
+	if err == nil && strings.EqualFold(parsed.Scheme, "http") {
+		if !isAllowedLocalHTTPHost(parsed.Hostname()) {
+			return roundTripFunc(func(*http.Request) (*http.Response, error) {
+				return nil, errors.New("hook http URI must target an allowed local host")
+			})
+		}
+		if o.transport != nil {
+			return o.transport
+		}
+		return newLocalHTTPTransport(o.hookTimeout)
+	}
+	if o.transport != nil {
+		return o.transport
+	}
+	return cimd.NewGuardedTransport(o.hookTimeout)
+}
+
+func isAllowedLocalHTTPHost(hostname string) bool {
+	host := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(hostname)), ".")
+	switch host {
+	case "localhost", "127.0.0.1", "::1", "host.docker.internal":
+		return true
+	default:
+		return false
+	}
+}
+
+func newLocalHTTPTransport(timeout time.Duration) *http.Transport {
+	dialer := &net.Dialer{
+		Timeout: timeout,
+		Control: func(_, address string, _ syscall.RawConn) error {
+			host, _, _ := net.SplitHostPort(address)
+			addr, err := netip.ParseAddr(host)
+			if err != nil {
+				return cimd.ErrBlockedAddress
+			}
+			addr = addr.Unmap().WithZone("")
+			if !addr.IsLoopback() && !addr.IsPrivate() {
+				return cimd.ErrBlockedAddress
+			}
+			return nil
+		},
+	}
+	return &http.Transport{
+		Proxy:                  nil,
+		DialContext:            dialer.DialContext,
+		DisableKeepAlives:      true,
+		TLSHandshakeTimeout:    timeout,
+		ResponseHeaderTimeout:  timeout,
+		MaxResponseHeaderBytes: 16 * 1024,
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
 }
 
 func generateSignatures(

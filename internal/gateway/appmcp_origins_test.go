@@ -84,3 +84,10 @@ func TestOriginsRouteHasNoNameWhenTheAppIsOff(t *testing.T) {
 		t.Fatalf("status %d body %v, want no name for an app that is off", code, body)
 	}
 }
+
+// The MCP names the custom domain's own sign-in address only where the server says it answers there.
+func TestOriginsRouteSaysTheSignInServerAnswersOnThem(t *testing.T) {
+	if _, body := getOrigins(newAppRig(t, appManifest())); body["signin_on_origin"] != true {
+		t.Fatalf("signin_on_origin = %v, want true", body["signin_on_origin"])
+	}
+}

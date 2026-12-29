@@ -261,6 +261,7 @@ func NewWithApp(ctx context.Context) (http.Handler, http.Handler, func(), error)
 		}()
 		siteStatus = syncer.Status
 		appHandler = NewAppHandler(srvCfg, syncer.Handler(), WithAPIExternalURL(authCfg.API.ExternalURL),
+			WithAppMCPHosts(authCfg.OAuthServer.AllowedResources),
 			WithManifestFor(func(*http.Request) *proxy.RouteManifest {
 				// Never the request: a visitor to the public host chooses its headers.
 				return live.For(nil)

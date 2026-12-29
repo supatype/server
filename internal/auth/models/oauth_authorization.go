@@ -51,6 +51,7 @@ type OAuthServerAuthorization struct {
 	CodeChallenge       *string                        `json:"code_challenge,omitempty" db:"code_challenge"`
 	CodeChallengeMethod *string                        `json:"code_challenge_method,omitempty" db:"code_challenge_method"`
 	Nonce               *string                        `json:"nonce,omitempty" db:"nonce"` // OIDC nonce parameter
+	Issuer              *string                        `json:"-" db:"issuer"`              // the custom domain's issuer it was asked for at, nil for the project's own
 	ResponseType        OAuthServerResponseType        `json:"response_type" db:"response_type"`
 	Status              OAuthServerAuthorizationStatus `json:"status" db:"status"`
 	AuthorizationCode   *string                        `json:"-" db:"authorization_code"`
@@ -78,6 +79,7 @@ type NewOAuthServerAuthorizationParams struct {
 	CodeChallengeMethod string
 	TTL                 time.Duration
 	Nonce               string
+	Issuer              string
 }
 
 // NewOAuthServerAuthorization creates a new OAuth server authorization request without user (for initial flow)
@@ -118,6 +120,9 @@ func NewOAuthServerAuthorization(params NewOAuthServerAuthorizationParams) *OAut
 	}
 	if params.Nonce != "" {
 		auth.Nonce = &params.Nonce
+	}
+	if params.Issuer != "" {
+		auth.Issuer = &params.Issuer
 	}
 
 	return auth

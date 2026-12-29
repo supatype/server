@@ -459,6 +459,7 @@ func (s *Server) handleAuthorizationCodeGrant(ctx context.Context, w http.Respon
 			Nonce:    nonce,
 			AuthTime: user.LastSignInAt,
 			Scopes:   scopeList,
+			Issuer:   s.issuerOf(authorization),
 		})
 		if err != nil {
 			return apierrors.NewInternalServerError("Error generating ID token").WithInternalError(err)

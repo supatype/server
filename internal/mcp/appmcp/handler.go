@@ -14,6 +14,7 @@ import (
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/modelcontextprotocol/go-sdk/oauthex"
 	"github.com/sirupsen/logrus"
+	"github.com/supatype/server/internal/customhost"
 	"github.com/supatype/server/internal/mcp/mcpserver"
 )
 
@@ -66,7 +67,7 @@ type endpoint struct {
 	verifier  *mcpserver.CachingVerifier
 	keys      *keyExchanger
 	manifests *mcpserver.TTLCache[modelsKey, Manifest]
-	names     *nameSource
+	about     *aboutSource
 	modelsTTL time.Duration
 	tools     toolSet
 	policy    *limitPolicy
@@ -100,7 +101,7 @@ func Handler(d Deps) (http.Handler, error) {
 		d: d, gw: gw, keys: newKeyExchanger(d.Verify, d.Clock), modelsTTL: d.ModelsTTL,
 		verifier:  mcpserver.NewCachingVerifier(gw, d.VerifyTTL, d.Clock),
 		manifests: mcpserver.NewTTLCache[modelsKey, Manifest](1024, d.Clock),
-		names:     newNameSource(d.Verify, d.Clock),
+		about:     newAboutSource(d.Verify, d.Clock),
 		tools:     toolSet{gw: gw, audit: d.Audit, usage: d.Usage, clock: d.Clock, limits: newCallLimits(), keys: d.Keys},
 		policy:    newLimitPolicy(d.Limits, d.Ceilings, d.Log),
 	}
@@ -130,16 +131,27 @@ func (e *endpoint) metadata(w http.ResponseWriter, r *http.Request) {
 		mcpserver.WriteJSONError(w, http.StatusBadRequest, "bad_tenant", err.Error())
 		return
 	}
-	auth.ProtectedResourceMetadataHandler(ProtectedResourceMetadata(p, e.names.name(r, p))).ServeHTTP(w, r)
+	known := e.about.of(r, p)
+	auth.ProtectedResourceMetadataHandler(ProtectedResourceMetadata(p, known.name, signInAt(p, known))).ServeHTTP(w, r)
+}
+
+// signInAt is the issuer a client is sent to: the project's auth server on the custom domain the request
+// arrived on, once the project's server answers as one there, else the project's own. Tokens carry the
+// project's own issuer either way (issuerOf).
+func signInAt(p mcpserver.Project, known about) string {
+	if known.signInOnOrigin && !p.OnPlatformHost() {
+		return customhost.Issuer(p.Origin)
+	}
+	return issuerOf(p)
 }
 
 // ProtectedResourceMetadata is the document RFC 9728 has a client fetch to learn the app resource,
-// its issuer and the scopes to ask for. The authorization server accepts exactly these scopes for the
-// app resource, so a client that asks for what this lists is not refused.
-func ProtectedResourceMetadata(p mcpserver.Project, name string) *oauthex.ProtectedResourceMetadata {
+// the issuer to sign in at and the scopes to ask for. The authorization server accepts exactly these
+// scopes for the app resource, so a client that asks for what this lists is not refused.
+func ProtectedResourceMetadata(p mcpserver.Project, name, issuer string) *oauthex.ProtectedResourceMetadata {
 	return &oauthex.ProtectedResourceMetadata{
 		Resource:               appResource(p),
-		AuthorizationServers:   []string{issuerOf(p)},
+		AuthorizationServers:   []string{issuer},
 		ScopesSupported:        Scopes(),
 		BearerMethodsSupported: []string{"header"},
 		ResourceName:           name,

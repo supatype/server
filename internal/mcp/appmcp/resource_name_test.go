@@ -65,15 +65,15 @@ func TestANameIsKeptPerProject(t *testing.T) {
 	g := newFakeGateway(t)
 	g.origins = `{"origins":[],"name":" Spaced "}`
 	up := mcpserver.HTTPUpstream{Timeout: 5 * time.Second, Keys: mcpserver.FixedGatewayKey(gatewayKey)}
-	src := newNameSource(up, nil)
+	src := newAboutSource(up, nil)
 	r := httptest.NewRequest(http.MethodGet, "https://x.example.test"+MetadataPath, nil)
 	r.Header.Set(modes.TenantHeader, "a")
 	a := mcpserver.Project{Tenant: "a", Gateway: g.srv.URL}
-	if got := src.name(r, a); got != "Spaced" {
+	if got := src.of(r, a).name; got != "Spaced" {
 		t.Fatalf("name = %q, want it trimmed", got)
 	}
 	g.origins = `{"origins":[],"name":"Other"}`
-	if got := src.name(r, mcpserver.Project{Tenant: "b", Gateway: g.srv.URL}); got != "Other" {
+	if got := src.of(r, mcpserver.Project{Tenant: "b", Gateway: g.srv.URL}).name; got != "Other" {
 		t.Fatalf("name = %q, want a separate entry for another project", got)
 	}
 }

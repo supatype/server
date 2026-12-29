@@ -154,7 +154,7 @@ func (s *Server) denyForPlatform(tx *storage.Connection, auth *models.OAuthServe
 		return "", apierrors.NewInternalServerError("error denying authorization").WithInternalError(err)
 	}
 	state := utilities.StringValue(auth.State)
-	return s.buildErrorRedirectURL(auth.RedirectURI, oAuth2ErrorAccessDenied, "User denied the request", state), nil
+	return buildErrorRedirectURL(auth.RedirectURI, oAuth2ErrorAccessDenied, "User denied the request", state, s.issuerOf(auth)), nil
 }
 
 // lockAuthorization takes the authorization's row lock for the rest of the transaction, then

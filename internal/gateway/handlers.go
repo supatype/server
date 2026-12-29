@@ -15,6 +15,7 @@ import (
 	"github.com/supatype/server/internal/changelog"
 	"github.com/supatype/server/internal/config"
 	"github.com/supatype/server/internal/corsorigins"
+	"github.com/supatype/server/internal/customhost"
 	"github.com/supatype/server/internal/draftinsert"
 	"github.com/supatype/server/internal/maskedfields"
 	"github.com/supatype/server/internal/modelhooks"
@@ -462,14 +463,16 @@ func buildApp(d *Deps) http.Handler {
 	return nil
 }
 
-// buildPublicEnv serves the deployment's public address and anon key. Never the service role key:
-// publicenv.Values has no field that could carry it.
+// buildPublicEnv serves the deployment's public address and anon key: on a verified custom
+// domain, that domain, which answers the whole API. Never the service role key: publicenv.Values has no
+// field that could carry it.
 func buildPublicEnv(d *Deps) http.Handler {
+	domains := customhost.Origins(d.MCPHosts, d.APIExternalURL)
 	return publicenv.HandlerWith(publicenv.Values{
 		Enabled: d.Config.PublicEnv.On(),
 		URL:     publicenv.PublicURL(d.Config.SupatypeURL, d.APIExternalURL),
 		AnonKey: d.Config.AnonKey,
-	}, d.publicValues)
+	}, d.publicValues, func(r *http.Request) string { return customhost.Origin(r, domains) })
 }
 
 // publicValues is the site's public values for this request, from its manifest. The manifest holds

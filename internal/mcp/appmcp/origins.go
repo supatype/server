@@ -49,9 +49,12 @@ func OriginsSource(up mcpserver.Upstream, clock func() time.Time) func(*http.Req
 
 // originsAnswer is the part of the gateway's /app-mcp/origins answer this service reads. Name is the
 // app's own name (mcp_app.name), present only while the app MCP is on and the app named itself.
+// SignInOnOrigin is whether the project's auth server answers as an issuer on each origin, which one
+// from before custom domains had their own sign-in address does not say.
 type originsAnswer struct {
-	Origins []string `json:"origins"`
-	Name    string   `json:"name"`
+	Origins        []string `json:"origins"`
+	Name           string   `json:"name"`
+	SignInOnOrigin bool     `json:"signin_on_origin"`
 }
 
 func askOrigins(ctx context.Context, up mcpserver.Upstream, gateway string, headers http.Header) (originsAnswer, bool) {
@@ -71,36 +74,42 @@ func askOrigins(ctx context.Context, up mcpserver.Upstream, gateway string, head
 // resourceNameFallback names the resource when the app has not named itself or the gateway cannot say.
 const resourceNameFallback = "Supatype app MCP"
 
-type nameKey struct {
+type aboutKey struct {
 	tenant  mcpserver.Tenant
 	gateway string
 }
 
-// nameSource is the app's own name for the metadata document, which has no token and so cannot read
+// about is what the metadata document says of a project beyond its addresses.
+type about struct {
+	name           string
+	signInOnOrigin bool
+}
+
+// aboutSource is that for the metadata document, which has no token and so cannot read
 // /app-mcp/models. It comes from the same unauthenticated gateway answer as the origins and is kept per
 // project for originsTTL. Only an answer is kept, so a failure is retried on the next request, and a
-// failure never delays or fails the document: the fallback is used.
-type nameSource struct {
+// failure never delays or fails the document: the fallback name and the project's own issuer are used.
+type aboutSource struct {
 	up    mcpserver.Upstream
-	cache *mcpserver.TTLCache[nameKey, string]
+	cache *mcpserver.TTLCache[aboutKey, about]
 }
 
-func newNameSource(up mcpserver.Upstream, clock func() time.Time) *nameSource {
-	return &nameSource{up: up, cache: mcpserver.NewTTLCache[nameKey, string](originsLimit, clock)}
+func newAboutSource(up mcpserver.Upstream, clock func() time.Time) *aboutSource {
+	return &aboutSource{up: up, cache: mcpserver.NewTTLCache[aboutKey, about](originsLimit, clock)}
 }
 
-func (n *nameSource) name(r *http.Request, p mcpserver.Project) string {
-	key := nameKey{tenant: p.Tenant, gateway: p.Gateway}
-	if name, ok := n.cache.Get(key); ok {
-		return nameOrFallback(name)
+func (n *aboutSource) of(r *http.Request, p mcpserver.Project) about {
+	key := aboutKey{tenant: p.Tenant, gateway: p.Gateway}
+	if known, ok := n.cache.Get(key); ok {
+		return known
 	}
 	answer, ok := askOrigins(r.Context(), n.up, p.Gateway, mcpserver.TenantHeadersFor(p, r))
 	if !ok {
-		return resourceNameFallback
+		return about{name: resourceNameFallback}
 	}
-	name := strings.TrimSpace(answer.Name)
-	n.cache.Put(key, name, n.cache.Now().Add(originsTTL))
-	return nameOrFallback(name)
+	known := about{name: nameOrFallback(strings.TrimSpace(answer.Name)), signInOnOrigin: answer.SignInOnOrigin}
+	n.cache.Put(key, known, n.cache.Now().Add(originsTTL))
+	return known
 }
 
 func nameOrFallback(name string) string {

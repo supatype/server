@@ -11,7 +11,7 @@ import (
 func serveWith(t *testing.T, env func(*http.Request) map[string]string, target string) *httptest.ResponseRecorder {
 	t.Helper()
 	rec := httptest.NewRecorder()
-	HandlerWith(on(), env).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, target, nil))
+	HandlerWith(on(), env, nil).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, target, nil))
 	return rec
 }
 
@@ -55,7 +55,7 @@ func TestNoPublicValuesLeavesTheDocumentAsItWas(t *testing.T) {
 // The values are read per request, so a change to the manifest reaches the next page load.
 func TestPublicValuesAreReadOnEveryRequest(t *testing.T) {
 	current := map[string]string{"A": "1"}
-	h := HandlerWith(on(), func(*http.Request) map[string]string { return current })
+	h := HandlerWith(on(), func(*http.Request) map[string]string { return current }, nil)
 	get := func() string {
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, JSONPath, nil))
@@ -82,7 +82,7 @@ func TestPublicValuesCannotBreakOutOfTheScript(t *testing.T) {
 // A misconfigured deployment serves no values with its fault.
 func TestAFaultServesNoPublicValues(t *testing.T) {
 	rec := httptest.NewRecorder()
-	HandlerWith(Values{Enabled: true}, staticEnv(map[string]string{"A": "1"})).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, ScriptPath, nil))
+	HandlerWith(Values{Enabled: true}, staticEnv(map[string]string{"A": "1"}), nil).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, ScriptPath, nil))
 	if strings.Contains(rec.Body.String(), `"A"`) {
 		t.Errorf("script = %q", rec.Body.String())
 	}

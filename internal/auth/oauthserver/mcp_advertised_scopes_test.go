@@ -38,7 +38,7 @@ func TestStudioMCPDoesNotAdvertiseTheAppScopes(t *testing.T) {
 
 func TestAppMCPAdvertisedScopesPassValidationForItsResource(t *testing.T) {
 	p := advertisingProject()
-	meta := appmcp.ProtectedResourceMetadata(p, "App")
+	meta := appmcp.ProtectedResourceMetadata(p, "App", p.Issuer)
 	require.NotEmpty(t, meta.ScopesSupported)
 	require.NoError(t, validateScopesForResource(strings.Join(meta.ScopesSupported, " "), meta.Resource))
 }

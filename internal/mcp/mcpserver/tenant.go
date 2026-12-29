@@ -50,8 +50,8 @@ type Project struct {
 	Origin string
 	// Issuer is the project's own auth server, for example
 	// https://abc.supatype.io/auth/v1. It comes from the project's configuration,
-	// never from the request host, so a custom domain still names the one issuer
-	// the project's tokens carry.
+	// never from the request host: it is the one issuer the project's tokens carry
+	// on every domain. The address a client signs in at can be a custom domain's.
 	Issuer string
 	// Gateway is the project's gateway, which verifies tokens and serves data.
 	Gateway string

@@ -106,6 +106,13 @@ type TenantConfig struct {
 	// project's webhook declarations never reach its sender.
 	Webhooks proxy.Webhooks `json:"webhooks,omitempty"`
 
+	// SiteRebuild and SiteRebuildTarget are the tables whose changes rebuild the project's static sites
+	// and where the request goes (see the manifest fields of the same names), as `supatype push`
+	// computes them. Cloud has no manifest file, so without them a managed project's published content
+	// never rebuilds its site. Secrets are named here as variable names only, never as values.
+	SiteRebuild       map[string]proxy.TableSiteRebuild `json:"site_rebuild,omitempty"`
+	SiteRebuildTarget *proxy.SiteRebuildTarget          `json:"site_rebuild_target,omitempty"`
+
 	// Limits are the plan limits (see proxy.RouteLimits), merged into the manifest. Keys written by
 	// the control plane: limits.functions_timeout_ms and limits.functions_first_byte_ms.
 	Limits *proxy.RouteLimits `json:"limits,omitempty"`

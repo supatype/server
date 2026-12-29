@@ -96,7 +96,10 @@ type Model struct {
 // astShape is the part of the snapshot this package reads.
 type astShape struct {
 	Models []struct {
-		Name        string `json:"name"`
+		Name    string `json:"name"`
+		Options struct {
+			Tenanted json.RawMessage `json:"tenanted"`
+		} `json:"options"`
 		Annotations struct {
 			DB struct {
 				TableName string `json:"tableName"`

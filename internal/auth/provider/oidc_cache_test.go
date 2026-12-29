@@ -44,6 +44,7 @@ func newTestOIDCServer(fetchCount *atomic.Int64) *httptest.Server {
 }
 
 func TestOIDCProviderCache_CacheHitAndMiss(t *testing.T) {
+	allowLoopbackProviderHTTPForTest(t)
 	var fetchCount atomic.Int64
 	server := newTestOIDCServer(&fetchCount)
 	defer server.Close()
@@ -67,6 +68,7 @@ func TestOIDCProviderCache_CacheHitAndMiss(t *testing.T) {
 }
 
 func TestOIDCProviderCache_TTLExpiration(t *testing.T) {
+	allowLoopbackProviderHTTPForTest(t)
 	var fetchCount atomic.Int64
 	server := newTestOIDCServer(&fetchCount)
 	defer server.Close()
@@ -90,6 +92,7 @@ func TestOIDCProviderCache_TTLExpiration(t *testing.T) {
 }
 
 func TestOIDCProviderCache_Singleflight(t *testing.T) {
+	allowLoopbackProviderHTTPForTest(t)
 	var fetchCount atomic.Int64
 	server := newTestOIDCServer(&fetchCount)
 	defer server.Close()
@@ -119,6 +122,7 @@ func TestOIDCProviderCache_Singleflight(t *testing.T) {
 }
 
 func TestOIDCProviderCache_Invalidate(t *testing.T) {
+	allowLoopbackProviderHTTPForTest(t)
 	var fetchCount atomic.Int64
 	server := newTestOIDCServer(&fetchCount)
 	defer server.Close()
@@ -140,6 +144,7 @@ func TestOIDCProviderCache_Invalidate(t *testing.T) {
 }
 
 func TestOIDCProviderCache_Clear(t *testing.T) {
+	allowLoopbackProviderHTTPForTest(t)
 	var fetchCount atomic.Int64
 	server := newTestOIDCServer(&fetchCount)
 	defer server.Close()
@@ -161,6 +166,7 @@ func TestOIDCProviderCache_Clear(t *testing.T) {
 }
 
 func TestOIDCProviderCache_MultipleIssuers(t *testing.T) {
+	allowLoopbackProviderHTTPForTest(t)
 	var fetchCount1 atomic.Int64
 	server1 := newTestOIDCServer(&fetchCount1)
 	defer server1.Close()
@@ -210,6 +216,7 @@ func TestOIDCProviderCache_ErrorNotCached(t *testing.T) {
 }
 
 func TestOIDCProviderCache_StaleOnError(t *testing.T) {
+	allowLoopbackProviderHTTPForTest(t)
 	var fetchCount atomic.Int64
 	server := newTestOIDCServer(&fetchCount)
 	defer server.Close()

@@ -1,9 +1,11 @@
 package restcache
 
 import (
-	"github.com/supatype/server/internal/jwtsecret"
 	"net/http"
 	"testing"
+	"time"
+
+	"github.com/supatype/server/internal/jwtsecret"
 )
 
 func TestParseClientMaxAge(t *testing.T) {
@@ -46,17 +48,20 @@ func TestEffectiveTTL(t *testing.T) {
 }
 
 func TestIdentityStableAcrossTokenRefresh(t *testing.T) {
-	// Two JWT-shaped tokens with same sub/role but different signatures (not verified here).
-	payloadA := "eyJzdWIiOiJ1c2VyLTEiLCJyb2xlIjoiYXV0aGVudGljYXRlZCIsImV4cCI6OTk5OTk5OTk5OX0"
-	payloadB := payloadA
-	tokenA := "aaa." + payloadA + ".sig"
-	tokenB := "bbb." + payloadB + ".other"
+	// Two verified tokens for the same caller with different expiries, as a refresh produces.
+	secret := "refresh-secret"
+	now := time.Now()
+	tokenA := token(t, secret, jwtClaims{Sub: "user-1", Role: "authenticated", Exp: now.Add(time.Hour).Unix()})
+	tokenB := token(t, secret, jwtClaims{Sub: "user-1", Role: "authenticated", Exp: now.Add(2 * time.Hour).Unix()})
 	reqA := &http.Request{Header: http.Header{"Authorization": []string{"Bearer " + tokenA}}}
 	reqB := &http.Request{Header: http.Header{"Authorization": []string{"Bearer " + tokenB}}}
-	idA := IdentityForCache(reqA, jwtsecret.Set{}, false)
-	idB := IdentityForCache(reqB, jwtsecret.Set{}, false)
+	idA := IdentityForCache(reqA, jwtsecret.Just(secret), false)
+	idB := IdentityForCache(reqB, jwtsecret.Just(secret), false)
 	if idA != idB {
 		t.Fatalf("expected stable identity, got %q vs %q", idA, idB)
+	}
+	if idA != "authenticated:user-1" {
+		t.Fatalf("identity = %q, want authenticated:user-1", idA)
 	}
 }
 

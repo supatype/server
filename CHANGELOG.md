@@ -1,5 +1,13 @@
 # Changelog
 
+## [2.34.2](https://github.com/supatype/server/compare/v2.34.1...v2.34.2) (2026-12-29)
+
+
+### Bug Fixes
+
+* **api:** scope rest cache by verified claims and validate env values ([#274](https://github.com/supatype/server/issues/274)) ([46a2d6f](https://github.com/supatype/server/commit/46a2d6f6f97e18cc6b80ae8b01d0064f95590029))
+* **auth:** validate outbound provider and hook endpoints ([#273](https://github.com/supatype/server/issues/273)) ([6c5aeef](https://github.com/supatype/server/commit/6c5aeefa3e166162ca7a2c707a35f73874857bad))
+
 ## [2.34.1](https://github.com/supatype/server/compare/v2.34.0...v2.34.1) (2026-12-29)
 
 

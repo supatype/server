@@ -509,6 +509,32 @@ func TestTwoCallersDoNotShareAPerCallerEntry(t *testing.T) {
 	}
 }
 
+// The same subject and role acting in two tenants is two different callers for
+// cache purposes: a tenant-scoped rule returns different rows for each.
+func TestTwoTenantsOfOneUserDoNotShareAPerCallerEntry(t *testing.T) {
+	cache, next := keyspacetest.New(), &upstream{}
+	d := deps(cache, staticStore{cfg: cachingConfig(false)})
+	d.Config = &config.Config{Mode: "standalone", JWTSecret: jwtSecret}
+
+	reqFor := func(tenant string) *http.Request {
+		value := signedToken(t, jwtSecret,
+			`{"sub":"user-1","role":"authenticated","app_metadata":{"tenant":"`+tenant+`"}}`)
+		req := request("/posts", "max-age=30")
+		req.Header.Set("Authorization", "Bearer "+value)
+		return req
+	}
+
+	serve(d, next, reqFor("tenant-a"))
+	serve(d, next, reqFor("tenant-b"))
+
+	if next.calls != 2 {
+		t.Errorf("the upstream was reached %d times, want one per tenant", next.calls)
+	}
+	if len(cache.Keys()) != 2 {
+		t.Errorf("keys = %v, want one per tenant", cache.Keys())
+	}
+}
+
 // Anything that changes what the upstream would return has to change the key,
 // or one request's answer is served for another.
 func TestTheKeyVariesWithEverythingThatChangesTheAnswer(t *testing.T) {

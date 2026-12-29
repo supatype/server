@@ -27,6 +27,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/supatype/server/internal/config"
@@ -421,11 +422,39 @@ func readEnvFile(path string) (map[string]string, error) {
 	return result, scanner.Err()
 }
 
+// secretValueProblem says why value cannot be written as one env line, or is
+// empty when it can. Values are written raw as KEY=value, so a control
+// character or newline could start another assignment, edge whitespace would
+// be trimmed on read, and a leading quote or hash is read differently by dotenv
+// parsers.
+func secretValueProblem(value string) string {
+	for _, r := range value {
+		if unicode.IsControl(r) {
+			return "value must not contain control characters or newlines"
+		}
+	}
+	if strings.TrimSpace(value) != value {
+		return "value must not start or end with whitespace"
+	}
+	if value != "" {
+		switch value[0] {
+		case '"', '\'':
+			return "value must not start with a quote"
+		case '#':
+			return "value must not start with #"
+		}
+	}
+	return ""
+}
+
 // writeEnvFile rewrites the file in key order, so setting one variable does not
 // reshuffle the rest and turn every change into a whole-file diff.
 func writeEnvFile(path string, vars map[string]string) error {
 	var sb strings.Builder
 	for _, k := range sortedKeys(vars) {
+		if problem := secretValueProblem(vars[k]); problem != "" {
+			return errors.New("env var " + k + ": " + problem)
+		}
 		sb.WriteString(k)
 		sb.WriteByte('=')
 		sb.WriteString(vars[k])
@@ -506,6 +535,10 @@ func setEnv(file envFile) http.HandlerFunc {
 			return
 		}
 		if problem := secretNameProblem(body.Key); problem != "" {
+			utilities.WriteJSON(w, http.StatusBadRequest, map[string]string{"error": problem})
+			return
+		}
+		if problem := secretValueProblem(body.Value); problem != "" {
 			utilities.WriteJSON(w, http.StatusBadRequest, map[string]string{"error": problem})
 			return
 		}

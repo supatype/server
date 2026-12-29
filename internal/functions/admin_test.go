@@ -304,6 +304,117 @@ func TestSettingAnExistingKeyReplacesIt(t *testing.T) {
 
 // ─── Env: refusals ────────────────────────────────────────────────────────────
 
+// A value is written as one KEY=value line, so a newline, control character,
+// leading quote or edge whitespace could add an assignment or be read back
+// differently by the worker's dotenv parser and this server's reader.
+func TestSetEnvRefusesValuesThatCannotBeOneLine(t *testing.T) {
+	bad := map[string]string{
+		"a newline":              "first\nINJECTED=1",
+		"a carriage return":      "first\rINJECTED=1",
+		"a NUL":                  "a\x00b",
+		"a tab":                  "a\tb",
+		"an escape character":    "a\x1bb",
+		"a leading double quote": `"quoted"`,
+		"a leading single quote": `'quoted'`,
+		"leading whitespace":     " padded",
+		"trailing whitespace":    "padded ",
+		"a leading hash":         "#comment",
+	}
+
+	for name, value := range bad {
+		t.Run(name, func(t *testing.T) {
+			handler, dir := api(t, nil)
+			existing := filepath.Join(dir, ".env.local")
+			if err := os.WriteFile(existing, []byte("EXISTING=1\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			body, err := json.Marshal(map[string]string{"key": "API_KEY", "value": value})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			for _, path := range []string{"/env", "/hello/env"} {
+				if rec := call(t, handler, http.MethodPost, path, string(body)); rec.Code != http.StatusBadRequest {
+					t.Errorf("%s at %s: status = %d, want 400 (%s)", name, path, rec.Code, rec.Body.String())
+				}
+			}
+			raw, err := os.ReadFile(existing) // #nosec G304 -- this test's own temp dir
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(raw) != "EXISTING=1\n" {
+				t.Errorf("a refused value changed the file: %q", raw)
+			}
+			if _, err := os.Stat(filepath.Join(dir, ".env.hello.local")); !os.IsNotExist(err) {
+				t.Errorf("a refused value wrote the function env file: %v", err)
+			}
+		})
+	}
+}
+
+func TestWriteEnvFileRefusesValuesThatCannotBeOneLine(t *testing.T) {
+	bad := map[string]string{
+		"a newline":              "first\nINJECTED=1",
+		"a carriage return":      "first\rINJECTED=1",
+		"a NUL":                  "a\x00b",
+		"a leading double quote": `"quoted"`,
+		"a leading single quote": `'quoted'`,
+		"leading whitespace":     " padded",
+		"a leading hash":         "#comment",
+	}
+
+	for name, value := range bad {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), ".env.local")
+			if err := writeEnvFile(path, map[string]string{"K": value}); err == nil {
+				t.Fatalf("writeEnvFile accepted %q", value)
+			}
+			if _, err := os.Stat(path); !os.IsNotExist(err) {
+				t.Errorf("writeEnvFile wrote a file before refusing the value: %v", err)
+			}
+		})
+	}
+}
+
+// Ordinary values still set and read back exactly, including empty values and
+// quotes or hashes that are not at the start of the value.
+func TestSetEnvAcceptsValuesThatRoundTrip(t *testing.T) {
+	handler, dir := api(t, nil)
+	values := map[string]string{
+		"PLAIN":  "secret",
+		"EQUALS": "a=b=c",
+		"SPACES": "with spaces inside",
+		"QUOTES": `say "hello" and 'bye'`,
+		"URL":    "https://example.com/a?b=c#frag",
+		"EMPTY":  "",
+		"UTF8":   "café",
+	}
+
+	for key, value := range values {
+		body, err := json.Marshal(map[string]string{"key": key, "value": value})
+		if err != nil {
+			t.Fatal(err)
+		}
+		rec := call(t, handler, http.MethodPost, "/env", string(body))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s: status = %d (%s)", key, rec.Code, rec.Body.String())
+		}
+	}
+
+	got, err := readEnvFile(filepath.Join(dir, ".env.local"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != len(values) {
+		t.Fatalf("vars = %v, want %d", got, len(values))
+	}
+	for key, want := range values {
+		if got[key] != want {
+			t.Errorf("%s = %q, want %q", key, got[key], want)
+		}
+	}
+}
+
 func TestSetEnvRefusesABodyWithoutAKey(t *testing.T) {
 	handler, _ := api(t, nil)
 

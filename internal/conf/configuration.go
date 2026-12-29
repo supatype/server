@@ -1071,6 +1071,9 @@ func (e *ExtensibilityPointConfiguration) ValidateExtensibilityPoint() error {
 	}
 }
 
+// lookupIP is net.LookupIP; tests replace it to avoid real DNS.
+var lookupIP = net.LookupIP
+
 // validateHTTPHookHost rejects localhost and hosts that resolve to addresses
 // outside the public internet. An unresolvable name is allowed here; the dial
 // guard refuses a non-public address at runtime.
@@ -1088,7 +1091,7 @@ func validateHTTPHookHost(hostname string) error {
 		}
 		return nil
 	}
-	ips, err := net.LookupIP(host)
+	ips, err := lookupIP(host)
 	if err != nil {
 		return nil
 	}

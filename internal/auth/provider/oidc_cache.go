@@ -52,7 +52,7 @@ func (c *OIDCProviderCache) GetProvider(ctx context.Context, issuer string) (*oi
 
 	// Slow path: singleflight fetch
 	val, err, _ := c.sf.Do(issuer, func() (interface{}, error) {
-		p, err := oidc.NewProvider(ctx, issuer)
+		p, err := oidc.NewProvider(withProviderClient(ctx, defaultTimeout), issuer)
 		if err != nil {
 			return nil, err
 		}

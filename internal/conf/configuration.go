@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -20,6 +22,7 @@ import (
 	"github.com/lestrrat-go/jwx/v2/jwk"
 	"gopkg.in/gomail.v2"
 
+	"github.com/supatype/server/internal/cimd"
 	"github.com/supatype/server/internal/envparse"
 )
 
@@ -1059,10 +1062,46 @@ func (e *ExtensibilityPointConfiguration) ValidateExtensibilityPoint() error {
 		}
 		return fmt.Errorf("only localhost, 127.0.0.1, and ::1 are supported with http")
 	case "https":
+		if err := validateHTTPHookHost(u.Hostname()); err != nil {
+			return err
+		}
 		return validateHTTPHookSecrets(e.HTTPHookSecrets)
 	default:
 		return fmt.Errorf("only postgres hooks and HTTPS functions are supported at the moment")
 	}
+}
+
+// lookupIP is net.LookupIP; tests replace it to avoid real DNS.
+var lookupIP = net.LookupIP
+
+// validateHTTPHookHost rejects localhost and hosts that resolve to addresses
+// outside the public internet. An unresolvable name is allowed here; the dial
+// guard refuses a non-public address at runtime.
+func validateHTTPHookHost(hostname string) error {
+	host := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(hostname)), ".")
+	if host == "" {
+		return fmt.Errorf("https hook must have a host")
+	}
+	if host == "localhost" || strings.HasSuffix(host, ".localhost") {
+		return fmt.Errorf("https hook cannot target localhost")
+	}
+	if addr, err := netip.ParseAddr(host); err == nil {
+		if !cimd.PublicIP(addr) {
+			return fmt.Errorf("https hook cannot target non-public address %s", hostname)
+		}
+		return nil
+	}
+	ips, err := lookupIP(host)
+	if err != nil {
+		return nil
+	}
+	for _, ip := range ips {
+		addr, ok := netip.AddrFromSlice(ip)
+		if !ok || !cimd.PublicIP(addr) {
+			return fmt.Errorf("https hook host %s resolves to a non-public address", hostname)
+		}
+	}
+	return nil
 }
 
 func validatePostgresPath(u *url.URL) error {
@@ -1425,7 +1464,10 @@ func (config *GlobalConfiguration) ApplyDefaults() error {
 	if config.URIAllowList != nil {
 		config.URIAllowListMap = make(map[string]glob.Glob)
 		for _, uri := range config.URIAllowList {
-			g := glob.MustCompile(uri, '.', '/')
+			g, err := glob.Compile(uri, '.', '/')
+			if err != nil {
+				return fmt.Errorf("invalid uri_allow_list pattern %q: %w", uri, err)
+			}
 			config.URIAllowListMap[uri] = g
 		}
 	}

@@ -698,11 +698,17 @@ func fetchAndValidateDiscovery(ctx context.Context, discoveryURL, expectedIssuer
 		)
 	}
 
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxDiscoveryResponseSize))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxDiscoveryResponseSize+1))
 	if err != nil {
 		return nil, apierrors.NewBadRequestError(
 			apierrors.ErrorCodeValidationFailed,
 			"Failed to read OIDC discovery response from %q", discoveryURL,
+		)
+	}
+	if len(body) > maxDiscoveryResponseSize {
+		return nil, apierrors.NewBadRequestError(
+			apierrors.ErrorCodeValidationFailed,
+			"OIDC discovery response from %q is larger than %d bytes", discoveryURL, maxDiscoveryResponseSize,
 		)
 	}
 
@@ -742,6 +748,23 @@ func fetchAndValidateDiscovery(ctx context.Context, discoveryURL, expectedIssuer
 			apierrors.ErrorCodeValidationFailed,
 			"OIDC discovery issuer mismatch: discovery document reports %q but expected %q", discovery.Issuer, expectedIssuer,
 		)
+	}
+
+	endpoints := map[string]string{
+		"authorization_endpoint": discovery.AuthorizationEndpoint,
+		"token_endpoint":         discovery.TokenEndpoint,
+		"jwks_uri":               discovery.JwksURI,
+	}
+	if discovery.UserinfoEndpoint != "" {
+		endpoints["userinfo_endpoint"] = discovery.UserinfoEndpoint
+	}
+	for name, endpoint := range endpoints {
+		if err := utilities.ValidateOAuthURL(endpoint); err != nil {
+			return nil, apierrors.NewBadRequestError(
+				apierrors.ErrorCodeValidationFailed,
+				"OIDC discovery document has invalid %s: %v", name, err,
+			)
+		}
 	}
 
 	return &discovery, nil

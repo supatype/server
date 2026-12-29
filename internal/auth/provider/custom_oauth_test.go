@@ -79,6 +79,7 @@ func TestCustomOAuthProvider_AuthCodeURL(t *testing.T) {
 }
 
 func TestCustomOAuthProvider_GetUserData(t *testing.T) {
+	allowLoopbackProviderHTTPForTest(t)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Verify bearer token
 		authHeader := r.Header.Get("Authorization")
@@ -128,6 +129,7 @@ func TestCustomOAuthProvider_GetUserData(t *testing.T) {
 }
 
 func TestCustomOAuthProvider_GetUserDataWithAttributeMapping(t *testing.T) {
+	allowLoopbackProviderHTTPForTest(t)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(map[string]interface{}{
@@ -245,6 +247,7 @@ func TestApplyAttributeMapping(t *testing.T) {
 }
 
 func TestNewCustomOIDCProvider(t *testing.T) {
+	allowLoopbackProviderHTTPForTest(t)
 	// Mock OIDC provider server
 	var server *httptest.Server
 	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -375,6 +378,7 @@ func TestCustomOIDCProvider_ValidateAudience(t *testing.T) {
 }
 
 func TestCustomOIDCProvider_AuthCodeURL(t *testing.T) {
+	allowLoopbackProviderHTTPForTest(t)
 	// Mock OIDC provider server
 	var server *httptest.Server
 	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -432,6 +436,7 @@ func TestCustomOIDCProvider_AuthCodeURL(t *testing.T) {
 }
 
 func TestCustomOIDCProvider_RequiresPKCE(t *testing.T) {
+	allowLoopbackProviderHTTPForTest(t)
 	// Mock OIDC provider server
 	var server *httptest.Server
 	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

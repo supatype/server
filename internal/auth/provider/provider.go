@@ -168,6 +168,7 @@ func chooseHost(base, defaultHost string) string {
 }
 
 func makeRequest(ctx context.Context, tok *oauth2.Token, g *oauth2.Config, url string, dst interface{}) error {
+	ctx = withProviderClient(ctx, defaultTimeout)
 	client := g.Client(ctx, tok)
 	client.Timeout = defaultTimeout
 	res, err := client.Get(url)
@@ -176,7 +177,13 @@ func makeRequest(ctx context.Context, tok *oauth2.Token, g *oauth2.Config, url s
 	}
 	defer utilities.SafeClose(res.Body)
 
-	bodyBytes, _ := io.ReadAll(res.Body)
+	bodyBytes, err := io.ReadAll(io.LimitReader(res.Body, maxProviderResponseBytes+1))
+	if err != nil {
+		return err
+	}
+	if len(bodyBytes) > maxProviderResponseBytes {
+		return errProviderResponseTooLarge
+	}
 	res.Body = io.NopCloser(bytes.NewBuffer(bodyBytes))
 
 	if res.StatusCode < http.StatusOK || res.StatusCode >= http.StatusMultipleChoices {

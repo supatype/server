@@ -189,10 +189,6 @@ func TestAzureIDTokenClaimsIsEmailVerified(t *testing.T) {
 	positiveExamples := []AzureIDTokenClaims{
 		{
 			Email:                              "test@example.com",
-			XMicrosoftEmailDomainOwnerVerified: nil,
-		},
-		{
-			Email:                              "test@example.com",
 			XMicrosoftEmailDomainOwnerVerified: true,
 		},
 		{
@@ -206,6 +202,10 @@ func TestAzureIDTokenClaimsIsEmailVerified(t *testing.T) {
 	}
 
 	negativeExamples := []AzureIDTokenClaims{
+		{
+			Email:                              "test@example.com",
+			XMicrosoftEmailDomainOwnerVerified: nil,
+		},
 		{
 			Email:                              "",
 			XMicrosoftEmailDomainOwnerVerified: true,
@@ -377,6 +377,46 @@ func TestClaimsAudienceUnmarshal(t *testing.T) {
 
 			require.NoError(t, err)
 			require.Equal(t, tt.expected, claims.Aud)
+		})
+	}
+}
+
+// Every kind of Microsoft issuer the server accepts, and no other, has its unverified emails kept
+// from linking under auto-confirm.
+func TestParseIDTokenIgnoresAutoconfirmForMicrosoft(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+
+	const tenant = "9188040d-6c67-4c5b-b112-36a304b66dad"
+	for issuer, microsoft := range map[string]bool{
+		"https://login.microsoftonline.com/" + tenant + "/v2.0": true,
+		"https://login.microsoftonline.com/" + tenant + "/":     true,
+		"https://sts.windows.net/" + tenant + "/":               true,
+		"https://contoso.ciamlogin.com/" + tenant + "/v2.0":     true,
+		"https://sts.windows.net.example.com/" + tenant + "/":   false,
+		"https://id.example.com":                                false,
+	} {
+		t.Run(issuer, func(t *testing.T) {
+			idToken, err := jwt.NewWithClaims(jwt.SigningMethodRS256, jwt.MapClaims{
+				"iss":   issuer,
+				"sub":   "subject",
+				"aud":   "client",
+				"email": "test@example.com",
+				"exp":   time.Now().Add(time.Hour).Unix(),
+			}).SignedString(key)
+			require.NoError(t, err)
+
+			oidcProvider := (&oidc.ProviderConfig{IssuerURL: issuer, AuthURL: issuer + "/authorize"}).NewProvider(context.Background())
+			OverrideVerifiers[oidcProvider.Endpoint().AuthURL] = func(_ context.Context, config *oidc.Config) *oidc.IDTokenVerifier {
+				return oidc.NewVerifier(issuer, &oidc.StaticKeySet{PublicKeys: []crypto.PublicKey{key.Public()}}, config)
+			}
+			defer delete(OverrideVerifiers, oidcProvider.Endpoint().AuthURL)
+
+			_, user, err := ParseIDToken(context.Background(), oidcProvider, nil, idToken, ParseIDTokenOptions{})
+			require.NoError(t, err)
+			require.Len(t, user.Emails, 1)
+			require.False(t, user.Emails[0].Verified)
+			require.Equal(t, microsoft, user.Emails[0].IgnoresAutoconfirm)
 		})
 	}
 }

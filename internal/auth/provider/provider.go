@@ -128,6 +128,10 @@ type Email struct {
 	Email    string
 	Verified bool
 	Primary  bool
+
+	// IgnoresAutoconfirm keeps an unverified email from linking to an existing
+	// account even when the project confirms emails automatically.
+	IgnoresAutoconfirm bool
 }
 
 // UserProvidedData is a struct that contains the user's data returned from the oauth provider

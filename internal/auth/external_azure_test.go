@@ -15,12 +15,15 @@ import (
 	"time"
 
 	"github.com/coreos/go-oidc/v3/oidc"
+	"github.com/supatype/server/internal/auth/models"
 	"github.com/supatype/server/internal/auth/provider"
 )
 
 const (
-	azureUser        string = `{"name":"Azure Test","email":"azure@example.com","sub":"azuretestid"}`
-	azureUserNoEmail string = `{"name":"Azure Test","sub":"azuretestid"}`
+	azureUser           string = `{"name":"Azure Test","email":"azure@example.com","sub":"azuretestid","xms_edov":true}`
+	azureUserNoEdov     string = `{"name":"Azure Test","email":"azure@example.com","sub":"azuretestid"}`
+	azureUserUnverified string = `{"name":"Azure Test","email":"azure@example.com","sub":"azuretestid","xms_edov":false}`
+	azureUserNoEmail    string = `{"name":"Azure Test","sub":"azuretestid"}`
 )
 
 func idTokenPrivateKey() *rsa.PrivateKey {
@@ -257,4 +260,81 @@ func (ts *ExternalTestSuite) TestInviteTokenExternalAzureErrorWhenEmailDoesntMat
 	u := performAuthorization(ts, "azure", code, "invite_token")
 
 	assertAuthorizationFailure(ts, u, "Invited email does not match emails from external provider", "invalid_request", "")
+}
+
+// azureIdentityOwner signs in with Microsoft as user, and returns the account the Microsoft identity
+// ended up on.
+func (ts *ExternalTestSuite) azureIdentityOwner(user string) (*url.URL, *models.User) {
+	setupAzureOverrideVerifiers()
+
+	tokenCount := 0
+	server := AzureTestSignupSetup(ts, &tokenCount, "authcode", user)
+	defer server.Close()
+
+	u := performAuthorization(ts, "azure", "authcode", "")
+	ts.Require().Equal(1, tokenCount)
+
+	identity, err := models.FindIdentityByIdAndProvider(ts.API.db, "azuretestid", "azure")
+	ts.Require().NoError(err)
+	owner, err := models.FindUserByID(ts.API.db, identity.UserID)
+	ts.Require().NoError(err)
+	return u, owner
+}
+
+// refusesUnverifiedAzureLink signs in with an email Microsoft did not vouch for, that another account
+// already has. It checks the login stayed off that account and hands the redirect to check.
+func (ts *ExternalTestSuite) refusesUnverifiedAzureLink(autoconfirm bool, check func(u *url.URL)) {
+	for desc, user := range map[string]string{
+		"xms_edov missing": azureUserNoEdov,
+		"xms_edov false":   azureUserUnverified,
+	} {
+		ts.Run(desc, func() {
+			ts.SetupTest()
+			ts.Config.Mailer.Autoconfirm = autoconfirm
+			existing, err := ts.createUser("azuretestid", "azure@example.com", "Azure Test", "", "")
+			ts.Require().NoError(err)
+
+			u, owner := ts.azureIdentityOwner(user)
+
+			ts.NotEqual(existing.ID, owner.ID)
+			ts.Empty(owner.GetEmail())
+			check(u)
+		})
+	}
+}
+
+func (ts *ExternalTestSuite) TestExternalAzureUnverifiedEmailIsNotLinked() {
+	ts.refusesUnverifiedAzureLink(false, func(u *url.URL) {
+		ts.Equal("provider_email_needs_verification", u.Query().Get("error_code"))
+		ts.NotContains(u.Fragment, "access_token")
+	})
+}
+
+// Auto-confirm trusts what other providers send, but a Microsoft tenant can put any address in the
+// email claim, so an unverified one never opens the account that has it.
+func (ts *ExternalTestSuite) TestExternalAzureUnverifiedEmailIsNotLinkedWithAutoconfirm() {
+	ts.refusesUnverifiedAzureLink(true, func(u *url.URL) {
+		ts.Contains(u.Fragment, "access_token")
+	})
+}
+
+func (ts *ExternalTestSuite) TestExternalAzureVerifiedEmailIsLinked() {
+	existing, err := ts.createUser("azuretestid", "azure@example.com", "Azure Test", "", "")
+	ts.Require().NoError(err)
+
+	_, owner := ts.azureIdentityOwner(azureUser)
+
+	ts.Equal(existing.ID, owner.ID)
+}
+
+// A Microsoft identity linked before xms_edov was required keeps signing in to its account.
+func (ts *ExternalTestSuite) TestExternalAzureLinkedIdentityStillSignsIn() {
+	existing, err := ts.createUserWithIdentity("azure", "azuretestid", "azure@example.com", "Azure Test", "", "")
+	ts.Require().NoError(err)
+	ts.Require().NoError(existing.Confirm(ts.API.db))
+
+	u, owner := ts.azureIdentityOwner(azureUserNoEdov)
+
+	ts.Equal(existing.ID, owner.ID)
+	ts.Contains(u.Fragment, "access_token")
 }

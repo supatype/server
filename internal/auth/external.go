@@ -591,8 +591,18 @@ func (a *API) loadExternalStateFromUUID(ctx context.Context, db *storage.Connect
 	return withSignature(ctx, stateID.String()), nil
 }
 
+// providerContext lets dev mode reach a local identity provider over plain
+// HTTP, as SAML dev mode does for metadata fetches. Production keeps the guard.
+func (a *API) providerContext(ctx context.Context) context.Context {
+	if a.config != nil && a.config.IsDevMode() {
+		return provider.WithDevModeClient(ctx)
+	}
+	return ctx
+}
+
 // Provider returns a Provider interface for the given name.
 func (a *API) Provider(ctx context.Context, name string, scopes string) (provider.Provider, conf.OAuthProviderConfiguration, error) {
+	ctx = a.providerContext(ctx)
 	config := a.config
 	db := a.db.WithContext(ctx)
 	name = strings.ToLower(name)

@@ -50,6 +50,16 @@ func SetTransportForTest(rt http.RoundTripper) {
 	newProviderTransport = func(time.Duration) http.RoundTripper { return rt }
 }
 
+// WithDevModeClient returns ctx carrying an unguarded HTTP client for local
+// identity providers in dev mode. Callers use it only when the server runs in
+// dev mode; production keeps the guarded transport.
+func WithDevModeClient(ctx context.Context) context.Context {
+	if ctx.Value(oauth2.HTTPClient) != nil {
+		return ctx
+	}
+	return oidc.ClientContext(ctx, &http.Client{Timeout: defaultTimeout})
+}
+
 // providerTransport enforces https and a public address for every request,
 // revalidates the URL at request time, and caps the response body.
 type providerTransport struct {

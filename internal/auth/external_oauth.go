@@ -58,6 +58,7 @@ func (a *API) loadFlowState(w http.ResponseWriter, r *http.Request) (context.Con
 }
 
 func (a *API) oAuthCallback(ctx context.Context, r *http.Request, providerType string) (*OAuthProviderData, error) {
+	ctx = a.providerContext(ctx)
 	db := a.db.WithContext(ctx)
 
 	var rq url.Values

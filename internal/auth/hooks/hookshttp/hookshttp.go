@@ -17,6 +17,7 @@ import (
 	"github.com/sirupsen/logrus"
 	"github.com/supatype/server/internal/auth/apierrors"
 	"github.com/supatype/server/internal/auth/hooks/hookserrors"
+	"github.com/supatype/server/internal/cimd"
 	"github.com/supatype/server/internal/conf"
 	"github.com/supatype/server/internal/observability"
 
@@ -35,6 +36,8 @@ type Dispatcher struct {
 	hookBackoff   time.Duration
 	hookRetries   int
 	limitResponse int64
+	// transport is a test seam; nil uses the guarded production transport.
+	transport http.RoundTripper
 }
 
 type Option interface {
@@ -117,7 +120,16 @@ func (o *Dispatcher) runHTTPHook(
 	// only the context's expiry satisfies errors.Is(err,
 	// context.DeadlineExceeded), which is what the timeout branch below tests
 	// for. The context bounds the body read as well, so nothing is given up.
-	client := http.Client{}
+	transport := o.transport
+	if transport == nil {
+		transport = cimd.NewGuardedTransport(o.hookTimeout)
+	}
+	client := http.Client{
+		Transport: transport,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
 	ctx, cancel := context.WithTimeout(ctx, o.hookTimeout)
 	defer cancel()
 

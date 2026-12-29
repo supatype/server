@@ -428,6 +428,11 @@ func TestValidateExtensibilityPointURI(t *testing.T) {
 		// Negative test cases
 		{desc: "Invalid HTTP URI", uri: "http://asdfgggg.website.co/functions/v1/custom-sms-sender", expectError: true},
 		{desc: "Invalid HTTPS URI (HTTP)", uri: "http://asdfgggqqwwerty.supatype.com/functions/v1/custom-sms-sender", expectError: true},
+		{desc: "HTTPS localhost rejected", uri: "https://localhost/functions/v1/hook", expectError: true},
+		{desc: "HTTPS loopback IP rejected", uri: "https://127.0.0.1/functions/v1/hook", expectError: true},
+		{desc: "HTTPS private IP rejected", uri: "https://10.0.0.1/functions/v1/hook", expectError: true},
+		{desc: "HTTPS link-local IP rejected", uri: "https://169.254.169.254/functions/v1/hook", expectError: true},
+		{desc: "HTTPS CGNAT IP rejected", uri: "https://100.64.0.1/functions/v1/hook", expectError: true},
 		{desc: "Invalid Schema Name", uri: "pg-functions://postgres/123auth/verification_hook_reject", expectError: true},
 		{desc: "Invalid Function Name", uri: "pg-functions://postgres/auth/123verification_hook_reject", expectError: true},
 		{desc: "Insufficient Path Parts", uri: "pg-functions://postgres/auth", expectError: true},
@@ -1193,6 +1198,19 @@ func TestMethods(t *testing.T) {
 		err := val.ApplyDefaults()
 		require.NoError(t, err)
 	}
+}
+
+func TestApplyDefaultsRejectsInvalidURIAllowListGlob(t *testing.T) {
+	val := &GlobalConfiguration{
+		JWT: JWTConfiguration{
+			Secret: "a",
+		},
+		URIAllowList: []string{
+			"http://localhost/[",
+		},
+	}
+	err := val.ApplyDefaults()
+	require.Error(t, err)
 }
 
 func TestLoading(t *testing.T) {

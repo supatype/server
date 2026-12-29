@@ -109,6 +109,31 @@ func TestValidateOAuthURL(t *testing.T) {
 			wantErr: true,
 			errMsg:  "link-local", // 169.254.0.0/16 is link-local and caught first
 		},
+		{
+			name:    "CGNAT range blocked",
+			url:     "https://100.64.0.1/token",
+			wantErr: true,
+		},
+		{
+			name:    "Benchmark range blocked",
+			url:     "https://198.18.0.1/token",
+			wantErr: true,
+		},
+		{
+			name:    "Documentation range blocked",
+			url:     "https://192.0.2.1/token",
+			wantErr: true,
+		},
+		{
+			name:    "Reserved range blocked",
+			url:     "https://240.0.0.1/token",
+			wantErr: true,
+		},
+		{
+			name:    "IPv6 unique local blocked",
+			url:     "https://[fd00::1]/token",
+			wantErr: true,
+		},
 
 		// Invalid URLs (caught by URL parsing)
 		{

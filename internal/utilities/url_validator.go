@@ -5,11 +5,13 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strings"
 	"time"
 
 	"github.com/supatype/server/internal/auth/apierrors"
+	"github.com/supatype/server/internal/cimd"
 )
 
 // ValidateOAuthURL validates that a URL is safe for OAuth/OIDC operations
@@ -41,12 +43,31 @@ func ValidateOAuthURL(urlStr string) error {
 		)
 	}
 
+	return ValidatePublicHost(hostname)
+}
+
+// ValidatePublicHost rejects a hostname that is localhost or resolves to any
+// address that is not globally routable.
+func ValidatePublicHost(hostname string) error {
+	hostname = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(hostname)), ".")
+	if hostname == "" {
+		return apierrors.NewBadRequestError(
+			apierrors.ErrorCodeValidationFailed,
+			"URL must have a valid hostname",
+		)
+	}
+
 	// Check for localhost and loopback
 	if isLocalhost(hostname) {
 		return apierrors.NewBadRequestError(
 			apierrors.ErrorCodeValidationFailed,
 			"URL cannot point to localhost or loopback addresses",
 		)
+	}
+
+	// Validate an IP literal without a DNS lookup.
+	if addr, err := netip.ParseAddr(hostname); err == nil {
+		return validateAddr(addr)
 	}
 
 	// Resolve hostname to IP addresses
@@ -94,19 +115,31 @@ func isLocalhost(hostname string) bool {
 	return false
 }
 
-// validateIP checks if an IP address is safe for OAuth/OIDC operations
+// validateIP checks if an IP address is safe for OAuth/OIDC operations.
 func validateIP(ip net.IP) error {
-	// Block loopback addresses (127.0.0.0/8, ::1)
-	if ip.IsLoopback() {
+	addr, ok := netip.AddrFromSlice(ip)
+	if !ok {
+		return apierrors.NewBadRequestError(
+			apierrors.ErrorCodeValidationFailed,
+			"URL resolved to an invalid IP address",
+		)
+	}
+	return validateAddr(addr)
+}
+
+// validateAddr checks one resolved address against the server's single address policy.
+func validateAddr(addr netip.Addr) error {
+	addr = addr.Unmap().WithZone("")
+
+	if addr.IsLoopback() {
 		return apierrors.NewBadRequestError(
 			apierrors.ErrorCodeValidationFailed,
 			"URL cannot resolve to loopback addresses",
 		)
 	}
 
-	// Block private network addresses (RFC 1918)
-	// 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16
-	if ip.IsPrivate() {
+	// Block private network addresses (RFC 1918, fc00::/7)
+	if addr.IsPrivate() {
 		return apierrors.NewBadRequestError(
 			apierrors.ErrorCodeValidationFailed,
 			"URL cannot resolve to private network addresses",
@@ -114,23 +147,15 @@ func validateIP(ip net.IP) error {
 	}
 
 	// Block link-local addresses (169.254.0.0/16, fe80::/10)
-	if ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() {
+	if addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() {
 		return apierrors.NewBadRequestError(
 			apierrors.ErrorCodeValidationFailed,
 			"URL cannot resolve to link-local addresses",
 		)
 	}
 
-	// Block cloud metadata endpoints (169.254.169.254)
-	if ip.String() == "169.254.169.254" {
-		return apierrors.NewBadRequestError(
-			apierrors.ErrorCodeValidationFailed,
-			"URL cannot resolve to cloud metadata endpoints",
-		)
-	}
-
 	// Block multicast addresses
-	if ip.IsMulticast() {
+	if addr.IsMulticast() {
 		return apierrors.NewBadRequestError(
 			apierrors.ErrorCodeValidationFailed,
 			"URL cannot resolve to multicast addresses",
@@ -138,30 +163,37 @@ func validateIP(ip net.IP) error {
 	}
 
 	// Block unspecified addresses (0.0.0.0, ::)
-	if ip.IsUnspecified() {
+	if addr.IsUnspecified() {
 		return apierrors.NewBadRequestError(
 			apierrors.ErrorCodeValidationFailed,
 			"URL cannot resolve to unspecified addresses",
 		)
 	}
 
+	// Block CGNAT, benchmark, documentation, reserved and other non-public ranges.
+	if !cimd.PublicIP(addr) {
+		return apierrors.NewBadRequestError(
+			apierrors.ErrorCodeValidationFailed,
+			"URL cannot resolve to a private or reserved network address",
+		)
+	}
+
 	return nil
 }
 
-// FetchURLWithTimeout fetches a URL with timeout and SSRF protection
-// This is used for fetching OIDC discovery documents and JWKS
+// FetchURLWithTimeout fetches a URL with timeout and SSRF protection.
+// The transport connects only to public addresses at dial time and does not follow redirects.
 func FetchURLWithTimeout(ctx context.Context, urlStr string, timeout time.Duration) (*http.Response, error) {
 	// Validate URL first
 	if err := ValidateOAuthURL(urlStr); err != nil {
 		return nil, err
 	}
 
-	// Create HTTP client with timeout
 	client := &http.Client{
-		Timeout: timeout,
-		// Use a custom transport that re-validates the IP after DNS resolution
-		Transport: &ssrfProtectedTransport{
-			base: http.DefaultTransport,
+		Timeout:   timeout,
+		Transport: &ssrfProtectedTransport{base: cimd.NewGuardedTransport(timeout)},
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
 		},
 	}
 
@@ -190,15 +222,12 @@ func FetchURLWithTimeout(ctx context.Context, urlStr string, timeout time.Durati
 	return resp, nil
 }
 
-// ssrfProtectedTransport wraps http.RoundTripper with additional SSRF checks
-// TODO(cemal) :: should we keep it?
+// ssrfProtectedTransport re-validates the URL before delegating to the guarded dialer.
 type ssrfProtectedTransport struct {
 	base http.RoundTripper
 }
 
 func (t *ssrfProtectedTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	// Re-validate URL before making the request
-	// This protects against DNS rebinding attacks
 	if err := ValidateOAuthURL(req.URL.String()); err != nil {
 		return nil, fmt.Errorf("SSRF protection: %w", err)
 	}

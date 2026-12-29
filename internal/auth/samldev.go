@@ -28,6 +28,12 @@ func (p samlDevPolicy) allowsMetadataScheme(scheme string) bool {
 	return scheme == "https" || (p.dev && scheme == "http")
 }
 
+// allowsPrivateMetadataHosts reports whether metadata_url and its fetch may
+// use private or loopback addresses: in dev mode only, for a local IdP.
+func (p samlDevPolicy) allowsPrivateMetadataHosts() bool {
+	return p.dev
+}
+
 // allowsInsecureSOAPEndpoints reports whether the service provider may send
 // artifact resolution and other SOAP messages to an http endpoint of the
 // identity provider: in dev mode only. Those messages carry the user's

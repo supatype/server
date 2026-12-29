@@ -195,7 +195,7 @@ func (a *API) handleSamlAcs(w http.ResponseWriter, r *http.Request, studio *bool
 			logentry.Warn("SAML Metadata for identity provider will expire soon! Update its metadata_xml!")
 		}
 	} else if *ssoProvider.SAMLProvider.MetadataURL != "" && IsSAMLMetadataStale(idpMetadata, ssoProvider.SAMLProvider) {
-		rawMetadata, err := fetchSAMLMetadata(ctx, *ssoProvider.SAMLProvider.MetadataURL)
+		rawMetadata, err := fetchSAMLMetadata(ctx, *ssoProvider.SAMLProvider.MetadataURL, a.samlDev.allowsPrivateMetadataHosts())
 		if err != nil {
 			// Fail silently but raise warning and continue with existing metadata
 			logentry := log.WithField("sso_provider_id", ssoProvider.ID.String())

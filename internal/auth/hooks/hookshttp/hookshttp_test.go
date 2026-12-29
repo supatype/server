@@ -293,6 +293,9 @@ func TestDispatch(t *testing.T) {
 					WithBackoff(time.Second/50),
 				)
 			}
+			if dr.transport == nil {
+				dr.transport = ts.Client().Transport
+			}
 
 			hr := tc.hr
 			if hr == nil {

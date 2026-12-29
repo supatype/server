@@ -20,6 +20,7 @@ import (
 	"github.com/supatype/server/internal/auth/apierrors"
 	"github.com/supatype/server/internal/auth/models"
 	"github.com/supatype/server/internal/auth/storage"
+	"github.com/supatype/server/internal/cimd"
 	"github.com/supatype/server/internal/observability"
 	"github.com/supatype/server/internal/utilities"
 )
@@ -116,6 +117,12 @@ func (p *CreateSSOProviderParams) validate(forUpdate bool, dev samlDevPolicy) er
 		if !dev.allowsMetadataScheme(metadataURL.Scheme) {
 			return apierrors.NewBadRequestError(apierrors.ErrorCodeValidationFailed, "metadata_url is not a HTTPS URL")
 		}
+
+		if !dev.allowsPrivateMetadataHosts() {
+			if err := utilities.ValidatePublicHost(metadataURL.Hostname()); err != nil {
+				return apierrors.NewBadRequestError(apierrors.ErrorCodeValidationFailed, "metadata_url must point to a public internet address")
+			}
+		}
 	}
 
 	switch utilities.StringValue(p.NameIDFormat) {
@@ -138,11 +145,11 @@ func (p *CreateSSOProviderParams) validate(forUpdate bool, dev samlDevPolicy) er
 	return nil
 }
 
-func (p *CreateSSOProviderParams) metadata(ctx context.Context) ([]byte, *saml.EntityDescriptor, error) {
+func (p *CreateSSOProviderParams) metadata(ctx context.Context, dev samlDevPolicy) ([]byte, *saml.EntityDescriptor, error) {
 	rawMetadata := []byte(p.MetadataXML)
 	if p.MetadataURL != "" {
 		var err error
-		if rawMetadata, err = fetchSAMLMetadata(ctx, p.MetadataURL); err != nil {
+		if rawMetadata, err = fetchSAMLMetadata(ctx, p.MetadataURL, dev.allowsPrivateMetadataHosts()); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -203,10 +210,30 @@ func parseSAMLMetadata(rawMetadata []byte) (*saml.EntityDescriptor, error) {
 // that drops packets fails the request instead of holding it open.
 var samlMetadataFetchTimeout = 10 * time.Second
 
+// maxSAMLMetadataBytes caps a metadata response body.
+const maxSAMLMetadataBytes = 1 << 20
+
+// newSAMLMetadataTransport builds the transport used for metadata fetches.
+// Tests replace it to reach loopback TLS servers; production uses the guarded transport.
+var newSAMLMetadataTransport = func(allowPrivate bool) http.RoundTripper {
+	if allowPrivate {
+		return &http.Transport{
+			Proxy:                  nil,
+			DialContext:            (&net.Dialer{Timeout: samlMetadataFetchTimeout}).DialContext,
+			DisableKeepAlives:      true,
+			ForceAttemptHTTP2:      true,
+			TLSHandshakeTimeout:    samlMetadataFetchTimeout,
+			ResponseHeaderTimeout:  samlMetadataFetchTimeout,
+			MaxResponseHeaderBytes: 16 * 1024,
+		}
+	}
+	return cimd.NewGuardedTransport(samlMetadataFetchTimeout)
+}
+
 // fetchSAMLMetadata fetches metadataURL from this server. Every failure is a
 // saml_metadata_fetch_failed error naming the host and a short reason; the
 // full error is kept as the internal error, which is logged.
-func fetchSAMLMetadata(ctx context.Context, metadataURL string) ([]byte, error) {
+func fetchSAMLMetadata(ctx context.Context, metadataURL string, allowPrivate bool) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, samlMetadataFetchTimeout)
 	defer cancel()
 
@@ -218,7 +245,13 @@ func fetchSAMLMetadata(ctx context.Context, metadataURL string) ([]byte, error) 
 	req.Header.Set("Accept", "application/xml;charset=UTF-8")
 	req.Header.Set("Accept-Charset", "UTF-8")
 
-	resp, err := http.DefaultClient.Do(req)
+	client := &http.Client{
+		Transport: newSAMLMetadataTransport(allowPrivate),
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, samlMetadataFetchError(metadataURL, samlMetadataFetchReason(err)).WithInternalError(err)
 	}
@@ -228,9 +261,12 @@ func fetchSAMLMetadata(ctx context.Context, metadataURL string) ([]byte, error) 
 		return nil, samlMetadataFetchError(metadataURL, fmt.Sprintf("it answered with HTTP status %d", resp.StatusCode))
 	}
 
-	data, err := io.ReadAll(resp.Body)
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxSAMLMetadataBytes+1))
 	if err != nil {
 		return nil, samlMetadataFetchError(metadataURL, samlMetadataFetchReason(err)).WithInternalError(err)
+	}
+	if len(data) > maxSAMLMetadataBytes {
+		return nil, samlMetadataFetchError(metadataURL, fmt.Sprintf("the response was larger than %d bytes", maxSAMLMetadataBytes))
 	}
 
 	return data, nil
@@ -254,6 +290,8 @@ func samlMetadataFetchReason(err error) string {
 	var certErr *tls.CertificateVerificationError
 	var netErr net.Error
 	switch {
+	case errors.Is(err, cimd.ErrBlockedAddress):
+		return "the address is not public"
 	case errors.Is(err, errConnectionRefused):
 		return "connection refused"
 	case errors.As(err, &dnsErr):
@@ -281,7 +319,7 @@ func (a *API) adminSSOProvidersCreate(w http.ResponseWriter, r *http.Request) er
 		return err
 	}
 
-	rawMetadata, metadata, err := params.metadata(ctx)
+	rawMetadata, metadata, err := params.metadata(ctx, a.samlDev)
 	if err != nil {
 		return err
 	}
@@ -371,7 +409,7 @@ func (a *API) adminSSOProvidersUpdate(w http.ResponseWriter, r *http.Request) er
 
 	if params.MetadataXML != "" || params.MetadataURL != "" {
 		// metadata is being updated
-		rawMetadata, metadata, err := params.metadata(ctx)
+		rawMetadata, metadata, err := params.metadata(ctx, a.samlDev)
 		if err != nil {
 			return err
 		}

@@ -22,6 +22,7 @@ import (
 	"github.com/supatype/server/internal/functions"
 	"github.com/supatype/server/internal/modelhooks"
 	"github.com/supatype/server/internal/proxy"
+	"github.com/supatype/server/internal/workerauth"
 )
 
 // workerListPath is the worker's reserved route for the functions it serves. The underscore prefix
@@ -67,7 +68,7 @@ func functionsLister(
 
 		switch {
 		case base != "":
-			served, err := askWorker(r.Context(), client, base)
+			served, err := askWorker(r.Context(), client, base, cfg.WorkerSecret)
 			if err != nil {
 				return nil, err
 			}
@@ -105,7 +106,7 @@ func projectWorkerURL(cfg *config.Config, m *proxy.RouteManifest) string {
 }
 
 // askWorker is what the worker at base says it serves.
-func askWorker(ctx context.Context, client *http.Client, base string) ([]functions.FunctionMeta, error) {
+func askWorker(ctx context.Context, client *http.Client, base, secret string) ([]functions.FunctionMeta, error) {
 	ctx, cancel := context.WithTimeout(ctx, workerListTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+workerListPath, nil)
@@ -113,12 +114,13 @@ func askWorker(ctx context.Context, client *http.Client, base string) ([]functio
 		// Not the error itself: it quotes the worker's address, which is not the caller's to know.
 		return nil, fmt.Errorf("%w: the request could not be built", functions.ErrWorkerUnavailable)
 	}
+	workerauth.Sign(req, secret)
 	res, err := client.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("%w: could not reach it", functions.ErrWorkerUnavailable)
 	}
 	defer func() { _ = res.Body.Close() }()
-	// A redirect is a failure, not something to chase: the client does not follow it (workerListClient).
+	// A redirect is a failure, not something to chase: the client does not follow it (workerauth.Client).
 	if res.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("%w: it answered %d", functions.ErrWorkerUnavailable, res.StatusCode)
 	}
@@ -133,12 +135,4 @@ func askWorker(ctx context.Context, client *http.Client, base string) ([]functio
 		return nil, fmt.Errorf("%w: its list could not be read", functions.ErrWorkerUnavailable)
 	}
 	return body.Data, nil
-}
-
-// workerListClient is the client the list call uses. It never follows a redirect: a worker that
-// answers one is pointing this server at somewhere the project did not configure.
-func workerListClient() *http.Client {
-	return &http.Client{
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}
 }

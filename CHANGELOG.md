@@ -1,5 +1,19 @@
 # Changelog
 
+## [2.34.1](https://github.com/supatype/server/compare/v2.34.0...v2.34.1) (2026-12-29)
+
+
+### Bug Fixes
+
+* **keyspace:** carry the site rebuild settings to managed gateways ([#271](https://github.com/supatype/server/issues/271)) ([1f2cb1d](https://github.com/supatype/server/commit/1f2cb1d07d1a57a3595426e2a6c1fbe4a3ba7b54))
+
+## [2.34.0](https://github.com/supatype/server/compare/v2.33.1...v2.34.0) (2026-12-28)
+
+
+### Features
+
+* **functions:** sign the server's own calls to the functions worker ([#264](https://github.com/supatype/server/issues/264)) ([0e9062a](https://github.com/supatype/server/commit/0e9062a83ab32249791ad5b2a08becc5e56bb5c2))
+
 ## [2.33.1](https://github.com/supatype/server/compare/v2.33.0...v2.33.1) (2026-12-28)
 
 

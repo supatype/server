@@ -1,8 +1,8 @@
 package deno
 
 import (
-	"bufio"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -17,10 +17,19 @@ import (
 	"github.com/sirupsen/logrus"
 )
 
+const logRingSize = 1000 // max log lines retained in memory
+
+// A watched worker asks for a new process with a line of its own on stdout: restartRequest, a space and
+// the value this process was given in restartTokenEnv (the worker's restart-request.ts). It takes its
+// secrets out of its environment as it starts, and a --watch reload evaluates it again in the same
+// process, where they are gone and where nothing may be left for it to find them by, since function
+// code could read that too. It cannot end the process by itself: Deno's watcher outlives Deno.exit.
+//
+// The value is new for each process and the worker withholds it from functions, so that neither what a
+// function prints nor a log line quoting a caller's path is taken for a request.
 const (
-	backoffInitial = 1 * time.Second
-	backoffMax     = 30 * time.Second
-	logRingSize    = 1000 // max log lines retained in memory
+	restartRequest  = "supatype:restart-worker"
+	restartTokenEnv = "SUPATYPE_WORKER_RESTART_TOKEN" // #nosec G101 -- a variable's name, not its value
 )
 
 // command builds the child process.
@@ -53,7 +62,7 @@ type LogLine struct {
 // It spawns `deno run [--watch] --allow-net --allow-env --allow-read {serveEntry}` where
 // serveEntry is the generated router (uses `Deno.serve` internally, the same role as a
 // dedicated `deno serve` file server, but `deno run` is required for our multi-route TS entry).
-// Restarts on crash with exponential backoff (1s → 2s → 4s → … → 30s cap).
+// Restarts on crash with exponential backoff (pacing.go).
 // PORT must be communicated via environment; the child's PORT is overridden so it cannot
 // inherit the main server's listen port by mistake.
 type Manager struct {
@@ -62,6 +71,7 @@ type Manager struct {
 	port       int
 	env        []string // extra env vars in "KEY=VALUE" form
 	watch      bool     // when true, Deno is started with --watch (dev hot reload)
+	denyRead   string   // paths Deno refuses to read (see DenyRead)
 
 	mu      sync.Mutex
 	cancel  context.CancelFunc
@@ -93,6 +103,25 @@ func New(denoPath, serveEntry string, port int, env []string, watch bool) *Manag
 		watch:      watch,
 		logBuf:     make([]LogLine, 0, logRingSize),
 	}
+}
+
+// DenyRead names paths the Deno process may not read, as the value of its --deny-read flag: a comma
+// separated list. `supatype dev` passes the project's env files and credentials.
+func (m *Manager) DenyRead(list string) {
+	m.denyRead = list
+}
+
+// args is the command line of one Deno process.
+func (m *Manager) args() []string {
+	args := []string{"run"}
+	if m.watch {
+		args = append(args, "--watch")
+	}
+	args = append(args, "--allow-net", "--allow-env", "--allow-read")
+	if m.denyRead != "" {
+		args = append(args, "--deny-read="+m.denyRead)
+	}
+	return append(args, m.serveEntry)
 }
 
 // Start spawns the Deno process and begins the crash-restart loop.
@@ -237,7 +266,7 @@ func (m *Manager) appendLog(level, message string) {
 }
 
 func (m *Manager) runLoop(ctx context.Context) {
-	backoff := backoffInitial
+	pace := newPacing()
 
 	for {
 		if ctx.Err() != nil {
@@ -257,29 +286,37 @@ func (m *Manager) runLoop(ctx context.Context) {
 			"port":  m.port,
 		}).Info("deno: starting edge functions server")
 
-		if err := m.run(ctx); err != nil {
-			if ctx.Err() != nil {
-				// Context cancelled: a clean shutdown, not a crash.
-				return
-			}
+		begun := time.Now()
+		err := m.run(ctx)
+		if ctx.Err() != nil {
+			// Context cancelled: a clean shutdown, not a crash.
+			return
+		}
+		wait := pace.next(err, time.Since(begun))
+		if err != nil {
+			logrus.WithError(err).Warnf("deno: process exited, restarting in %s", wait)
+		}
 
-			logrus.WithError(err).Warnf("deno: process exited, restarting in %s", backoff)
-
-			select {
-			case <-ctx.Done():
-				return
-			case <-time.After(backoff):
-			}
-
-			backoff = min(backoff*2, backoffMax)
-		} else {
-			// Clean exit: reset the backoff.
-			backoff = backoffInitial
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(wait):
 		}
 	}
 }
 
-// run spawns a single Deno process and blocks until it exits.
+// restartLine is the line with which the next process may ask to be replaced, and what tells it the
+// value in it. One that is not watched never reloads: it is told nothing, and no line is its request.
+func (m *Manager) restartLine() (line string, env []string) {
+	if !m.watch {
+		return "", nil
+	}
+	token := rand.Text()
+	return restartRequest + " " + token, []string{restartTokenEnv + "=" + token}
+}
+
+// run spawns a single Deno process and blocks until it exits. The error is errRestartAsked when it was
+// ended because it asked to be replaced.
 func (m *Manager) run(ctx context.Context) error {
 	if err := validateCommandPath(m.denoPath, "deno path"); err != nil {
 		return err
@@ -288,19 +325,9 @@ func (m *Manager) run(ctx context.Context) error {
 		return err
 	}
 
-	args := []string{"run"}
-	if m.watch {
-		args = append(args, "--watch")
-	}
-	args = append(args,
-		"--allow-net",
-		"--allow-env",
-		"--allow-read",
-		m.serveEntry,
-	)
-
-	cmd := command(ctx, m.denoPath, args...)
-	cmd.Env = envForDenoProcess(m.port, m.env)
+	cmd := command(ctx, m.denoPath, m.args()...)
+	restartLine, restartEnv := m.restartLine()
+	cmd.Env = envForDenoProcess(m.port, slices.Concat(m.env, restartEnv))
 
 	// 0.9.1 release test (FF12): a worker left behind by a server that was
 	// killed kept the functions port, and the next server could not start
@@ -326,22 +353,35 @@ func (m *Manager) run(ctx context.Context) error {
 		logrus.WithError(err).Warn("deno: the worker may outlive this server if it is killed")
 	}
 
-	// Drain stdout and stderr concurrently into the ring buffer.
+	asked := m.drain(stdout, stderr, restartLine, func() { _ = cmd.Process.Kill() })
+	err = cmd.Wait()
+	if asked {
+		return errRestartAsked
+	}
+	return err
+}
+
+// drain reads both streams into the ring buffer until they end. When restartLine, unless it is empty,
+// is a line of stdout, the process is ended with kill, and drain reports that it asked.
+func (m *Manager) drain(stdout, stderr io.Reader, restartLine string, kill func()) (asked bool) {
 	var wg sync.WaitGroup
-	drain := func(r io.Reader, level string) {
+	read := func(r io.Reader, level string, onLine func(string)) {
 		defer wg.Done()
-		scanner := bufio.NewScanner(r)
-		for scanner.Scan() {
-			line := scanner.Text()
+		eachLine(r, func(line string) {
 			m.appendLog(level, line)
-		}
+			onLine(line)
+		})
 	}
 	wg.Add(2)
-	go drain(stdout, "info")
-	go drain(stderr, "error")
+	go read(stdout, "info", func(line string) {
+		if restartLine != "" && line == restartLine {
+			asked = true
+			kill()
+		}
+	})
+	go read(stderr, "error", func(string) {})
 	wg.Wait()
-
-	return cmd.Wait()
+	return asked
 }
 
 func validateCommandPath(pathValue, label string) error {

@@ -17,7 +17,7 @@
 # in it. Renaming SUPATYPE_* to SUPATYPE_* should rewrite this file wholesale and
 # change nothing else about what the service reads.
 #
-# total: 644 names
+# total: 646 names
 
 DATABASE_URL
     struct internal/conf.GlobalConfiguration
@@ -155,6 +155,8 @@ SUPATYPE_DB_POOLER_URL
 SUPATYPE_DB_PUBLIC_URL
     struct internal/config.Config
 SUPATYPE_DB_SCHEMA
+    struct internal/config.Config
+SUPATYPE_DENO_DENY_READ
     struct internal/config.Config
 SUPATYPE_DENO_FUNCTIONS_DIR
     struct internal/config.Config
@@ -1311,6 +1313,8 @@ SUPATYPE_WEBAUTHN_RP_ORIGINS
 SUPATYPE_WEBHOOK_ALLOW_PRIVATE_ADDRESSES
     struct internal/config.Config
 SUPATYPE_WEBHOOK_DELIVERY_RETENTION_DAYS
+    struct internal/config.Config
+SUPATYPE_WORKER_SECRET
     struct internal/config.Config
 VALKEY_ADDR
     struct internal/config.Config

@@ -297,6 +297,9 @@ func NewWithApp(ctx context.Context) (http.Handler, http.Handler, func(), error)
 	workerURL := strings.TrimSpace(srvCfg.FunctionsWorkerURL)
 	if workerURL != "" {
 		logrus.WithField("url", workerURL).Info("serve: using external functions worker (in-process Deno disabled)")
+		if strings.TrimSpace(srvCfg.WorkerSecret) == "" {
+			logrus.Warn("serve: SUPATYPE_WORKER_SECRET is not set: the functions worker refuses hooks, its log tail and its function list")
+		}
 	}
 	if dm = denoSupervisor(srvCfg, authCfg.API.ExternalURL); dm != nil {
 		startDenoWorker(ctx, dm)

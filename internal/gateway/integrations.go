@@ -8,7 +8,6 @@ import (
 	"github.com/supatype/server/internal/integrations"
 	"github.com/supatype/server/internal/integrations/connections"
 	eventsync "github.com/supatype/server/internal/integrations/sync"
-	"github.com/supatype/server/internal/modelhooks"
 	"github.com/supatype/server/internal/proxy"
 )
 
@@ -51,7 +50,7 @@ func integrationsDeps(cfg *config.Config, enc conf.DatabaseEncryptionConfigurati
 // dispatcher and worker address the after hooks use.
 func integrationHooks(cfg *config.Config, manifest func() *proxy.RouteManifest, inProcessDeno bool) eventsync.HookCaller {
 	return eventsync.DispatcherCaller{
-		Dispatcher: modelhooks.NewDispatcher(nil, cfg.JWTSecret),
+		Dispatcher: hookDispatcher(cfg),
 		Resolve:    hookResolver(cfg, manifest, inProcessDeno),
 	}
 }

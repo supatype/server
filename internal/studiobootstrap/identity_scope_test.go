@@ -2,6 +2,7 @@ package studiobootstrap
 
 import (
 	"encoding/json"
+	"reflect"
 	"testing"
 )
 
@@ -85,5 +86,34 @@ func TestUnreadableRulesAreNotShareable(t *testing.T) {
 func TestAbsentRuleIsNotIdentityDependent(t *testing.T) {
 	if IsIdentityDependent(nil) {
 		t.Error("an absent rule denies; it does not vary by caller")
+	}
+}
+
+// A tenanted model is policy-scoped per tenant even when its read rule looks
+// public or is absent, so it must never be classified as shareable.
+func TestIdentityScopedTablesTreatsTenantedModelsAsIdentityDependent(t *testing.T) {
+	ast := []byte(`{"models":[
+		{"name":"Secret","annotations":{"db":{"tableName":"secrets"}},"options":{"tenanted":true}},
+		{"name":"PublicTenant","annotations":{"db":{"tableName":"tenant_public"},"platform":{"access":{"read":{"type":"public"}}}},"options":{"tenanted":true}},
+		{"name":"ObjectTenant","annotations":{"db":{"tableName":"object_tenant"}},"options":{"tenanted":{"column":"org_id"}}},
+		{"name":"Public","annotations":{"db":{"tableName":"public_posts"},"platform":{"access":{"read":{"type":"public"}}}},"options":{"tenanted":false}},
+		{"name":"Plain","annotations":{"db":{"tableName":"plain"}}},
+		{"name":"NoTable","options":{"tenanted":true}}
+	]}`)
+
+	got, err := identityScopedTablesFromAST(ast)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]bool{
+		"secrets":       true,
+		"tenant_public": true,
+		"object_tenant": true,
+		"public_posts":  false,
+		"plain":         false,
+		"NoTable":       true,
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %v, want %v", got, want)
 	}
 }

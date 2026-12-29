@@ -125,6 +125,8 @@ func (tc *TenantConfig) mergeRoutingInto(m *proxy.RouteManifest) {
 	if tc.Webhooks != nil {
 		m.Webhooks = proxy.CloneWebhooks(tc.Webhooks)
 	}
+	// Wholesale, each on its own: a model that no longer rebuilds the site has to stop at once.
+	proxy.MergeRouteManifest(m, &proxy.RouteManifest{SiteRebuild: tc.SiteRebuild, SiteRebuildTarget: tc.SiteRebuildTarget})
 	// Wholesale, as the file manifest's overlay does: a validator removed from the schema has to
 	// stop running.
 	if tc.Validators != nil {

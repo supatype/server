@@ -2,6 +2,8 @@ package keyspace
 
 import (
 	"encoding/json"
+	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/supatype/server/internal/proxy"
@@ -152,4 +154,138 @@ func TestTenantConfigCarriesTheFullEffectiveAppMCPEntry(t *testing.T) {
 	if !app.Disabled("Task", "delete") || len(app.Models) != 1 {
 		t.Fatalf("exposure did not reach the manifest: %+v", app)
 	}
+}
+
+// tenantConfigOf reads a tenant config as the control plane writes it.
+func tenantConfigOf(t *testing.T, raw string) *TenantConfig {
+	t.Helper()
+	var tc TenantConfig
+	if err := json.Unmarshal([]byte(raw), &tc); err != nil {
+		t.Fatal(err)
+	}
+	return &tc
+}
+
+// Cloud has no manifest file, so what rebuilds a project's static site arrives through the tenant
+// config. Without it a managed gateway watched no model and had no target, so publishing rebuilt nothing.
+func TestTenantConfigCarriesTheSiteRebuildMapAndTarget(t *testing.T) {
+	tc := tenantConfigOf(t, `{
+		"site_rebuild":{
+			"page":{"model":"Page","sites":"all","visibleAt":"published_at"},
+			"_global_cv":{"model":"Cv","sites":"all"},
+			"docs":{"model":"Doc","sites":["docs"]}},
+		"site_rebuild_target":{"kind":"supatype"}}`)
+	base := &proxy.RouteManifest{Schema: "public"}
+	tc.mergeRoutingInto(base)
+
+	want := map[string]proxy.TableSiteRebuild{
+		"page":       {Model: "Page", Sites: proxy.AllSites(), VisibleAt: "published_at"},
+		"_global_cv": {Model: "Cv", Sites: proxy.AllSites()},
+		"docs":       {Model: "Doc", Sites: proxy.SiteSelector{Names: []string{"docs"}}},
+	}
+	if !reflect.DeepEqual(base.SiteRebuild, want) {
+		t.Errorf("site_rebuild = %+v, want %+v", base.SiteRebuild, want)
+	}
+	if base.SiteRebuildTarget == nil || base.SiteRebuildTarget.Kind != proxy.SiteRebuildSupatype {
+		t.Errorf("site_rebuild_target = %+v, want the supatype target", base.SiteRebuildTarget)
+	}
+}
+
+// Every kind of target reads through the tenant config, a webhook address held in a secret included.
+func TestTenantConfigCarriesEveryKindOfRebuildTarget(t *testing.T) {
+	for raw, want := range map[string]proxy.SiteRebuildTarget{
+		`{"kind":"github","repo":"acme/site","event":"content","token":{"env":"GH_TOKEN"}}`: {
+			Kind: proxy.SiteRebuildGitHub, Repo: "acme/site", Event: "content", Token: &proxy.EnvRef{Env: "GH_TOKEN"}},
+		`{"kind":"webhook","url":"https://ci.example.com/hook","secret":{"env":"HOOK_SECRET"}}`: {
+			Kind: proxy.SiteRebuildWebhook, URL: "https://ci.example.com/hook", Secret: &proxy.EnvRef{Env: "HOOK_SECRET"}},
+		`{"kind":"webhook","url":{"env":"HOOK_URL"},"secret":{"env":"HOOK_SECRET"}}`: {
+			Kind: proxy.SiteRebuildWebhook, URLEnv: &proxy.EnvRef{Env: "HOOK_URL"}, Secret: &proxy.EnvRef{Env: "HOOK_SECRET"}},
+	} {
+		base := &proxy.RouteManifest{}
+		tenantConfigOf(t, `{"site_rebuild_target":`+raw+`}`).mergeRoutingInto(base)
+		if base.SiteRebuildTarget == nil || !reflect.DeepEqual(*base.SiteRebuildTarget, want) {
+			t.Errorf("%s: target = %+v, want %+v", raw, base.SiteRebuildTarget, want)
+		}
+	}
+}
+
+func TestTheSiteRebuildMapIsReplacedWholesale(t *testing.T) {
+	base := &proxy.RouteManifest{}
+	tenantConfigOf(t, `{"site_rebuild":{"page":{"model":"Page","sites":"all"},"drafts":{"model":"Draft","sites":"all"}}}`).mergeRoutingInto(base)
+	if len(base.SiteRebuild) != 2 {
+		t.Fatalf("the first config did not reach the manifest: %+v", base.SiteRebuild)
+	}
+	tenantConfigOf(t, `{"site_rebuild":{"page":{"model":"Page","sites":"all"}}}`).mergeRoutingInto(base)
+	if _, stale := base.SiteRebuild["drafts"]; stale || len(base.SiteRebuild) != 1 {
+		t.Fatalf("a model the push removed still rebuilds the site: %+v", base.SiteRebuild)
+	}
+}
+
+// The two keys stand alone: a config with neither changes nothing, and one with a map keeps the target.
+func TestTenantConfigWithoutSiteRebuildLeavesTheBaseAlone(t *testing.T) {
+	base := &proxy.RouteManifest{
+		SiteRebuild:       map[string]proxy.TableSiteRebuild{"posts": {Model: "Post", Sites: proxy.AllSites()}},
+		SiteRebuildTarget: &proxy.SiteRebuildTarget{Kind: proxy.SiteRebuildSupatype},
+	}
+	tenantConfigOf(t, `{"schema":"public"}`).mergeRoutingInto(base)
+	if _, ok := base.SiteRebuild["posts"]; !ok || base.SiteRebuildTarget == nil {
+		t.Fatalf("an unrelated tenant config cleared the rebuild settings: %+v, %+v", base.SiteRebuild, base.SiteRebuildTarget)
+	}
+	tenantConfigOf(t, `{"site_rebuild":{"page":{"model":"Page","sites":"all"}}}`).mergeRoutingInto(base)
+	if _, ok := base.SiteRebuild["page"]; !ok || base.SiteRebuildTarget == nil {
+		t.Fatalf("a config with only a map lost it or the target: %+v, %+v", base.SiteRebuild, base.SiteRebuildTarget)
+	}
+}
+
+// Everything a push can put in the manifest has to have a tenant config field and be merged from it,
+// or the feature is off on Cloud only, in silence. `services` is the one key told another way: the
+// control plane writes a switch for each service (storage_enabled and so on).
+func TestTenantConfigCarriesEveryManifestKey(t *testing.T) {
+	tenantFields := fieldsByKey(reflect.TypeFor[TenantConfig]())
+	for key, manifestField := range fieldsByKey(reflect.TypeFor[proxy.RouteManifest]()) {
+		if key == "services" {
+			continue
+		}
+		tenantField, ok := tenantFields[key]
+		if !ok {
+			t.Errorf("the manifest key %q has no TenantConfig field, so a managed gateway never sees it", key)
+			continue
+		}
+		var tc TenantConfig
+		var m proxy.RouteManifest
+		field := reflect.ValueOf(&tc).Elem().FieldByIndex(tenantField.Index)
+		field.Set(nonEmpty(field.Type()))
+		tc.mergeRoutingInto(&m)
+		if reflect.ValueOf(m).FieldByIndex(manifestField.Index).IsZero() {
+			t.Errorf("mergeRoutingInto does not copy %q, so a managed gateway never sees it", key)
+		}
+	}
+}
+
+// fieldsByKey is a struct's fields by the JSON key each is read from.
+func fieldsByKey(typ reflect.Type) map[string]reflect.StructField {
+	fields := map[string]reflect.StructField{}
+	for f := range typ.Fields() {
+		if name, _, _ := strings.Cut(f.Tag.Get("json"), ","); f.IsExported() && name != "" && name != "-" {
+			fields[name] = f
+		}
+	}
+	return fields
+}
+
+// nonEmpty is a value of typ that a merge counts as set: a map or list of one, or a non-empty string.
+func nonEmpty(typ reflect.Type) reflect.Value {
+	v := reflect.New(typ).Elem()
+	switch typ.Kind() {
+	case reflect.Map:
+		v.Set(reflect.MakeMap(typ))
+		v.SetMapIndex(nonEmpty(typ.Key()), nonEmpty(typ.Elem()))
+	case reflect.Slice:
+		v.Set(reflect.Append(v, nonEmpty(typ.Elem())))
+	case reflect.Pointer:
+		v.Set(reflect.New(typ.Elem()))
+	case reflect.String:
+		v.SetString("x")
+	}
+	return v
 }

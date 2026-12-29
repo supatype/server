@@ -66,7 +66,7 @@ func listenerConfig(cfg *config.Config, dsn string, manifest func() *proxy.Route
 		Resolve: hookResolver(cfg, manifest, inProcessDeno),
 		// A hook with no timeout of its own gets the listener's default here, not the two seconds a
 		// request-path hook gets.
-		Dispatcher:       modelhooks.NewDispatcher(nil, cfg.JWTSecret).WithDefaultTimeout(changelog.AfterHookTimeout),
+		Dispatcher:       hookDispatcher(cfg).WithDefaultTimeout(changelog.AfterHookTimeout),
 		FiredOnRequest:   modelhooks.NewRequestPathMarks(cfg.JWTSecret).Verify,
 		DeadLetters:      store,
 		CloseDeadLetters: closeStore,

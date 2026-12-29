@@ -2,6 +2,7 @@ package deno
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -13,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sirupsen/logrus"
 	"github.com/supatype/server/internal/testutil"
 )
 
@@ -41,6 +43,14 @@ func TestChildProcess(t *testing.T) {
 		fmt.Fprintln(os.Stderr, "crashing")
 		os.Exit(1)
 	case "linger":
+		<-time.After(30 * time.Second)
+	case "reload":
+		fmt.Fprintf(os.Stdout, "half a line\n%s %s\n", restartRequest, os.Getenv(restartTokenEnv))
+		<-time.After(30 * time.Second)
+	case "forge":
+		token := os.Getenv(restartTokenEnv)
+		fmt.Fprintf(os.Stdout, "%s\n%s guess\n", restartRequest, restartRequest)
+		fmt.Fprintf(os.Stdout, "Refused /_%s %s\n%s %s later\n", restartRequest, token, restartRequest, token)
 		<-time.After(30 * time.Second)
 	case "record":
 		// Says who it is, so a test can look for it after its server is gone.
@@ -187,6 +197,67 @@ func TestACrashedWorkerIsRestarted(t *testing.T) {
 	m.Stop()
 }
 
+// A watched worker that asks for a new process gets one at once: that is every save of a function file
+// in native dev. One that asks as soon as it starts, each time, is a loop, and is slowed down.
+func TestAWatchedWorkerThatAsksIsReplaced(t *testing.T) {
+	var starts atomic.Int64
+	childCommand(t, &starts)
+
+	m := manager(t, "reload")
+	m.watch = true
+	if err := m.run(context.Background()); !errors.Is(err, errRestartAsked) {
+		t.Fatalf("a worker that asked to be replaced ended with %v", err)
+	}
+
+	starts.Store(0)
+	begun := time.Now()
+	m.Start(context.Background())
+	testutil.Eventually(t, "the restarts that do not wait", func() bool { return starts.Load() > freeRestarts })
+	// Backing off from the first would have waited 1s, 2s and 4s.
+	if took := time.Since(begun); took > 4*time.Second {
+		t.Errorf("%d replacements took %s", freeRestarts, took)
+	}
+	time.Sleep(backoffInitial / 2)
+	if got := starts.Load(); got != freeRestarts+1 {
+		t.Errorf("started %d times, want a wait after %d", got, freeRestarts+1)
+	}
+	m.Stop()
+}
+
+// Only a whole line with this process's own value is a request. The text alone, another value, or the
+// request inside a line that quotes it (a caller's path in a log line, say) ends nothing.
+func TestOnlyTheWorkersOwnLineIsARequest(t *testing.T) {
+	m := manager(t, "forge")
+	m.watch = true
+	expectLeftRunning(t, m, 4)
+}
+
+// Without --watch nothing reloads, so the text is a function's own output and ends nothing.
+func TestAnUnwatchedWorkerIsNotEndedByItsOutput(t *testing.T) {
+	expectLeftRunning(t, manager(t, "reload"), 2)
+}
+
+// expectLeftRunning runs m's child, waits for the lines it prints, and fails if they end it.
+func expectLeftRunning(t *testing.T, m *Manager, lines int) {
+	t.Helper()
+	childCommand(t, nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	finished := make(chan error, 1)
+	go func() { finished <- m.run(ctx) }()
+	testutil.Eventually(t, "its output", func() bool { return len(m.RecentLogs(time.Time{}, 10)) == lines })
+	select {
+	case <-finished:
+		t.Error("the worker was ended")
+	case <-time.After(300 * time.Millisecond):
+	}
+	cancel()
+	select {
+	case <-finished:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the child outlived its context")
+	}
+}
+
 // Stop ends the loop rather than restarting for ever.
 func TestStopEndsTheLoop(t *testing.T) {
 	childCommand(t, nil)
@@ -198,6 +269,43 @@ func TestStopEndsTheLoop(t *testing.T) {
 	// Stopping is idempotent: a shutdown path that panics on a second call is a
 	// shutdown path nobody can call safely.
 	m.Stop()
+}
+
+// Stopping while a crashed worker's restart is being waited out does not wait for it.
+func TestStopDuringTheBackoff(t *testing.T) {
+	var starts atomic.Int64
+	childCommand(t, &starts)
+	waiting := make(chan struct{}, 1)
+	hooks := logrus.StandardLogger().ReplaceHooks(logrus.LevelHooks{})
+	t.Cleanup(func() { logrus.StandardLogger().ReplaceHooks(hooks) })
+	logrus.AddHook(backoffSignal(waiting))
+
+	m := manager(t, "crash")
+	m.Start(context.Background())
+	select {
+	case <-waiting:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the crash was never logged")
+	}
+	m.Stop()
+	if got := starts.Load(); got != 1 {
+		t.Errorf("started %d children, want the one that crashed", got)
+	}
+}
+
+// backoffSignal is a log hook that says when the supervisor has begun to wait before a restart.
+type backoffSignal chan struct{}
+
+func (backoffSignal) Levels() []logrus.Level { return []logrus.Level{logrus.WarnLevel} }
+
+func (s backoffSignal) Fire(entry *logrus.Entry) error {
+	if strings.Contains(entry.Message, "restarting in") {
+		select {
+		case s <- struct{}{}:
+		default:
+		}
+	}
+	return nil
 }
 
 // A loop asked to run with a context that is already done does nothing at all.

@@ -123,9 +123,21 @@ func (s *Syncer) passWithRetry(ctx context.Context) {
 }
 
 // Pass makes one reconcile of the declared set, and reports what it did. One at a time: a pass waits for
-// the one in progress. This is also what an explicit request for a reconcile calls.
+// the one in progress, and reads the declared set once its turn comes, so it never acts on an older one.
 func (s *Syncer) Pass(ctx context.Context) (Outcome, error) {
-	return s.PassWith(ctx, s.cfg.Schema(), s.cfg.Tables())
+	return s.PassAfter(ctx, func() error { return nil })
+}
+
+// PassAfter is Pass with prepare run first, in the same turn. An explicit request for a reconcile
+// installs the manifest in prepare. The install also prompts a pass of its own, and that one now waits,
+// so the caller is told what changed and not that nothing was left to do.
+func (s *Syncer) PassAfter(ctx context.Context, prepare func() error) (Outcome, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := prepare(); err != nil {
+		return Outcome{}, err
+	}
+	return s.passLocked(ctx, s.cfg.Schema(), s.cfg.Tables())
 }
 
 // PassWith is Pass for a declared set and schema the caller names, which the admin API does when it
@@ -133,6 +145,10 @@ func (s *Syncer) Pass(ctx context.Context) (Outcome, error) {
 func (s *Syncer) PassWith(ctx context.Context, schema string, tables []string) (Outcome, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.passLocked(ctx, schema, tables)
+}
+
+func (s *Syncer) passLocked(ctx context.Context, schema string, tables []string) (Outcome, error) {
 	if s.cfg.Ready != nil && !s.cfg.Ready() {
 		logrus.Debug("rowcache: waiting for the merged manifest, nothing reconciled")
 		return Outcome{}, ErrNotReady

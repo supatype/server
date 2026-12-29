@@ -242,8 +242,10 @@ func (lc *Lifecycle) refreshPolicies(ctx context.Context) {
 // ReconcileNow is the explicit reconcile: it re-reads the manifest, applies it, and reconciles against it
 // before answering, so the result describes the manifest as it is now and not as it was at boot.
 func (lc *Lifecycle) ReconcileNow(ctx context.Context) (rowcache.Outcome, error) {
-	if err := lc.cfg.Manifests.ReloadFile(lc.cfg.ManifestPath); err != nil {
-		return rowcache.Outcome{}, errors.Join(ErrManifest, err)
-	}
-	return lc.syncer.Pass(ctx)
+	return lc.syncer.PassAfter(ctx, func() error {
+		if err := lc.cfg.Manifests.ReloadFile(lc.cfg.ManifestPath); err != nil {
+			return errors.Join(ErrManifest, err)
+		}
+		return nil
+	})
 }

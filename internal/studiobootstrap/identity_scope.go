@@ -3,6 +3,7 @@ package studiobootstrap
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"time"
 
 	"github.com/supatype/server/internal/data"
@@ -91,7 +92,8 @@ const identityScopeTTL = 30 * time.Second
 
 var identityScope = classification[map[string]bool]{ttl: identityScopeTTL}
 
-// IdentityScopedTables returns the tables whose read rule varies by caller.
+// IdentityScopedTables returns the tables whose results vary by caller, either
+// because of the read rule or because the model is tenanted.
 //
 // The second result is false when the classification could not be determined. The
 // caller must then treat every table as identity-scoped, because "we could not
@@ -113,7 +115,26 @@ func identityScopedTablesFromAST(raw []byte) (map[string]bool, error) {
 		if table == "" {
 			table = m.Name
 		}
-		tables[table] = IsIdentityDependent(m.Annotations.Platform.Access["read"])
+		// A tenanted model is caller-dependent even when its read rule is public
+		// or absent, because tenant policy scopes the rows the rule can see.
+		tables[table] = modelIsTenanted(m.Options.Tenanted) ||
+			IsIdentityDependent(m.Annotations.Platform.Access["read"])
 	}
 	return tables, nil
+}
+
+// modelIsTenanted reads a model's options.tenanted. An absent, null or false
+// value is not tenanted. Any other non-empty value is a tenancy declaration
+// whose shape this package does not model, so it is treated as tenanted rather
+// than guessed absent.
+func modelIsTenanted(raw json.RawMessage) bool {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" || trimmed == "false" {
+		return false
+	}
+	var flag bool
+	if err := json.Unmarshal(raw, &flag); err == nil {
+		return flag
+	}
+	return true
 }

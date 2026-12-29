@@ -1,12 +1,14 @@
 package restcache
 
 import (
+	"bytes"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -18,6 +20,10 @@ type jwtClaims struct {
 	Sub  string `json:"sub"`
 	Role string `json:"role"`
 	Exp  int64  `json:"exp"`
+
+	// claims holds every top-level claim from a verified payload, with numbers
+	// kept as json.Number so canonicalising them does not lose precision.
+	claims map[string]any
 }
 
 // ParseClientPublic reads `public` from X-Supatype-Cache (e.g. max-age=60, public).
@@ -51,8 +57,15 @@ func RestTableFromPath(path string) string {
 	return seg
 }
 
+// volatileTimeClaims are the standard JWT time claims that change on token
+// refresh without changing what any access rule can observe. Every other claim,
+// including app_metadata and other custom claims, is part of the cache identity.
+var volatileTimeClaims = map[string]bool{"exp": true, "iat": true, "nbf": true}
+
 // IdentityForCache returns the auth component of a cache key.
-// usePublic → shared "global" scope; otherwise role:sub from verified JWT.
+// usePublic gives the shared "global" scope. Otherwise it is role:sub plus a
+// canonical fingerprint of the other verified claims when there are any, and
+// an opaque hash for a token that cannot be verified or names no subject.
 func IdentityForCache(req *http.Request, secrets jwtsecret.Set, usePublic bool) string {
 	if usePublic {
 		return "global"
@@ -68,11 +81,47 @@ func IdentityForCache(req *http.Request, secrets jwtsecret.Set, usePublic bool) 
 		}
 		sub := strings.TrimSpace(claims.Sub)
 		if sub != "" {
-			return role + ":" + sub
+			fingerprint, ok := claimsFingerprint(claims.claims)
+			if ok && fingerprint != "" {
+				return role + ":" + sub + ":" + fingerprint
+			}
+			if ok {
+				return role + ":" + sub
+			}
 		}
 	}
 	sum := sha256.Sum256([]byte(token))
 	return hex.EncodeToString(sum[:16])
+}
+
+// claimsFingerprint canonicalises every verified claim except the standard
+// volatile time claims. It returns an empty fingerprint when the only claims
+// are sub, role and those time claims, preserving the plain role:sub identity
+// for tokens with no custom claims.
+func claimsFingerprint(claims map[string]any) (string, bool) {
+	custom := false
+	filtered := make(map[string]any, len(claims))
+	for name, value := range claims {
+		if volatileTimeClaims[name] {
+			continue
+		}
+		if name != "sub" && name != "role" {
+			custom = true
+		}
+		filtered[name] = value
+	}
+	if !custom {
+		return "", true
+	}
+	// json.Marshal sorts map keys and produces compact output, so two tokens
+	// with the same claims in a different order or with different whitespace
+	// produce the same fingerprint.
+	canonical, err := json.Marshal(filtered)
+	if err != nil {
+		return "", false
+	}
+	sum := sha256.Sum256(canonical)
+	return hex.EncodeToString(sum[:16]), true
 }
 
 func bearerOrAPIKey(req *http.Request) string {
@@ -82,9 +131,12 @@ func bearerOrAPIKey(req *http.Request) string {
 	return strings.TrimSpace(req.Header.Get("apikey"))
 }
 
+// parseVerifiedJWT returns the claims of a token whose signature is valid under
+// one of the configured secrets. With no secret configured nothing verifies,
+// so the caller falls back to hashing the token.
 func parseVerifiedJWT(token string, secrets jwtsecret.Set) *jwtClaims {
 	if secrets.Empty() {
-		return parseJWTUnsafe(token)
+		return nil
 	}
 	parts := strings.Split(token, ".")
 	if len(parts) != 3 {
@@ -104,10 +156,11 @@ func parseVerifiedJWT(token string, secrets jwtsecret.Set) *jwtClaims {
 	}) != nil {
 		return nil
 	}
-	return parseJWTUnsafe(token)
+	return parseJWTClaims(token)
 }
 
-func parseJWTUnsafe(token string) *jwtClaims {
+// parseJWTClaims reads the payload of a token that has already been verified.
+func parseJWTClaims(token string) *jwtClaims {
 	parts := strings.Split(token, ".")
 	if len(parts) != 3 {
 		return nil
@@ -116,14 +169,36 @@ func parseJWTUnsafe(token string) *jwtClaims {
 	if err != nil {
 		return nil
 	}
-	var claims jwtClaims
-	if err := json.Unmarshal(payload, &claims); err != nil {
+	return decodeJWTClaims(payload)
+}
+
+func decodeJWTClaims(payload []byte) *jwtClaims {
+	dec := json.NewDecoder(bytes.NewReader(payload))
+	dec.UseNumber()
+	var all map[string]any
+	if err := dec.Decode(&all); err != nil {
 		return nil
 	}
-	if claims.Exp > 0 && time.Now().Unix() > claims.Exp {
+	var trailing any
+	if err := dec.Decode(&trailing); err != io.EOF {
 		return nil
 	}
-	return &claims
+
+	var typed struct {
+		Sub  string `json:"sub"`
+		Role string `json:"role"`
+		Exp  int64  `json:"exp"`
+	}
+	if err := json.Unmarshal(payload, &typed); err != nil {
+		return nil
+	}
+	if typed.Exp > 0 && time.Now().Unix() > typed.Exp {
+		return nil
+	}
+	if all == nil {
+		all = map[string]any{}
+	}
+	return &jwtClaims{Sub: typed.Sub, Role: typed.Role, Exp: typed.Exp, claims: all}
 }
 
 var errNotSigned = errors.New("token is not signed with an accepted secret")

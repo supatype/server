@@ -5,8 +5,8 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
-	"github.com/supatype/server/internal/jwtsecret"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -15,6 +15,7 @@ import (
 	"github.com/supatype/server/internal/config"
 	"github.com/supatype/server/internal/data/keyspace"
 	"github.com/supatype/server/internal/data/keyspace/keyspacetest"
+	"github.com/supatype/server/internal/jwtsecret"
 )
 
 // The cache key's auth component decides who shares an entry with whom, so the
@@ -46,6 +47,18 @@ func bearer(value string) *http.Request {
 	return req
 }
 
+// signedToken builds a JWT over a raw payload so a test can control claim order and types.
+func signedToken(t *testing.T, secret, payloadJSON string) string {
+	t.Helper()
+
+	header := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"HS256","typ":"JWT"}`))
+	body := header + "." + base64.RawURLEncoding.EncodeToString([]byte(payloadJSON))
+
+	mac := hmac.New(sha256.New, []byte(secret))
+	_, _ = mac.Write([]byte(body))
+	return body + "." + base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+}
+
 // A verified token identifies its holder by role and subject, which is what
 // keeps a refreshed token reading its own cache entry rather than starting a
 // new one.
@@ -65,6 +78,66 @@ func TestIdentityForCacheFromAVerifiedToken(t *testing.T) {
 		if got := IdentityForCache(bearer(token(t, jwtSecret, tc.claims)), secret, false); got != tc.want {
 			t.Errorf("%s: identity = %q, want %q", name, got, tc.want)
 		}
+	}
+}
+
+// Two verified tokens with the same subject and role but different tenant or
+// custom claims must not share one cache identity or key. A rule can read any
+// claim, so every claim outside the standard volatile time ones is part of who
+// the caller is for cache purposes.
+func TestIdentityIncludesVerifiedCustomClaims(t *testing.T) {
+	secret := jwtsecret.Just(jwtSecret)
+
+	tenantA := signedToken(t, jwtSecret,
+		`{"sub":"user-1","role":"authenticated","exp":9999999999,"app_metadata":{"tenant":"tenant-a"}}`)
+	tenantB := signedToken(t, jwtSecret,
+		`{"sub":"user-1","role":"authenticated","exp":9999999999,"app_metadata":{"tenant":"tenant-b"}}`)
+
+	idA := IdentityForCache(bearer(tenantA), secret, false)
+	idB := IdentityForCache(bearer(tenantB), secret, false)
+	if idA == idB {
+		t.Fatalf("tokens for different tenants share the identity %q", idA)
+	}
+	if idA == "authenticated:user-1" || idB == "authenticated:user-1" {
+		t.Errorf("custom claims were ignored: %q and %q", idA, idB)
+	}
+
+	key := func(id string) string {
+		return BuildKey(keyParts{Tenant: "t", Schema: "public", Method: http.MethodGet, Path: "/posts", AuthHash: id})
+	}
+	if key(idA) == key(idB) {
+		t.Error("tokens for different tenants produced the same cache key")
+	}
+
+	tierGold := signedToken(t, jwtSecret,
+		`{"sub":"user-1","role":"authenticated","user_metadata":{"tier":"gold"}}`)
+	tierSilver := signedToken(t, jwtSecret,
+		`{"sub":"user-1","role":"authenticated","user_metadata":{"tier":"silver"}}`)
+	if IdentityForCache(bearer(tierGold), secret, false) == IdentityForCache(bearer(tierSilver), secret, false) {
+		t.Error("different custom claims produced the same identity")
+	}
+}
+
+// Token refresh changes exp, iat and nbf while the caller stays the same. Those
+// standard volatile time claims are excluded; claim order and whitespace do not
+// change the identity either because the remaining claims are canonicalised.
+func TestIdentityIsStableAcrossVolatileTimeClaimsAndClaimOrder(t *testing.T) {
+	secret := jwtsecret.Just(jwtSecret)
+
+	first := signedToken(t, jwtSecret,
+		`{"sub":"user-1","role":"authenticated","exp":9999999999,"iat":111,"nbf":111,`+
+			`"app_metadata":{"tenant":"tenant-a","tier":"gold"}}`)
+	second := signedToken(t, jwtSecret,
+		`{"app_metadata":{"tier":"gold","tenant":"tenant-a"},"nbf":222,"iat":222,`+
+			`"exp":9999999998,"role":"authenticated","sub":"user-1"}`)
+
+	firstID := IdentityForCache(bearer(first), secret, false)
+	secondID := IdentityForCache(bearer(second), secret, false)
+	if firstID != secondID {
+		t.Fatalf("a refreshed token changed the identity: %q then %q", firstID, secondID)
+	}
+	if firstID == "authenticated:user-1" {
+		t.Errorf("the custom claims were dropped from the identity: %q", firstID)
 	}
 }
 
@@ -110,27 +183,36 @@ func TestASignatureThatIsNotBase64(t *testing.T) {
 	}
 }
 
-// With no secret configured there is nothing to verify against, so the claims
-// are read unverified. That is a weaker identity, not a wrong one: the cache
-// key is not an authorization decision.
-func TestWithNoSecretTheClaimsAreReadUnverified(t *testing.T) {
+// With no secret configured there is nothing to verify against, so the token's
+// claims are not trusted for identity. It falls back to the hash of the token,
+// the same as any other token that cannot be verified.
+func TestWithNoSecretTheTokenIsNotTrusted(t *testing.T) {
 	value := token(t, "any-secret", jwtClaims{Role: "authenticated", Sub: "user-1"})
-	if got := IdentityForCache(bearer(value), jwtsecret.Set{}, false); got != "authenticated:user-1" {
-		t.Errorf("identity = %q", got)
+	got := IdentityForCache(bearer(value), jwtsecret.Set{}, false)
+	if got == "authenticated:user-1" {
+		t.Errorf("unverified claims named the identity: %q", got)
+	}
+	sum := sha256.Sum256([]byte(value))
+	if want := hex.EncodeToString(sum[:16]); got != want {
+		t.Errorf("identity = %q, want token hash %q", got, want)
+	}
+	if again := IdentityForCache(bearer(value), jwtsecret.Set{}, false); again != got {
+		t.Errorf("fallback identity is not stable: %q then %q", got, again)
 	}
 }
 
 // A payload that is not JSON, or claims with nothing to identify, cannot name
 // a caller.
-func TestParseJWTUnsafeRefusesWhatItCannotRead(t *testing.T) {
+func TestParseJWTClaimsRefusesWhatItCannotRead(t *testing.T) {
 	header := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"none"}`))
 
 	for name, value := range map[string]string{
 		"not three segments": "a.b",
 		"payload not base64": header + ".!!!.sig",
 		"payload not JSON":   header + "." + base64.RawURLEncoding.EncodeToString([]byte("{")) + ".sig",
+		"trailing garbage":   header + "." + base64.RawURLEncoding.EncodeToString([]byte(`{"sub":"x"} {}`)) + ".sig",
 	} {
-		if claims := parseJWTUnsafe(value); claims != nil {
+		if claims := parseJWTClaims(value); claims != nil {
 			t.Errorf("%s: read claims out of it: %+v", name, claims)
 		}
 	}
@@ -377,5 +459,32 @@ func TestTenantRefIgnoresAnUnverifiedHeader(t *testing.T) {
 	}
 	if got := TenantRef(req, "proj-1", false); got != "proj-1" {
 		t.Errorf("unverified header on a project gateway: got %q, want proj-1", got)
+	}
+}
+
+// A verified payload cannot carry a value json.Marshal refuses, but the
+// fingerprint helper still reports failure rather than hashing nothing.
+func TestClaimsFingerprintReportsMarshalFailure(t *testing.T) {
+	if _, ok := claimsFingerprint(map[string]any{"bad": make(chan int)}); ok {
+		t.Fatal("claimsFingerprint accepted a value json cannot marshal")
+	}
+}
+
+// A valid JSON payload whose identity claims have the wrong types is not a
+// usable token identity.
+func TestDecodeJWTClaimsRejectsWrongClaimTypes(t *testing.T) {
+	if claims := decodeJWTClaims([]byte(`{"sub":123}`)); claims != nil {
+		t.Fatalf("decodeJWTClaims accepted numeric sub: %+v", claims)
+	}
+}
+
+// A null JSON payload decodes to no claims, like the old struct decode did.
+func TestDecodeJWTClaimsAcceptsNullPayload(t *testing.T) {
+	claims := decodeJWTClaims([]byte("null"))
+	if claims == nil {
+		t.Fatal("decodeJWTClaims rejected a null payload")
+	}
+	if claims.Sub != "" || claims.Role != "" || claims.claims == nil || len(claims.claims) != 0 {
+		t.Fatalf("unexpected claims: %+v", claims)
 	}
 }

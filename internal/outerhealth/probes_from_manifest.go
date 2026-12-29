@@ -19,7 +19,7 @@ func ProbeConfigFrom(cfg *config.Config, m *proxy.RouteManifest, denoBaseURL str
 	graphQLProbeBase := utilities.FirstNonEmpty(m.GraphQLURL, cfg.GraphQLURL, postgRESTURL)
 
 	var storageLocalPath, storageRemoteURL string
-	if cfg.StorageProvider == "local" && cfg.StoragePath != "" {
+	if cfg.LocalStoreConfigured() {
 		storageLocalPath = cfg.StoragePath
 	} else {
 		storageRemoteURL = utilities.FirstNonEmpty(m.StorageURL, cfg.StorageURL)
@@ -29,7 +29,7 @@ func ProbeConfigFrom(cfg *config.Config, m *proxy.RouteManifest, denoBaseURL str
 		PostgRESTURL:     postgRESTURL,
 		GraphQLURL:       graphQLProbeBase,
 		GraphQLDisabled:  !serviceswitch.On(m, cfg, proxy.ServiceGraphQL),
-		StorageDisabled:  !serviceswitch.On(m, cfg, proxy.ServiceStorage),
+		StorageDisabled:  cfg.LocalStoreRefused() || !serviceswitch.On(m, cfg, proxy.ServiceStorage),
 		StorageLocalPath: storageLocalPath,
 		StorageRemoteURL: storageRemoteURL,
 		DenoBaseURL:      strings.TrimSpace(denoBaseURL),

@@ -81,14 +81,19 @@ SUPATYPE_API_REQUEST_ID_HEADER
 SUPATYPE_APP_ADDR
     struct internal/config.Config
 SUPATYPE_APP_MCP_CALLS_PER_USER
+    call internal/config/appmcp_line.go:81
     struct internal/config.Config
 SUPATYPE_APP_MCP_FUNCTION_CALLS
+    call internal/config/appmcp_line.go:80
     struct internal/config.Config
 SUPATYPE_APP_MCP_MAX_WAITING
+    call internal/config/appmcp_line.go:83
     struct internal/config.Config
 SUPATYPE_APP_MCP_REST_CALLS
+    call internal/config/appmcp_line.go:79
     struct internal/config.Config
 SUPATYPE_APP_MCP_WAITING_PER_USER
+    call internal/config/appmcp_line.go:82
     struct internal/config.Config
 SUPATYPE_APP_MODE
     struct internal/config.Config

@@ -5,6 +5,9 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/sirupsen/logrus"
+	logtest "github.com/sirupsen/logrus/hooks/test"
 )
 
 func TestAppMCPLineDefaults(t *testing.T) {
@@ -43,25 +46,56 @@ func TestTheTransactionLaneLeavesAConnectionWhereThereIsMoreThanOne(t *testing.T
 	}
 }
 
-func TestAppMCPLineSettingsAreReadAndCheckedAtLeastOne(t *testing.T) {
-	for _, name := range []string{
-		"SUPATYPE_APP_MCP_REST_CALLS", "SUPATYPE_APP_MCP_FUNCTION_CALLS", "SUPATYPE_APP_MCP_CALLS_PER_USER",
-		"SUPATYPE_APP_MCP_WAITING_PER_USER", "SUPATYPE_APP_MCP_MAX_WAITING",
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Setenv(name, "1")
-			if _, err := Load(); err != nil {
-				t.Fatal(err)
-			}
-			t.Setenv(name, "0")
-			if _, err := Load(); err == nil || !strings.Contains(err.Error(), name) {
-				t.Errorf("err = %v, want it to name %s", err, name)
-			}
-		})
+var lineSettings = map[string]func(AppMCPLine) int{
+	"SUPATYPE_APP_MCP_REST_CALLS":       func(l AppMCPLine) int { return l.Rest },
+	"SUPATYPE_APP_MCP_FUNCTION_CALLS":   func(l AppMCPLine) int { return l.Functions },
+	"SUPATYPE_APP_MCP_CALLS_PER_USER":   func(l AppMCPLine) int { return l.PerUser },
+	"SUPATYPE_APP_MCP_WAITING_PER_USER": func(l AppMCPLine) int { return l.WaitingPerUser },
+	"SUPATYPE_APP_MCP_MAX_WAITING":      func(l AppMCPLine) int { return l.MaxWaiting },
+}
+
+// The gateway serves the project's whole API, so a bad number for the line must not keep it from starting.
+func TestABadLineSettingIsReportedAndTheDefaultUsed(t *testing.T) {
+	logs := logtest.NewGlobal()
+	defer logs.Reset()
+	for name, read := range lineSettings {
+		for value, want := range map[string]int{
+			"1": 1, " 3 ": 3, "": 0, "0": 0, "-1": 0, "abc": 0, "2.5": 0, "99999999999999999999": 0,
+		} {
+			t.Run(name+"="+value, func(t *testing.T) {
+				logs.Reset()
+				t.Setenv(name, value)
+				cfg, err := Load()
+				if err != nil {
+					t.Fatalf("the gateway does not start: %v", err)
+				}
+				bad := want == 0 && value != ""
+				if want == 0 {
+					want = read((&Config{}).AppMCPLine())
+				}
+				if got := read(cfg.AppMCPLine()); got != want {
+					t.Errorf("%d, want %d", got, want)
+				}
+				if last := logs.LastEntry(); (last != nil) != bad || bad && (last.Level != logrus.ErrorLevel || !strings.Contains(last.Message, name)) {
+					t.Errorf("logged %+v, want an error that names %s: %v", last, name, bad)
+				}
+			})
+		}
 	}
-	t.Setenv("SUPATYPE_APP_MCP_REST_CALLS", "1")
-	if cfg, err := Load(); err != nil || cfg.AppMCPLine().Rest != 1 {
-		t.Errorf("one PostgREST call at once was not read: %v", err)
+}
+
+func TestAShareAsLargeAsTheUsualPoolIsWarnedOf(t *testing.T) {
+	logs := logtest.NewGlobal()
+	defer logs.Reset()
+	for value, warned := range map[string]bool{"9": false, "10": true, "22": true} {
+		logs.Reset()
+		t.Setenv("SUPATYPE_APP_MCP_REST_CALLS", value)
+		if _, err := Load(); err != nil {
+			t.Fatal(err)
+		}
+		if last := logs.LastEntry(); (last != nil) != warned || warned && last.Level != logrus.WarnLevel {
+			t.Errorf("%s: logged %+v, want a warning: %v", value, last, warned)
+		}
 	}
 }
 

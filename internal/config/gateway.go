@@ -467,23 +467,23 @@ type Config struct {
 	// API with the token they are given. Set it below PostgREST's own pool
 	// (db-pool, 10 by default), so the project's normal API always has connections the app MCP cannot
 	// take. A deployment whose PostgREST has a pool of 1 (Cloud Free) sets 1.
-	AppMCPRestCalls int `envconfig:"SUPATYPE_APP_MCP_REST_CALLS" default:"8"`
+	AppMCPRestCalls LineCount `envconfig:"SUPATYPE_APP_MCP_REST_CALLS" default:"8"`
 
 	// AppMCPFunctionCalls is the most app MCP function tools running at once. The default is what a project
 	// could have in flight before there was a line, so an app whose functions are slow is refused no more
 	// than it was.
-	AppMCPFunctionCalls int `envconfig:"SUPATYPE_APP_MCP_FUNCTION_CALLS" default:"64"`
+	AppMCPFunctionCalls LineCount `envconfig:"SUPATYPE_APP_MCP_FUNCTION_CALLS" default:"64"`
 
 	// AppMCPCallsPerUser is the most app MCP calls one user runs at once in one lane (data, functions,
 	// transactions). It is also the ceiling of a project's own mcp_app.limits.per_user_in_flight.
-	AppMCPCallsPerUser int `envconfig:"SUPATYPE_APP_MCP_CALLS_PER_USER" default:"10"`
+	AppMCPCallsPerUser LineCount `envconfig:"SUPATYPE_APP_MCP_CALLS_PER_USER" default:"10"`
 
 	// AppMCPWaitingPerUser is how many more calls than that one user may have in a lane, waiting.
-	AppMCPWaitingPerUser int `envconfig:"SUPATYPE_APP_MCP_WAITING_PER_USER" default:"20"`
+	AppMCPWaitingPerUser LineCount `envconfig:"SUPATYPE_APP_MCP_WAITING_PER_USER" default:"20"`
 
 	// AppMCPMaxWaiting is the most app MCP calls waiting in one lane over all users, which bounds the
 	// memory they hold.
-	AppMCPMaxWaiting int `envconfig:"SUPATYPE_APP_MCP_MAX_WAITING" default:"100"`
+	AppMCPMaxWaiting LineCount `envconfig:"SUPATYPE_APP_MCP_MAX_WAITING" default:"100"`
 
 	// IntegrationsEventRetention is how long an inbound event that was handled (state done) is kept
 	// before the leader's retention pass deletes it. A Go duration; 168h (7 days) by default.
@@ -575,9 +575,7 @@ func Load() (*Config, error) {
 	if cfg.DataPoolMaxConns < 1 {
 		return nil, fmt.Errorf("config: SUPATYPE_DATA_POOL_MAX_CONNS must be at least 1, got %d", cfg.DataPoolMaxConns)
 	}
-	if err := cfg.validateAppMCPLine(); err != nil {
-		return nil, err
-	}
+	cfg.checkAppMCPLine()
 	return &cfg, nil
 }
 

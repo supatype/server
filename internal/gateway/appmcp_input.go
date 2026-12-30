@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strconv"
 	"time"
+
+	"github.com/supatype/server/internal/proxy"
 )
 
 // Input checking for a custom tool (Phase-15.6 phase 3, spec 7.1 step 4): a small subset of JSON
@@ -16,7 +18,7 @@ import (
 // the formats uuid, date and date-time. Nothing else in a schema is read, so nothing else is trusted.
 const (
 	// maxToolBody is the most a tool's arguments may weigh.
-	maxToolBody = 64 << 10
+	maxToolBody = proxy.AppMCPMaxArgsBytes
 	// maxToolDepth is how deep arguments may nest, whatever the schema says.
 	maxToolDepth = 8
 )

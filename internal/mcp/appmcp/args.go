@@ -10,13 +10,20 @@ import (
 	"slices"
 	"sort"
 	"strings"
+
+	"github.com/supatype/server/internal/proxy"
 )
 
 // toolArgs are a tool call's arguments, each still raw JSON.
 type toolArgs map[string]json.RawMessage
 
-// parseArgs reads the arguments object. No arguments at all is an empty object.
+// parseArgs reads the arguments object. No arguments at all is an empty object, and arguments over
+// proxy.AppMCPMaxArgsBytes are refused.
 func parseArgs(raw json.RawMessage) (toolArgs, error) {
+	if len(raw) > proxy.AppMCPMaxArgsBytes {
+		return nil, fmt.Errorf("the arguments are %d bytes, over the %d byte limit on one call, so nothing was done: send less in one call",
+			len(raw), proxy.AppMCPMaxArgsBytes)
+	}
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
 		return toolArgs{}, nil
@@ -117,7 +124,19 @@ func writeBody(fields []Field, a toolArgs, create bool) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return json.Marshal(body)
+	return encodeJSON(body)
+}
+
+// encodeJSON is json.Marshal without the escaping for HTML, which would make each < > and & of a
+// value six bytes and push a call that is under the argument limit over the gateway's.
+func encodeJSON(v any) ([]byte, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		return nil, err
+	}
+	return bytes.TrimSuffix(buf.Bytes(), []byte("\n")), nil
 }
 
 // writeFields is writeBody's checked body before it is encoded, for a caller that adds to it.
@@ -212,7 +231,7 @@ func (a toolArgs) without(names ...string) toolArgs {
 
 // encode is the arguments as the JSON object they came as.
 func (a toolArgs) encode() ([]byte, error) {
-	body, err := json.Marshal(map[string]json.RawMessage(a))
+	body, err := encodeJSON(map[string]json.RawMessage(a))
 	if err != nil {
 		return nil, fmt.Errorf("the arguments could not be encoded: %w", err)
 	}

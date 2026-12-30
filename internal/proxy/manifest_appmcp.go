@@ -330,3 +330,7 @@ func keyObjectNames(raw json.RawMessage, columns []string) bool {
 	key, err := recordkey.Parse(raw)
 	return err == nil && recordkey.Names(columns, key)
 }
+
+// AppMCPMaxArgsBytes is the most the arguments of one app MCP tool call may weigh: 1 MiB. The MCP
+// refuses a call over it and the gateway holds the bodies it receives to it.
+const AppMCPMaxArgsBytes = 1 << 20

@@ -3,6 +3,7 @@ package gateway
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -23,8 +24,9 @@ const (
 	scopeRead  = "mcp:read"
 	scopeWrite = "mcp:write"
 
-	// maxAppBody bounds a write body the gateway reads to check its columns.
-	maxAppBody = 1 << 20
+	// maxAppBody bounds a write body the gateway reads to check its columns: the arguments of a tool
+	// call, with room for what a bulk or nested body wraps them in.
+	maxAppBody = proxy.AppMCPMaxArgsBytes + 64<<10
 )
 
 // appRefusal is why an app MCP call is not forwarded.
@@ -285,7 +287,12 @@ func readAppBody(r *http.Request) ([]byte, *appRefusal) {
 		return nil, invalidBody()
 	}
 	raw, err := io.ReadAll(io.LimitReader(r.Body, maxAppBody+1))
-	if err != nil || len(raw) == 0 || len(raw) > maxAppBody {
+	if len(raw) > maxAppBody {
+		ref := invalidBody()
+		ref.message = fmt.Sprintf("the request body is over %d bytes", maxAppBody)
+		return nil, ref
+	}
+	if err != nil || len(raw) == 0 {
 		return nil, invalidBody()
 	}
 	return raw, nil

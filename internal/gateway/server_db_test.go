@@ -326,8 +326,8 @@ func TestNewWithoutAnInProcessDeno(t *testing.T) {
 	}
 }
 
-// The send-email hook receiver is mounted only when the auth service is
-// configured to POST to it. Without the mount the auth service's own sends
+// The send-email hook receiver answers when the auth service is configured to
+// POST to it. Without the mount the auth service's own sends
 // would 404 and no mail would go out at all.
 func TestNewMountsTheSendEmailHookReceiver(t *testing.T) {
 	requireAuthEnvironment(t)

@@ -11,6 +11,7 @@ import (
 	mail "github.com/supatype/server/internal/auth/mailer"
 	"github.com/supatype/server/internal/auth/models"
 	"github.com/supatype/server/internal/auth/storage"
+	"github.com/supatype/server/internal/conf"
 )
 
 // invokeSendEmailHook hands an already counted email to the send-email hook.
@@ -106,4 +107,9 @@ func (a *API) DeliverInboundSendEmailHook(r *http.Request, in *v0hooks.SendEmail
 
 	ctx := withExternalHost(r.Context(), ext)
 	return a.deliverTemplatedEmailSwitch(ctx, r.WithContext(ctx), in.User, in.EmailData.RedirectTo, ext, params.otp, params)
+}
+
+// SendEmailHook is the send-email hook as this API is configured.
+func (a *API) SendEmailHook() conf.ExtensibilityPointConfiguration {
+	return a.config.Hook.SendEmail
 }

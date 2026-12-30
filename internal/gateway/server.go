@@ -361,10 +361,8 @@ func NewWithApp(ctx context.Context) (http.Handler, http.Handler, func(), error)
 		return pc
 	}
 
-	var sendEmailHook http.Handler
-	if authCfg.Hook.SendEmail.Enabled && len(authCfg.Hook.SendEmail.HTTPHookSecrets) > 0 {
-		sendEmailHook = newSendEmailHookReceiver(ah, authCfg.Hook.SendEmail.HTTPHookSecrets)
-	}
+	// Always mounted: it reads the live settings and answers 404 while the hook is off.
+	sendEmailHook := newSendEmailHookReceiver(ah)
 
 	// The CORS policy: the site URL and what is configured, and a list saved from Studio kept in the
 	// auth schema on the auth service's own connection, so every replica and every restart read the

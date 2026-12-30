@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -53,7 +54,7 @@ func describeValues(s schema, values []any) {
 	names := make([]string, len(values))
 	said := true
 	for i, v := range values {
-		names[i] = fmt.Sprint(v)
+		names[i] = valueText(v)
 		said = said && strings.Contains(desc, names[i])
 	}
 	list := strings.Join(names, ", ")
@@ -64,6 +65,14 @@ func describeValues(s schema, values []any) {
 		desc = strings.TrimSuffix(desc, ".") + ". "
 	}
 	s["description"] = desc + "Known values: " + list
+}
+
+// valueText is an allowed value as a description says it: a number in full, never with an exponent.
+func valueText(v any) string {
+	if n, ok := v.(float64); ok {
+		return strconv.FormatFloat(n, 'f', -1, 64)
+	}
+	return fmt.Sprint(v)
 }
 
 // openSchema takes out of an output schema node what would fail an answer once the project's schema

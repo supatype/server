@@ -1,0 +1,241 @@
+package appmcp
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/supatype/server/internal/mcp/mcpserver"
+)
+
+// behindALine is the manifest as a gateway that keeps a line answers it.
+func behindALine(manifest string) string {
+	return strings.Replace(manifest, `"models":`, `"line": {"version": 1}, "models":`, 1)
+}
+
+const (
+	noTurnBody = `{"error":"too_many_calls","reason":"wait_expired","lane":"data","limit":8,"message":"the project was busy for the whole 5 seconds this call waited: it runs at most 8 calls of this kind at once"}`
+	// rowsBody is a list a data call can answer with.
+	rowsBody = `[{"id":"1"}]`
+)
+
+// The gateway and this service roll out apart. In front of a gateway that keeps no line, these caps are all
+// that stands between a burst and its database, so they must be the old ones.
+func TestInFrontOfAGatewayWithNoLineTheOldCapsHold(t *testing.T) {
+	r := newRig(t, nil)
+	tok := token(t, "u1", nil)
+	cs := r.connect(t, tok)
+	release, done := blocked(t, r, cs, tok, 2)
+	defer func() { release(); done.Wait() }()
+	if res := call(t, cs, "task_list", nil); !res.IsError || !strings.Contains(textOf(res), "at most 2 at once") {
+		t.Fatalf("third call = %v %q, want the cap of 2", res.IsError, textOf(res))
+	}
+}
+
+func TestBehindALineABurstIsPassedOnAndThisServiceStillBoundsItself(t *testing.T) {
+	r := newRig(t, func(d *Deps) { d.Line = LineCaps{PerUser: 30, PerProject: 31} })
+	// The project's own in-flight caps are the gateway's to keep.
+	r.gw.manifest = behindALine(manifestWithLimits(`{"per_user_in_flight": 4, "per_project_in_flight": 4}`))
+	r.gw.verifyBody = `{"sub":"u2","email":"e","client_id":"c","scopes":["mcp:read"]}`
+	other := r.connect(t, token(t, "u2", nil))
+	r.gw.verifyBody = `{"sub":"u1","email":"e","client_id":"c","scopes":["mcp:read"]}`
+	tok := token(t, "u1", nil)
+	cs := r.connect(t, tok)
+	release, done := blocked(t, r, cs, tok, 30)
+	defer func() { release(); done.Wait() }()
+	if res := call(t, cs, "task_list", nil); !res.IsError || !strings.Contains(textOf(res), "this user (at most 30 at once)") {
+		t.Errorf("the 31st call = %v %q, want this service's own cap", res.IsError, textOf(res))
+	}
+	if res := call(t, other, "task_list", nil); res.IsError {
+		t.Errorf("another user was refused: %s", textOf(res))
+	}
+}
+
+func TestTheDefaultLineCapsLetThreeUsersBurstThirtyEach(t *testing.T) {
+	l, caps := newCallLimits(), newLimitPolicy(DefaultLimits(), Limits{}, LineCaps{}, nil).forManifest(testTenant, parseLined(t))
+	for _, sub := range []string{"a", "b", "c"} {
+		for i := range 30 {
+			if _, refused := l.admit(callerNamed(sub), time.Now(), caps); refused != "" {
+				t.Fatalf("%s call %d: %s", sub, i+1, refused)
+			}
+		}
+	}
+	if caps.PerUserPerMinute != 60 {
+		t.Errorf("a line changes what is in flight and not the rate, got %d a minute", caps.PerUserPerMinute)
+	}
+}
+
+func parseLined(t *testing.T) Manifest {
+	t.Helper()
+	mf := parseManifest(t)
+	mf.Line.Version = 1
+	return mf
+}
+
+func callerNamed(sub string) mcpserver.Caller {
+	c := testCaller
+	c.Sub = sub
+	return c
+}
+
+// A refused call has done nothing, so it costs nothing of the user's minute, whoever refused it.
+func TestARefusedCallDoesNotCountAgainstTheMinute(t *testing.T) {
+	now := time.Now()
+	for name, caps := range map[string]Limits{
+		"for the user's calls in flight":    {PerUserInFlight: 1, PerUserPerMinute: 2, PerProjectInFlight: 9},
+		"for the project's calls in flight": {PerUserInFlight: 9, PerUserPerMinute: 2, PerProjectInFlight: 1},
+	} {
+		l := newCallLimits()
+		first, _ := l.admit(testCaller, now, caps)
+		for range 5 {
+			if _, refused := l.admit(testCaller, now, caps); !strings.Contains(refused, "in flight") {
+				t.Fatalf("%s: refused = %q", name, refused)
+			}
+		}
+		first.release()
+		second, refused := l.admit(testCaller, now, caps)
+		if refused != "" {
+			t.Fatalf("%s: five refused calls used up the minute: %s", name, refused)
+		}
+		second.release()
+		if _, refused := l.admit(testCaller, now, caps); !strings.Contains(refused, "more than 2 tool calls a minute") {
+			t.Errorf("%s: the third call that ran = %q, want the rate", name, refused)
+		}
+		if len(l.user.n)+len(l.project.n) != 0 {
+			t.Errorf("%s: a call refused for its rate kept its slots", name)
+		}
+	}
+}
+
+func TestACallTheLineRefusedIsWordsAThrottleAndNotCounted(t *testing.T) {
+	r := newRig(t, func(d *Deps) { d.Limits.PerUserPerMinute = 1 })
+	r.gw.manifest = behindALine(testManifest)
+	cs := r.connect(t, token(t, "u1", nil))
+	r.gw.restStatus, r.gw.restBody, r.gw.restHeader = http.StatusTooManyRequests, noTurnBody, http.Header{"Retry-After": {"5"}}
+	for range 3 {
+		res := call(t, cs, "task_list", nil)
+		want := "this call did not run, so nothing was read or written: the project was busy for the whole 5 seconds this call waited: " +
+			"it runs at most 8 calls of this kind at once. Wait about 5 seconds, then send the same call again [too_many_calls]"
+		if !res.IsError || textOf(res) != want {
+			t.Fatalf("refusal = %v %q, want %q", res.IsError, textOf(res), want)
+		}
+	}
+	for _, e := range r.audit.all() {
+		if e.Result != mcpserver.ResultThrottled {
+			t.Errorf("audited as %s, want throttled", e.Result)
+		}
+	}
+	r.gw.restStatus, r.gw.restBody = http.StatusOK, rowsBody
+	if res := call(t, cs, "task_list", nil); res.IsError {
+		t.Errorf("the one call of the minute was used up by refusals: %s", textOf(res))
+	}
+	if res := call(t, cs, "task_list", nil); !res.IsError || !strings.Contains(textOf(res), "a minute") {
+		t.Errorf("a call that ran must count: %q", textOf(res))
+	}
+}
+
+// Another 429, or a line's refusal with no Retry-After, is still words and never a promise about time.
+func TestOther429sAreNotTheLines(t *testing.T) {
+	resp := mcpserver.UpstreamResponse{Status: 429, Header: http.Header{}, Body: []byte(`{"error":"rate_limited"}`)}
+	if got := refusal(resp, "t"); got.NoTurn || !strings.Contains(got.Msg, "429") {
+		t.Errorf("refusal = %+v", got)
+	}
+	resp.Body = []byte(noTurnBody)
+	if got := refusal(resp, "t"); !got.NoTurn || strings.Contains(got.Msg, "Wait about") {
+		t.Errorf("refusal = %+v", got)
+	}
+}
+
+// A tool that made two gateway calls could have its second refused by the line with the first one written.
+// So no tool makes more than one: what takes several steps is one call to a route that does it in one
+// transaction. A new tool that breaks this fails here.
+func TestEveryToolMakesOneGatewayCall(t *testing.T) {
+	calls := map[string]map[string]args{
+		testManifest: {
+			"task_list": {}, "task_get": {"id": "1"}, "task_create": {"title": "x"}, "task_update": {"id": "1", "title": "x"},
+			"task_delete": {"id": "1", "confirm": true}, "page_publish": {"id": "1"},
+			"note_list": {}, "note_get": {"id": "1"}, "page_list": {}, "page_get": {"id": "1"}, "page_delete": {"id": "1"},
+		},
+		bulkManifest: {"task_bulk": {"records": []any{args{"external_id": "a", "title": "x"}, args{"external_id": "b", "title": "y"}}}},
+		draftsManifest: {
+			"doc_create": {"title": "x"}, "doc_update": {"id": "1", "title": "x"}, "doc_publish": {"id": "1"},
+		},
+		nestedManifest: {
+			"interface_create": {"name": "x", "fields": []any{args{"name": "a", "type": "text"}, args{"name": "b", "type": "text"}}},
+			"interface_update": {"id": "1", "fields": args{
+				"create": []any{args{"name": "a", "type": "text"}}, "delete": []any{args{"id": "2"}},
+			}, "confirm": true},
+		},
+		string(readFixture(t, "mcp-app-tools-manifest.json")): nil,
+	}
+	covered, listed := map[string]bool{"whoami": true}, map[string]bool{}
+	for manifest, tools := range calls {
+		r := newRig(t, func(d *Deps) { d.Limits.PerUserPerMinute = 1000 })
+		r.gw.manifest = manifest
+		cs := r.connect(t, token(t, "u1", nil))
+		for name := range toolNames(t, cs) {
+			listed[kindOf(name)] = true
+		}
+		if tools == nil {
+			tools = customCalls(t, manifest)
+		}
+		for name, in := range tools {
+			covered[kindOf(name)] = true
+			before := r.gw.dataCalls()
+			_ = call(t, cs, name, in)
+			if n := r.gw.dataCalls() - before; n != 1 {
+				t.Errorf("%s made %d gateway calls, want 1", name, n)
+			}
+		}
+	}
+	for kind := range listed {
+		if !covered[kind] {
+			t.Errorf("no call of a %s tool is made here: add one", kind)
+		}
+	}
+}
+
+// kindOf is the last word of a tool's name, which for a generated tool is what it does.
+func kindOf(tool string) string { return tool[strings.LastIndex(tool, "_")+1:] }
+
+// customCalls is a call of each custom tool of the manifest, confirmed where it asks first.
+func customCalls(t *testing.T, manifest string) map[string]args {
+	t.Helper()
+	var mf Manifest
+	if err := json.Unmarshal([]byte(manifest), &mf); err != nil || len(mf.Tools) == 0 {
+		t.Fatalf("no custom tools in the fixture: %v", err)
+	}
+	out := map[string]args{}
+	for _, tool := range mf.Tools {
+		out[tool.Name] = args{}
+		if tool.Confirm {
+			out[tool.Name] = args{"confirm": true}
+		}
+	}
+	return out
+}
+
+// dataCalls is how many calls reached the gateway apart from the short ones made for every request.
+func (g *fakeGateway) dataCalls() int {
+	return g.total() - len(g.seen(verifyPath)) - len(g.seen(modelsPath)) - len(g.seen(keyPath)) - len(g.seen(originsPath))
+}
+
+func TestACallEndsWhenTheAgentHangsUp(t *testing.T) {
+	client, hangUp := context.WithCancel(t.Context())
+	ctx, done := toolSet{client: client}.whileConnected(t.Context())
+	defer done()
+	hangUp()
+	select {
+	case <-ctx.Done():
+	case <-time.After(2 * time.Second):
+		t.Error("the call outlived the agent")
+	}
+	free, end := toolSet{}.whileConnected(t.Context())
+	if free.Err() != nil {
+		t.Error("a call tied to nothing was ended")
+	}
+	end()
+}

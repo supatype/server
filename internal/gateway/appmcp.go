@@ -86,6 +86,8 @@ type appMCP struct {
 	handlers *schedules.Service
 	// toolHTTP calls function tools, which are never followed through a redirect.
 	toolHTTP *http.Client
+	// line is where a call waits its turn before it is run.
+	line callLine
 }
 
 func newAppMCP(d *Deps) *appMCP {
@@ -116,6 +118,7 @@ func newAppMCP(d *Deps) *appMCP {
 		inProcessDeno: d.Deno != nil,
 		handlers:      d.Schedules,
 		toolHTTP:      newToolHTTPClient(),
+		line:          newCallLine(d.Config),
 	}
 }
 
@@ -220,7 +223,8 @@ func unauthorized(message string) *appRefusal {
 }
 
 // serveData is one app MCP call to /rest/v1: verified, checked against what the developer exposed, and
-// forwarded to the data API under a token minted for the end user alone.
+// forwarded to the data API in its turn, under a token minted for the end user alone. The turn is held until
+// the answer has been streamed.
 func (a *appMCP) serveData(w http.ResponseWriter, r *http.Request, bearer string, next http.Handler) {
 	app, on := a.app(r)
 	if !on {
@@ -237,6 +241,11 @@ func (a *appMCP) serveData(w http.ResponseWriter, r *http.Request, bearer string
 		writeAppRefusal(w, ref)
 		return
 	}
+	turn, ok := a.takeTurn(w, r, a.line.rest, caller.sub)
+	if !ok {
+		return
+	}
+	defer turn.leave()
 	forwarded, err := a.forward(r, caller, call)
 	if err != nil {
 		writeMintFailure(w, err)

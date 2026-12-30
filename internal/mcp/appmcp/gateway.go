@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 
 	"github.com/supatype/server/internal/mcp/mcpserver"
@@ -43,6 +44,8 @@ var (
 type gatewayError struct {
 	Status int
 	Msg    string
+	// NoTurn is true when the gateway's line refused the call, which then never ran.
+	NoTurn bool
 }
 
 func (e *gatewayError) Error() string { return e.Msg }
@@ -251,6 +254,9 @@ func refusal(resp mcpserver.UpstreamResponse, token string) *gatewayError {
 		Message    string `json:"message"`
 	}
 	if json.Unmarshal(resp.Body, &e) == nil {
+		if resp.Status == http.StatusTooManyRequests && e.Error == proxy.CodeTooManyCalls {
+			return &gatewayError{Status: resp.Status, Msg: mcpserver.Redact(noTurnText(e.Message, resp.Header), token), NoTurn: true}
+		}
 		if text, ok := toolRefusal(e.Error, e.Path, e.Message); ok {
 			return &gatewayError{Status: resp.Status, Msg: mcpserver.Redact(fmt.Sprintf("%s [%s]", text, e.Error), token)}
 		}
@@ -312,6 +318,20 @@ func functionErrorText(body []byte) string {
 		}
 	}
 	return strings.TrimSpace(string(body))
+}
+
+// noTurnText says that the gateway's line refused the call, why (the gateway's sentence, which carries the
+// number) and when to send it again.
+func noTurnText(why string, h http.Header) string {
+	text := "this call did not run, so nothing was read or written: " + why
+	if seconds, err := strconv.Atoi(h.Get("Retry-After")); err == nil && seconds > 0 {
+		unit := "seconds"
+		if seconds == 1 {
+			unit = "second"
+		}
+		text += fmt.Sprintf(". Wait about %d %s, then send the same call again", seconds, unit)
+	}
+	return text + " [" + proxy.CodeTooManyCalls + "]"
 }
 
 // toolPath is the gateway route a custom tool is called on, below the tool's name.

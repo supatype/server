@@ -2,6 +2,7 @@ package appmcp
 
 import (
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
@@ -12,6 +13,10 @@ import (
 // Limits are the caps on the app MCP, all per replica of this service (plan decision A6). The
 // Studio MCP's cap of 8 per project is far too low for thousands of end users, so the app surface
 // has its own: per user and per project.
+//
+// The in-flight caps are what protects a project's database only in front of a gateway that keeps no
+// line of its own. A gateway that does (Manifest.Line) shares its connections out between users itself,
+// with one count for the project, and the calls sent to it are held to LineCaps instead.
 type Limits struct {
 	// PerUserInFlight caps one user's tool calls in flight.
 	PerUserInFlight int
@@ -24,6 +29,25 @@ type Limits struct {
 // DefaultLimits are 2 in flight and 60 a minute per user, and 64 in flight per project.
 func DefaultLimits() Limits {
 	return Limits{PerUserInFlight: 2, PerUserPerMinute: 60, PerProjectInFlight: 64}
+}
+
+// LineCaps bound the calls, running and waiting, this replica has open to a gateway that keeps a line.
+// They protect this service, which many projects share, and not the project's database: a call that waits
+// holds a goroutine, a connection and its arguments, and no answer yet.
+type LineCaps struct {
+	// PerUser is one user's calls. The gateway holds 30 of one kind for a user (10 running and 20 waiting),
+	// so the default leaves room for a few of another kind beside a full burst.
+	PerUser int
+	// PerProject is a project's calls across its users. The default lets three users at their own cap in.
+	PerProject int
+}
+
+// DefaultLineCaps are 40 calls a user and 128 a project.
+func DefaultLineCaps() LineCaps { return LineCaps{PerUser: 40, PerProject: 128} }
+
+// over is the caps for a gateway that keeps a line: these for what is in flight, and the rate of l.
+func (c LineCaps) over(l Limits) Limits {
+	return Limits{PerUserInFlight: c.PerUser, PerUserPerMinute: l.PerUserPerMinute, PerProjectInFlight: c.PerProject}
 }
 
 // ManifestLimits are the caps a project asks for in `mcp_app.limits` (contract section 8.4), as the
@@ -44,17 +68,30 @@ const clampLogLimit = 1024
 type limitPolicy struct {
 	defaults Limits
 	ceilings Limits
+	line     LineCaps
 	log      logrus.FieldLogger
 
 	mu     sync.Mutex
 	logged map[mcpserver.Tenant]ManifestLimits
 }
 
-func newLimitPolicy(defaults, ceilings Limits, log logrus.FieldLogger) *limitPolicy {
+func newLimitPolicy(defaults, ceilings Limits, line LineCaps, log logrus.FieldLogger) *limitPolicy {
 	if log == nil {
 		log = logrus.StandardLogger()
 	}
-	return &limitPolicy{defaults: defaults, ceilings: ceilings, log: log, logged: map[mcpserver.Tenant]ManifestLimits{}}
+	if line == (LineCaps{}) {
+		line = DefaultLineCaps()
+	}
+	return &limitPolicy{defaults: defaults, ceilings: ceilings, line: line, log: log, logged: map[mcpserver.Tenant]ManifestLimits{}}
+}
+
+// forManifest is the caps a project's calls are held to here. Behind a line the project's own in-flight
+// caps are the gateway's to keep, so they are neither applied nor judged against the ceiling.
+func (p *limitPolicy) forManifest(tenant mcpserver.Tenant, mf Manifest) Limits {
+	if !mf.Line.Kept() {
+		return p.effective(tenant, mf.Limits)
+	}
+	return p.line.over(p.effective(tenant, ManifestLimits{PerUserPerMinute: mf.Limits.PerUserPerMinute}))
 }
 
 // effective is the caps a project is held to. A ceiling below 1 means no ceiling.
@@ -99,10 +136,13 @@ func (p *limitPolicy) logClamp(tenant mcpserver.Tenant, ask ManifestLimits, over
 }
 
 // What a refused call is told. The agent reads these, so each says what to do.
-const (
-	busyUserMessage    = "too many tool calls in flight for this user, wait for one to finish and retry"
-	busyProjectMessage = "too many tool calls in flight for this project, retry shortly"
-)
+func busyUserMessage(max int) string {
+	return fmt.Sprintf("too many tool calls in flight for this user (at most %d at once): this one did not run, so wait for one to finish and retry", max)
+}
+
+func busyProjectMessage(max int) string {
+	return fmt.Sprintf("too many tool calls in flight for this project (at most %d at once): this one did not run, so retry shortly", max)
+}
 
 func rateMessage(perMinute int) string {
 	return fmt.Sprintf("more than %d tool calls a minute for this user, wait a little and retry", perMinute)
@@ -139,9 +179,9 @@ func (f *inFlight) give(key string) {
 	}
 }
 
-// callLimits admits or refuses each tool call. A refused call is turned away at once: queueing
-// would let a slow gateway pile up requests and hold agents' connections open. It holds the counts
-// only; the caps come with each call, from the project's own limits.
+// callLimits admits or refuses each tool call. A refused call is turned away at once: a call waits its
+// turn at the project's gateway, where there is one count for the project, and never here. It holds the
+// counts only; the caps come with each call.
 type callLimits struct {
 	user    *inFlight
 	project *inFlight
@@ -152,24 +192,33 @@ func newCallLimits() *callLimits {
 	return &callLimits{user: newInFlight(), project: newInFlight(), rate: newRateWindow()}
 }
 
-// admit takes the slots a call needs. It returns the function that gives them back, or the reason
-// the call is refused. The rate is checked first and costs no slot; a call refused for in-flight
-// still counts against it, so a client that floods stays refused.
-func (l *callLimits) admit(c mcpserver.Caller, now time.Time, caps Limits) (release func(), refused string) {
+// admission is an admitted call's hold on its limits.
+type admission struct {
+	// release gives back the slots the call holds.
+	release func()
+	// uncount takes the call out of the user's minute, for one the gateway's line refused.
+	uncount func()
+}
+
+// admit takes the slots a call needs, or says why the call is refused. The rate is counted last, so a call
+// refused for any reason costs the user nothing of their minute.
+func (l *callLimits) admit(c mcpserver.Caller, now time.Time, caps Limits) (admitted admission, refused string) {
 	userKey := string(c.Tenant) + "\x00" + c.Sub
-	if !l.rate.allow(userKey, now, caps.PerUserPerMinute) {
-		return nil, rateMessage(caps.PerUserPerMinute)
-	}
 	giveUser, ok := l.user.acquire(userKey, caps.PerUserInFlight)
 	if !ok {
-		return nil, busyUserMessage
+		return admission{}, busyUserMessage(caps.PerUserInFlight)
 	}
 	giveProject, ok := l.project.acquire(string(c.Tenant), caps.PerProjectInFlight)
 	if !ok {
 		giveUser()
-		return nil, busyProjectMessage
+		return admission{}, busyProjectMessage(caps.PerProjectInFlight)
 	}
-	return func() { giveProject(); giveUser() }, ""
+	release := func() { giveProject(); giveUser() }
+	if !l.rate.allow(userKey, now, caps.PerUserPerMinute) {
+		release()
+		return admission{}, rateMessage(caps.PerUserPerMinute)
+	}
+	return admission{release: release, uncount: func() { l.rate.giveBack(userKey, now) }}, ""
 }
 
 // rateWindow counts each key's calls over the last minute. Memory is bounded: a key with no call
@@ -206,6 +255,16 @@ func (w *rateWindow) allow(key string, now time.Time, max int) bool {
 	}
 	w.calls[key] = append(recent, now)
 	return true
+}
+
+// giveBack takes one call recorded at the given time out of the key's window.
+func (w *rateWindow) giveBack(key string, at time.Time) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	times := w.calls[key]
+	if i := slices.IndexFunc(times, at.Equal); i >= 0 {
+		w.calls[key] = slices.Delete(times, i, i+1)
+	}
 }
 
 func (w *rateWindow) sweepLocked(now time.Time) {

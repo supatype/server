@@ -8,6 +8,8 @@ import (
 	"time"
 
 	jwt "github.com/golang-jwt/jwt/v5"
+
+	"github.com/supatype/server/internal/mcp/mcpserver"
 )
 
 func named(name string) http.Handler {
@@ -120,5 +122,19 @@ func TestPlatformTenancyShowsTheBuilderOnlyWhenTheDeploymentIncludesIt(t *testin
 		if got := strings.Contains(listed, `"start_build"`); got != (set == "true") {
 			t.Errorf("builder %q: start_build listed = %v", set, got)
 		}
+	}
+}
+
+// A call may wait for its turn at the gateway before it starts, so the app MCP listens for that long more
+// than the work may take, and a stopping replica waits for the longest such call.
+func TestAppCallsAreGivenTheWaitOnTopOfTheWork(t *testing.T) {
+	if got := waitingForATurn(mcpserver.HTTPUpstream{}).Timeout; got != 20*time.Second {
+		t.Errorf("timeout = %v, want the 15s of the work and the 5s wait", got)
+	}
+	if got := waitingForATurn(mcpserver.HTTPUpstream{Timeout: time.Second}).Timeout; got != 6*time.Second {
+		t.Errorf("timeout = %v, want a set timeout and the 5s wait", got)
+	}
+	if shutdownGrace != 20*time.Second {
+		t.Errorf("shutdown grace = %v, want 20s", shutdownGrace)
 	}
 }

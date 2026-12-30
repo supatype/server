@@ -84,6 +84,11 @@ func respondBulk(w http.ResponseWriter, a *appMCP, caller appCaller, r *http.Req
 		writeTxError(w, err, false)
 		return
 	}
+	turn, ok := a.takeTurn(w, r, a.line.transactions, caller.sub)
+	if !ok {
+		return
+	}
+	defer turn.leave()
 	id, err := a.bulkIdentity(r, caller)
 	if err != nil {
 		writeMintFailure(w, err)

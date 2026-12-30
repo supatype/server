@@ -26,7 +26,11 @@ func respondNested(w http.ResponseWriter, a *appMCP, caller appCaller, r *http.R
 		writeAppRefusal(w, ref)
 		return
 	}
-	run := nestedRun{ex: a.writes(), restSchema: a.restSchema(r), identity: func() (txwrite.Identity, error) { return a.bulkIdentity(r, caller) }}
+	run := nestedRun{
+		ex: a.writes(), restSchema: a.restSchema(r),
+		identity: func() (txwrite.Identity, error) { return a.bulkIdentity(r, caller) },
+		turn:     func() (*laneTurn, bool) { return a.takeTurn(w, r, a.line.transactions, caller.sub) },
+	}
 	run.serve(w, r, call)
 }
 
@@ -37,6 +41,9 @@ type nestedRun struct {
 	ex         *txwrite.Executor
 	restSchema string
 	identity   func() (txwrite.Identity, error)
+	// turn waits for the call's turn in the app MCP's line, answering for itself when there is none. Nil for
+	// a user's own nested write, which is normal API traffic and never waits there.
+	turn func() (*laneTurn, bool)
 }
 
 // serve checks the call and runs it, answering with the call's rows or the first thing that refused it.
@@ -53,6 +60,13 @@ func (n nestedRun) serve(w http.ResponseWriter, r *http.Request, call *nestedCal
 	if err := n.ex.Available(); err != nil {
 		writeTxError(w, err, true)
 		return
+	}
+	if n.turn != nil {
+		turn, ok := n.turn()
+		if !ok {
+			return
+		}
+		defer turn.leave()
 	}
 	id, err := n.identity()
 	if err != nil {

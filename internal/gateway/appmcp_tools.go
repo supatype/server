@@ -69,6 +69,11 @@ func respondTool(w http.ResponseWriter, a *appMCP, c appCaller, r *http.Request)
 	if !ok {
 		return
 	}
+	turn, ok := a.takeTurn(w, r, a.toolLane(tool), c.sub)
+	if !ok {
+		return
+	}
+	defer turn.leave()
 	token, err := a.mintToolToken(tool, c)
 	if err != nil {
 		writeMintFailure(w, err)
@@ -83,6 +88,14 @@ func respondTool(w http.ResponseWriter, a *appMCP, c appCaller, r *http.Request)
 	default:
 		utilities.WriteJSON(w, http.StatusInternalServerError, map[string]string{"error": "tool_misconfigured"})
 	}
+}
+
+// toolLane is where a tool waits: a SQL tool for the transaction pool, anything else with the functions.
+func (a *appMCP) toolLane(tool proxy.AppMCPTool) *lane {
+	if tool.Backing.Kind == proxy.ToolBackingSQL {
+		return a.line.transactions
+	}
+	return a.line.functions
 }
 
 // mintToolToken is the 60 second token a tool's backing is called with. A function's token also carries the

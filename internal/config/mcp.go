@@ -92,6 +92,10 @@ type MCP struct {
 	// cap is refused at once rather than queued.
 	MaxConcurrentCalls int `envconfig:"SUPATYPE_MCP_MAX_CONCURRENT_CALLS" default:"8"`
 
+	// The two in-flight caps below, and their ceilings, apply only to a project whose gateway keeps no line of
+	// its own (a gateway from before it did): AppLineMaxCallsPerUser and AppLineMaxCallsPerProject apply to
+	// the rest.
+
 	// AppMaxCallsPerUser caps one end user's app MCP tool calls in flight, per replica.
 	AppMaxCallsPerUser int `envconfig:"SUPATYPE_MCP_APP_MAX_CALLS_PER_USER" default:"2"`
 	// AppCallsPerUserPerMinute caps one end user's app MCP tool calls a minute, per replica.
@@ -105,6 +109,13 @@ type MCP struct {
 	AppCallsPerUserPerMinuteCeiling int `envconfig:"SUPATYPE_MCP_APP_CALLS_PER_USER_PER_MINUTE_CEILING" default:"300"`
 	// AppMaxCallsPerProjectCeiling is the most in-flight calls per project a project may ask for.
 	AppMaxCallsPerProjectCeiling int `envconfig:"SUPATYPE_MCP_APP_MAX_CALLS_PER_PROJECT_CEILING" default:"64"`
+
+	// AppLineMaxCallsPerUser caps one end user's app MCP calls open to a gateway that makes calls wait
+	// their turn, running and waiting together, per replica. It protects this service's memory; how many
+	// run at once is the gateway's to say (SUPATYPE_APP_MCP_CALLS_PER_USER there).
+	AppLineMaxCallsPerUser int `envconfig:"SUPATYPE_MCP_APP_LINE_MAX_CALLS_PER_USER" default:"40"`
+	// AppLineMaxCallsPerProject is the same across a project's users.
+	AppLineMaxCallsPerProject int `envconfig:"SUPATYPE_MCP_APP_LINE_MAX_CALLS_PER_PROJECT" default:"128"`
 }
 
 // LoadMCP parses and checks the MCP service settings from the environment.
@@ -159,6 +170,9 @@ func (c *MCP) validate() error {
 	}
 	if c.MaxConcurrentCalls < 1 {
 		return errors.New("SUPATYPE_MCP_MAX_CONCURRENT_CALLS must be at least 1")
+	}
+	if err := c.validateLineCaps(); err != nil {
+		return err
 	}
 	return c.validateAppLimits()
 }
@@ -246,6 +260,17 @@ func validateHTTPURL(name, raw string) error {
 	u, err := url.Parse(raw)
 	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") || u.RawQuery != "" || u.Fragment != "" {
 		return fmt.Errorf("%s %q must be an absolute http(s) URL with no query or fragment", name, raw)
+	}
+	return nil
+}
+
+// validateLineCaps checks the caps on calls to a gateway that keeps a line are at least 1.
+func (c *MCP) validateLineCaps() error {
+	if c.AppLineMaxCallsPerUser < 1 {
+		return errors.New("SUPATYPE_MCP_APP_LINE_MAX_CALLS_PER_USER must be at least 1")
+	}
+	if c.AppLineMaxCallsPerProject < 1 {
+		return errors.New("SUPATYPE_MCP_APP_LINE_MAX_CALLS_PER_PROJECT must be at least 1")
 	}
 	return nil
 }

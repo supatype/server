@@ -79,6 +79,8 @@ func respondModels(w http.ResponseWriter, a *appMCP, _ appCaller, r *http.Reques
 		models = withBulkOnlyWhereItRuns(models, canBulk)
 		answer["models"] = a.shapes.Apply(models, a.adminConfig(r.Context()))
 	}
+	// The MCP keeps its own low in-flight caps in front of a gateway that does not say this.
+	answer["line"] = proxy.AppMCPLine{Version: proxy.AppMCPLineVersion}
 	utilities.WriteJSON(w, http.StatusOK, answer)
 }
 

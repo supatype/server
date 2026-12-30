@@ -42,6 +42,8 @@ type Deps struct {
 	Limits Limits
 	// Ceilings are the most any project may set. A zero field means no ceiling.
 	Ceilings Limits
+	// Line bounds the calls open to a gateway that keeps a line. Zero is DefaultLineCaps.
+	Line LineCaps
 	// Log receives the line written once per project held at a ceiling. Nil is the standard logger.
 	Log   logrus.FieldLogger
 	Clock func() time.Time
@@ -103,7 +105,7 @@ func Handler(d Deps) (http.Handler, error) {
 		manifests: mcpserver.NewTTLCache[modelsKey, Manifest](1024, d.Clock),
 		about:     newAboutSource(d.Verify, d.Clock),
 		tools:     toolSet{gw: gw, audit: d.Audit, usage: d.Usage, clock: d.Clock, limits: newCallLimits(), keys: d.Keys},
-		policy:    newLimitPolicy(d.Limits, d.Ceilings, d.Log),
+		policy:    newLimitPolicy(d.Limits, d.Ceilings, d.Line, d.Log),
 	}
 	e.mcp = sdk.NewStreamableHTTPHandler(e.serverFor, &sdk.StreamableHTTPOptions{Stateless: true})
 	mux := http.NewServeMux()
@@ -274,7 +276,7 @@ func (e *endpoint) serve(ctx context.Context, id mcpserver.Identity) (served, er
 	if errors.Is(err, ErrAppMCPOff) {
 		return served{off: true}, nil
 	}
-	return served{caller: c, manifest: mf, caps: e.policy.effective(c.Tenant, mf.Limits)}, err
+	return served{caller: c, manifest: mf, caps: e.policy.forManifest(c.Tenant, mf)}, err
 }
 
 func (e *endpoint) manifest(ctx context.Context, c mcpserver.Caller) (Manifest, error) {
@@ -301,7 +303,7 @@ func (e *endpoint) serverFor(r *http.Request) *sdk.Server {
 		return newOffServer()
 	}
 	ts := e.tools
-	ts.caps = s.caps
+	ts.caps, ts.client = s.caps, r.Context()
 	return newServer(ts, s.caller, s.manifest)
 }
 

@@ -1,18 +1,25 @@
 package platformmcp
 
-import "fmt"
+import (
+	"fmt"
+	"strings"
+)
 
 // deployGroup is one set of deploy tools, and what the agent is told for each refusal code those tools
 // add. A tool group owns its advice, so a code is explained where its tools are.
 type deployGroup struct {
 	tools  []deployTool
 	advice map[string]string
+	// instructions is what a client that may deploy reads on initialize about this group.
+	instructions string
+	resources    []deployResource
 }
 
 // deployGroups are the tool groups, in the order their tools are listed: the schema tools, the function
-// tools, the tool that reads any plan, the site tools, the preview tool, the settings tools, then the project tools.
-func deployGroups() []deployGroup {
-	return []deployGroup{
+// tools, the tool that reads any plan, the site tools, the preview tool, the settings tools, the project
+// tools, then the app builder's, which are there only where the deployment includes them.
+func deployGroups(builder bool) []deployGroup {
+	groups := []deployGroup{
 		{tools: schemaTools(), advice: schemaAdvice},
 		{tools: functionTools()},
 		{tools: planTools(), advice: planAdvice},
@@ -21,15 +28,30 @@ func deployGroups() []deployGroup {
 		{tools: settingsTools(), advice: settingsAdvice},
 		{tools: projectTools(), advice: projectAdvice},
 	}
+	if builder {
+		groups = append(groups, deployGroup{tools: builderTools(), advice: builderAdvice, instructions: builderInstructions, resources: builderResources()})
+	}
+	return groups
 }
 
 // deployTools are the tools, in the order they are listed.
-func deployTools() []deployTool {
+func deployTools(groups []deployGroup) []deployTool {
 	var all []deployTool
-	for _, g := range deployGroups() {
+	for _, g := range groups {
 		all = append(all, g.tools...)
 	}
 	return all
+}
+
+// deployInstructions is every group's instructions, in the order of the groups.
+func deployInstructions(groups []deployGroup) string {
+	var all []string
+	for _, g := range groups {
+		if g.instructions != "" {
+			all = append(all, g.instructions)
+		}
+	}
+	return strings.Join(all, "\n\n")
 }
 
 // admissionAdvice is what the agent is told to do next for each refusal any deploy call can meet before a tool's own work begins: the grant, the role, the size, the budget, the audit trail and the arguments.
@@ -55,10 +77,11 @@ func init() {
 	deployAdvice = merged
 }
 
-// adviceParts are the advice maps to merge: the admission's, then each group's.
+// adviceParts are the advice maps to merge: the admission's, then each group's, whether or not a
+// deployment includes that group.
 func adviceParts() []map[string]string {
 	parts := []map[string]string{admissionAdvice}
-	for _, g := range deployGroups() {
+	for _, g := range deployGroups(true) {
 		parts = append(parts, g.advice)
 	}
 	return parts

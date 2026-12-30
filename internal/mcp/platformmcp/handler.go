@@ -35,6 +35,8 @@ type Deps struct {
 	Audit    mcpserver.Auditor
 	// MaxCallsPerAccount caps one account's tool calls in flight. Below 1 means no cap.
 	MaxCallsPerAccount int
+	// Builder includes the app builder's tools, instructions and resources. Off, no client is shown them.
+	Builder bool
 	// MaxCallsPerProject caps one project's data tool calls in flight, across every account. Below 1
 	// means no cap.
 	MaxCallsPerProject int
@@ -84,7 +86,7 @@ func metadataOf(d Deps) *oauthex.ProtectedResourceMetadata {
 // given the larger request limit those tools need; every other token keeps the SDK's.
 func endpoint(d Deps) http.Handler {
 	cp := controlPlane{base: strings.TrimRight(d.ControlPlaneURL, "/"), key: d.ProofKey, http: d.HTTP, clock: d.Clock, confirmed: newConfirmedTokens(d.Clock)}
-	e := tools{cp: cp, frame: mcpserver.Frame[string]{
+	e := tools{cp: cp, groups: deployGroups(d.Builder), frame: mcpserver.Frame[string]{
 		Audit: d.Audit, Clock: d.Clock, Limit: mcpserver.NewLimiter[string](d.MaxCallsPerAccount), Busy: busyMessage,
 	}}
 	data := newDataTools(d, cp)

@@ -150,3 +150,18 @@ func TestLoadMCPPlatformUsageNeedsItsTokenAndAURL(t *testing.T) {
 		})
 	}
 }
+
+func TestLoadMCPPlatformBuilderIsOffUnlessAskedFor(t *testing.T) {
+	for set, want := range map[string]bool{"": false, "  ": false, "false": false, "true": true} {
+		platformEnv(t, platformSettings())
+		t.Setenv("SUPATYPE_MCP_PLATFORM_BUILDER_ENABLED", set)
+		cfg, err := LoadPlatformMCP()
+		if err != nil || cfg.BuilderEnabled != want {
+			t.Errorf("builder %q = %+v, %v; want %v", set, cfg, err, want)
+		}
+	}
+	t.Setenv("SUPATYPE_MCP_PLATFORM_BUILDER_ENABLED", "yeah")
+	if _, err := LoadPlatformMCP(); err == nil || !strings.Contains(err.Error(), "SUPATYPE_MCP_PLATFORM_BUILDER_ENABLED") {
+		t.Errorf("err = %v, want one naming the setting", err)
+	}
+}

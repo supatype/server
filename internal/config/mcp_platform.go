@@ -55,6 +55,9 @@ type PlatformMCP struct {
 	UsageURL string `envconfig:"SUPATYPE_MCP_USAGE_URL"`
 	// UsageToken is the bearer token for UsageURL.
 	UsageToken Secret `envconfig:"SUPATYPE_MCP_USAGE_TOKEN"`
+	// BuilderEnabled includes the app builder's tools, instructions and resources. Off unless set to
+	// true: no client is shown them.
+	BuilderEnabled bool `envconfig:"SUPATYPE_MCP_PLATFORM_BUILDER_ENABLED"`
 	// Listen is the address the service listens on.
 	Listen string `envconfig:"SUPATYPE_MCP_LISTEN" default:":8090"`
 }

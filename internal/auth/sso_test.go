@@ -1093,12 +1093,9 @@ func (ts *SSOTestSuite) serveSlowly() string {
 	return server.URL + "/metadata"
 }
 
-// closedURL is a metadata URL on a port nothing listens on.
-func (ts *SSOTestSuite) closedURL() string {
-	server := httptest.NewServer(http.NotFoundHandler())
-	server.Close()
-	return server.URL + "/metadata"
-}
+// closedURL is a metadata URL on a port nothing listens on. The port is fixed, below the range the
+// system hands out: a port freed by closing a server can go to the next server a test starts.
+const closedURL = "http://127.0.0.1:1/metadata"
 
 // The server fetches metadata_url itself, so a URL that works from the
 // admin's machine can still fail from the server. Create and update both
@@ -1114,7 +1111,7 @@ func (ts *SSOTestSuite) TestAdminSSOProviderMetadataURLFetchFailure() {
 	cases := []struct {
 		name, url, reason string
 	}{
-		{"ConnectionRefused", ts.closedURL(), "connection refused"},
+		{"ConnectionRefused", closedURL, "connection refused"},
 		{"ErrorStatus", ts.serveBody(http.StatusInternalServerError, "secret-body"), "HTTP status 500"},
 		{"NotXML", ts.serveBody(http.StatusOK, "secret-body"), "not SAML metadata XML"},
 		{"Timeout", ts.serveSlowly(), "timed out"},

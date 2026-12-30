@@ -25,9 +25,10 @@ var truncatedNote = fmt.Sprintf(
 	"Answer cut to fit %d bytes. Lower limit, narrow the filter, or page with nextCursor.", maxOutputBytes)
 
 // rowSchema is one record: a property per exposed field, typed by fieldSchema so the developer's
-// describe text shows. The select asks for exactly the exposed fields, so a row has no others. A
-// value can be null (a nullable column, or a field with a read rule), so every typed property
-// allows null, and an enum allows it too.
+// describe text shows. A value can be null (a nullable column, or a field with a read rule), so
+// every typed property allows null, and an enum allows it too. Nothing is required and other
+// properties are allowed: a client keeps this schema, and a column added or removed since it was
+// read must not fail an answer.
 func rowSchema(m Model) schema {
 	props := schema{}
 	for _, f := range m.Fields {
@@ -38,9 +39,28 @@ func rowSchema(m Model) schema {
 		if enum, ok := s["enum"].([]any); ok {
 			s["enum"] = append(slices.Clone(enum), nil)
 		}
+		openObjects(s)
 		props[f.Name] = s
 	}
-	return schema{"type": "object", "properties": props, "additionalProperties": false}
+	return schema{"type": "object", "properties": props}
+}
+
+// openObjects lets every object under an output schema node hold more than it names, as the value
+// of a rich text or blocks field may once the schema of the project has moved on.
+func openObjects(node any) {
+	switch n := node.(type) {
+	case map[string]any:
+		if n["additionalProperties"] == false {
+			delete(n, "additionalProperties")
+		}
+		for _, child := range n {
+			openObjects(child)
+		}
+	case []any:
+		for _, child := range n {
+			openObjects(child)
+		}
+	}
 }
 
 func getOutputSchema(m Model) schema {

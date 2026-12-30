@@ -109,7 +109,7 @@ func TestRealListAnswersMatchTheDeclaredOutputSchema(t *testing.T) {
 func TestTheOutputSchemaCheckRefusesAnAnswerThatDoesNotMatch(t *testing.T) {
 	task := modelNamed(t, "Task")
 	for name, bad := range map[string]map[string]any{
-		"an unknown row property": {"records": []json.RawMessage{json.RawMessage(`{"nope":1}`)}},
+		"a row of the wrong type": {"records": []json.RawMessage{json.RawMessage(`{"points":"x"}`)}},
 		"no records":              {"nextCursor": nil},
 		"a number cursor":         {"records": []json.RawMessage{}, "nextCursor": 7},
 	} {

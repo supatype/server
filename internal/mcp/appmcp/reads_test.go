@@ -74,8 +74,8 @@ func TestRowSchemaListsEveryExposedFieldAndAllowsNull(t *testing.T) {
 	if _, typed := props["meta"].(schema)["type"]; typed {
 		t.Error("a json field has no type, so it already takes null")
 	}
-	if row["additionalProperties"] != false {
-		t.Error("the select is exactly the exposed fields, so rows take no others")
+	if _, closed := row["additionalProperties"]; closed {
+		t.Error("a client keeps the schema, so a row takes a column added since")
 	}
 }
 

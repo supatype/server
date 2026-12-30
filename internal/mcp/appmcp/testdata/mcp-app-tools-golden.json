@@ -113,8 +113,7 @@
                 ],
                 "description": "open or done"
               }
-            },
-            "additionalProperties": false
+            }
           }
         },
         "count": {
@@ -205,8 +204,7 @@
               ],
               "description": "open or done"
             }
-          },
-          "additionalProperties": false
+          }
         }
       }
     }
@@ -390,16 +388,14 @@
                     ],
                     "description": "open or done"
                   }
-                },
-                "additionalProperties": false
+                }
               }
             },
             "required": [
               "key",
               "outcome",
               "record"
-            ],
-            "additionalProperties": false
+            ]
           }
         }
       }
@@ -504,8 +500,7 @@
                   "null"
                 ]
               }
-            },
-            "additionalProperties": false
+            }
           }
         },
         "count": {
@@ -577,8 +572,7 @@
                 "null"
               ]
             }
-          },
-          "additionalProperties": false
+          }
         }
       }
     }
@@ -846,8 +840,7 @@
                 ],
                 "description": "the kind of value"
               }
-            },
-            "additionalProperties": false
+            }
           }
         },
         "count": {
@@ -939,8 +932,7 @@
               ],
               "description": "the kind of value"
             }
-          },
-          "additionalProperties": false
+          }
         }
       }
     }
@@ -1120,8 +1112,7 @@
                   "null"
                 ]
               }
-            },
-            "additionalProperties": false
+            }
           }
         },
         "count": {
@@ -1193,8 +1184,7 @@
                 "null"
               ]
             }
-          },
-          "additionalProperties": false
+          }
         }
       }
     }
@@ -1354,8 +1344,7 @@
                   "null"
                 ]
               }
-            },
-            "additionalProperties": false
+            }
           }
         },
         "count": {
@@ -1433,8 +1422,7 @@
                 "null"
               ]
             }
-          },
-          "additionalProperties": false
+          }
         }
       }
     }

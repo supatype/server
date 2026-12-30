@@ -68,7 +68,7 @@ func bulkSchema(m Model) schema {
 
 func bulkOutputSchema(m Model) schema {
 	result := schema{
-		"type": "object", "required": []string{"key", "outcome", "record"}, "additionalProperties": false,
+		"type": "object", "required": []string{"key", "outcome", "record"},
 		"properties": schema{
 			"key":     upsertKeyProps(m),
 			"outcome": schema{"type": "string", "enum": []string{"created", "updated"}},

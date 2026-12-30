@@ -18,7 +18,24 @@ const (
 	expiredSessionID = "22222222-2222-4222-8222-222222222222"
 	limitedSessionID = "33333333-3333-4333-8333-333333333333"
 	unknownSessionID = "44444444-4444-4444-8444-444444444444"
+	bannedSessionID  = "55555555-5555-4555-8555-555555555555"
+	unbannedID       = "66666666-6666-4666-8666-666666666666"
+	orphanSessionID  = "77777777-7777-4777-8777-777777777777"
+	removedSessionID = "88888888-8888-4888-8888-888888888888"
 )
+
+// liveSessionsUsers is one user per state that decides a session, and a session for each. The
+// orphan's user row is gone, which the real table's foreign key would not leave behind.
+const liveSessionsUsers = `
+	CREATE TABLE auth.users (id uuid PRIMARY KEY, banned_until timestamptz, deleted_at timestamptz);
+	ALTER TABLE auth.users ENABLE ROW LEVEL SECURITY;
+	CREATE TABLE auth.sessions (id uuid PRIMARY KEY, user_id uuid NOT NULL, not_after timestamptz);
+	ALTER TABLE auth.sessions ENABLE ROW LEVEL SECURITY;
+	INSERT INTO auth.users VALUES
+	  ('aaaaaaaa-0000-4000-8000-000000000001', NULL, NULL),
+	  ('aaaaaaaa-0000-4000-8000-000000000002', now() + interval '1 hour', NULL),
+	  ('aaaaaaaa-0000-4000-8000-000000000003', now() - interval '1 minute', NULL),
+	  ('aaaaaaaa-0000-4000-8000-000000000004', NULL, now());`
 
 // liveSessionsFixture is a database laid out as the Supatype image leaves it: schema auth belongs
 // to another role than the migrator, and the migrator's default privileges hand new functions out.
@@ -46,12 +63,18 @@ func newLiveSessionsFixture(t *testing.T) liveSessionsFixture {
 		GRANT USAGE, CREATE ON SCHEMA auth TO %[1]s;
 		GRANT USAGE ON SCHEMA auth TO supatype_realtime_admin;
 		SET ROLE %[1]s;
-		CREATE TABLE auth.sessions (id uuid PRIMARY KEY, user_id uuid, not_after timestamptz);
-		ALTER TABLE auth.sessions ENABLE ROW LEVEL SECURITY;
-		INSERT INTO auth.sessions (id, not_after) VALUES
-		  ('%[3]s', NULL), ('%[4]s', now() - interval '1 minute'), ('%[5]s', now() + interval '1 hour');
+		%[6]s
+		INSERT INTO auth.sessions (id, user_id, not_after) VALUES
+		  ('%[3]s', 'aaaaaaaa-0000-4000-8000-000000000001', NULL),
+		  ('%[4]s', 'aaaaaaaa-0000-4000-8000-000000000001', now() - interval '1 minute'),
+		  ('%[5]s', 'aaaaaaaa-0000-4000-8000-000000000001', now() + interval '1 hour'),
+		  ('%[7]s', 'aaaaaaaa-0000-4000-8000-000000000002', NULL),
+		  ('%[8]s', 'aaaaaaaa-0000-4000-8000-000000000003', NULL),
+		  ('%[9]s', 'aaaaaaaa-0000-4000-8000-00000000000f', NULL),
+		  ('%[10]s', 'aaaaaaaa-0000-4000-8000-000000000004', NULL);
 		ALTER DEFAULT PRIVILEGES IN SCHEMA auth GRANT ALL ON ROUTINES TO %[2]s;`,
-		f.migrator, f.other, liveSessionID, expiredSessionID, limitedSessionID))
+		f.migrator, f.other, liveSessionID, expiredSessionID, limitedSessionID,
+		liveSessionsUsers, bannedSessionID, unbannedID, orphanSessionID, removedSessionID))
 
 	conn, err := pgx.Connect(context.Background(), dsn)
 	if err != nil {
@@ -77,7 +100,7 @@ func (f liveSessionsFixture) migrate(t *testing.T) {
 	adminExec(t, f.dsn, fmt.Sprintf("SET ROLE %s; %s", f.migrator, sql.String()))
 }
 
-// liveAs asks about all four sessions as role.
+// liveAs asks about every session as role.
 func (f liveSessionsFixture) liveAs(t *testing.T, role string) ([]string, error) {
 	t.Helper()
 	ctx := context.Background()
@@ -85,7 +108,8 @@ func (f liveSessionsFixture) liveAs(t *testing.T, role string) ([]string, error)
 		t.Fatal(err)
 	}
 	defer func() { _, _ = f.conn.Exec(ctx, "RESET ROLE") }()
-	ids := []string{liveSessionID, expiredSessionID, limitedSessionID, unknownSessionID}
+	ids := []string{liveSessionID, expiredSessionID, limitedSessionID, unknownSessionID,
+		bannedSessionID, unbannedID, orphanSessionID, removedSessionID}
 	rows, err := f.conn.Query(ctx, "SELECT id::text FROM auth.live_sessions($1::uuid[]) AS id ORDER BY 1", ids)
 	if err != nil {
 		return nil, err
@@ -107,15 +131,35 @@ func TestLiveSessionsAnswersRealtimeOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{liveSessionID, limitedSessionID}; !slices.Equal(got, want) {
+	if want := []string{liveSessionID, limitedSessionID, unbannedID}; !slices.Equal(got, want) {
 		t.Errorf("live sessions = %v, want %v", got, want)
 	}
 
 	_, err = f.liveAs(t, f.other)
 	wantDenied(t, err, "a role that default privileges gave EXECUTE")
 
-	_, err = f.conn.Exec(context.Background(), "SET ROLE supatype_realtime_admin; SELECT 1 FROM auth.sessions")
-	wantDenied(t, err, "realtime reading auth.sessions")
+	for _, table := range []string{"auth.sessions", "auth.users"} {
+		_, err = f.conn.Exec(context.Background(), "SET ROLE supatype_realtime_admin; SELECT 1 FROM "+table)
+		wantDenied(t, err, "realtime reading "+table)
+	}
+}
+
+func TestLiveSessionsFollowsABanAndItsEnd(t *testing.T) {
+	f := newLiveSessionsFixture(t)
+	for _, step := range []struct {
+		until string
+		live  bool
+	}{{"now() + interval '1 hour'", false}, {"now() - interval '1 second'", true}, {"NULL", true}} {
+		adminExec(t, f.dsn, "UPDATE auth.users SET banned_until = "+step.until+
+			" WHERE id = 'aaaaaaaa-0000-4000-8000-000000000001'")
+		got, err := f.liveAs(t, "supatype_realtime_admin")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if slices.Contains(got, liveSessionID) != step.live {
+			t.Errorf("banned_until = %s: session live = %v, want %v", step.until, !step.live, step.live)
+		}
+	}
 }
 
 func TestGrantLiveSessionsReachesALoginMadeAfterTheMigration(t *testing.T) {

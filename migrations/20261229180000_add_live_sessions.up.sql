@@ -1,10 +1,11 @@
 -- Which of these sessions are still live.
 --
 -- Realtime checks a token when a socket opens. Sign-out, a revoked session and a deleted user
--- remove the row in sessions, and this is how realtime learns of it: it asks about the session ids
--- its open sockets hold, and gets back those that still exist and are not past not_after.
+-- remove the row in sessions, a ban leaves it there, and this is how realtime learns of each: it
+-- asks about the session ids its open sockets hold, and gets back those that still exist, are not
+-- past not_after, and belong to a user who is neither deleted nor banned now.
 --
--- It runs with its owner's rights, so its caller needs no access to sessions. Row security is off
+-- It runs with its owner's rights, so its caller needs no access to sessions or users. Row security is off
 -- inside it, so a setup where a policy would hide rows gets an error instead of an empty answer.
 -- Only realtime's login may run it. That login exists on Cloud only: self-host's realtime logs in
 -- as the database owner. The server grants it again after every migrate, for a login made later.
@@ -20,8 +21,11 @@ set row_security = off
 as $$
   select s.id
     from {{ index .Options "Namespace" }}.sessions s
+    join {{ index .Options "Namespace" }}.users u on u.id = s.user_id
    where s.id = any($1)
      and (s.not_after is null or s.not_after > pg_catalog.now())
+     and (u.banned_until is null or u.banned_until <= pg_catalog.now())
+     and u.deleted_at is null
 $$;
 
 -- Default privileges hand EXECUTE to PUBLIC and, on the Supatype image and Cloud, to other roles.
@@ -55,4 +59,4 @@ end $$;
 
 /* auth_migration: 20261229180000 */
 comment on function {{ index .Options "Namespace" }}.live_sessions(uuid[]) is
-  'Auth: the ids among these whose session exists and is not past not_after. For realtime only.';
+  'Auth: the ids among these whose session is live: not past not_after, user neither deleted nor banned. For realtime only.';

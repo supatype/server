@@ -19,9 +19,11 @@ import (
 	"github.com/supatype/server/internal/mcp/appmcp"
 	"github.com/supatype/server/internal/mcp/mcpserver"
 	"github.com/supatype/server/internal/mcp/platformmcp"
+	"github.com/supatype/server/internal/memlimit"
 )
 
 func main() {
+	memlimit.Apply()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if err := run(ctx); err != nil {

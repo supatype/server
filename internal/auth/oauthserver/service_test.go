@@ -13,6 +13,7 @@ import (
 	"github.com/supatype/server/internal/auth/storage/test"
 	"github.com/supatype/server/internal/auth/tokens"
 	"github.com/supatype/server/internal/conf"
+	"github.com/supatype/server/internal/redirecturi"
 )
 
 const serviceTestConfig = "../../../hack/test.env"
@@ -403,7 +404,7 @@ func (ts *OAuthServiceTestSuite) TestRedirectURIValidation() {
 
 	for _, tc := range testCases {
 		ts.T().Run(tc.name, func(t *testing.T) {
-			err := validateRedirectURI(tc.uri)
+			err := redirecturi.Validate(tc.uri)
 			if tc.shouldError {
 				assert.Error(t, err)
 				if tc.errorMsg != "" {

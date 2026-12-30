@@ -40,7 +40,7 @@ func TestRegisterRefusesSeparatorsInRedirectURI(t *testing.T) {
 			require.Error(t, params.validate(), "register %s %q", registrationType, uri)
 
 			update := &OAuthServerClientUpdateParams{RedirectURIs: &[]string{uri}}
-			require.Error(t, update.validate(), "update %q", uri)
+			require.Error(t, update.validate(registrationType), "update %s %q", registrationType, uri)
 		}
 	}
 }
@@ -86,4 +86,25 @@ func (ts *OAuthClientTestSuite) TestPlatformConsentRefusesStoredRedirect() {
 		require.ErrorContains(ts.T(), err, "invalid redirect_uri", string(action))
 		require.Empty(ts.T(), redirect, string(action))
 	}
+}
+
+// An update is held to the rule of the client it changes, so it never stores an address the client
+// could not then use.
+func (ts *OAuthClientTestSuite) TestUpdateFollowsClientRule() {
+	uris := []string{refusedStoredURI}
+	update := func(registrationType string) (*models.OAuthServerClient, error) {
+		client, _, err := ts.Server.registerOAuthServerClient(context.Background(), &OAuthServerClientRegisterParams{
+			RedirectURIs:     []string{"https://example.com/callback"},
+			RegistrationType: registrationType,
+		})
+		require.NoError(ts.T(), err)
+		return ts.Server.updateOAuthServerClient(context.Background(), client.ID, &OAuthServerClientUpdateParams{RedirectURIs: &uris})
+	}
+
+	_, err := update("dynamic")
+	require.ErrorContains(ts.T(), err, "invalid redirect_uri")
+
+	updated, err := update("manual")
+	require.NoError(ts.T(), err)
+	require.Equal(ts.T(), uris, updated.GetRedirectURIs())
 }

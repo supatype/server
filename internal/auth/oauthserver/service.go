@@ -15,7 +15,6 @@ import (
 	"github.com/pkg/errors"
 	"github.com/supatype/server/internal/auth/apierrors"
 	"github.com/supatype/server/internal/auth/models"
-	"github.com/supatype/server/internal/redirecturi"
 	"github.com/supatype/server/internal/utilities"
 )
 
@@ -173,18 +172,6 @@ func (p *OAuthServerClientRegisterParams) validate() error {
 	}
 
 	return nil
-}
-
-// validateRedirectURI validates OAuth 2.1 redirect URIs as specific in
-//
-// * https://tools.ietf.org/html/rfc6749#section-3.1.2
-//   - The redirection endpoint URI MUST be an absolute URI as defined by [RFC3986] Section 4.3.
-//   - The endpoint URI MUST NOT include a fragment component.
-//   - https://tools.ietf.org/html/rfc3986#section-4.3
-//     absolute-URI  = scheme ":" hier-part [ "?" query ]
-//   - https://tools.ietf.org/html/rfc6819#section-5.1.1
-func validateRedirectURI(uri string) error {
-	return redirecturi.Validate(uri)
 }
 
 // generateClientSecret generates a secure random client secret
@@ -359,14 +346,11 @@ func (p *OAuthServerClientUpdateParams) isEmpty() bool {
 		p.TokenEndpointAuthMethod == nil
 }
 
-// validate validates the OAuth client update parameters
-func (p *OAuthServerClientUpdateParams) validate() error {
-	// Only an administrator can reach this (PUT /admin/oauth/clients/{client_id}, behind
-	// requireAdminCredentials), so the general redirect rule applies, as it does to a client an
-	// administrator registers.
-	// Validate redirect URIs if provided
+// validate validates the update parameters for a client registered the given way
+func (p *OAuthServerClientUpdateParams) validate(registrationType string) error {
+	// Validate redirect URIs if provided, by the rule they are held to when they are read
 	if p.RedirectURIs != nil {
-		if err := validateRedirectURIList(*p.RedirectURIs, false, validateRedirectURI); err != nil {
+		if err := validateRedirectURIList(*p.RedirectURIs, false, models.RedirectURIRule(registrationType)); err != nil {
 			return err
 		}
 	}
@@ -412,15 +396,15 @@ func (p *OAuthServerClientUpdateParams) validate() error {
 
 // updateOAuthServerClient updates an existing OAuth client
 func (s *Server) updateOAuthServerClient(ctx context.Context, clientID uuid.UUID, params *OAuthServerClientUpdateParams) (*models.OAuthServerClient, error) {
-	// Validate all parameters
-	if err := params.validate(); err != nil {
-		return nil, err
-	}
-
 	db := s.db.WithContext(ctx)
 
 	client, err := models.FindOAuthServerClientByID(db, clientID)
 	if err != nil {
+		return nil, err
+	}
+
+	// Validate all parameters
+	if err := params.validate(client.RegistrationType); err != nil {
 		return nil, err
 	}
 

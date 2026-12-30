@@ -38,6 +38,9 @@ func migrate(cmd *cobra.Command, args []string) {
 	}
 
 	runMigrations(log, db)
+	if err := storage.GrantLiveSessions(db, globalConfig.DB.Namespace); err != nil {
+		log.WithError(err).Warn("realtime may not be able to check sessions; carrying on")
+	}
 }
 
 // configureMigrateLogging shows Pop's query and migration logging only at debug. The level

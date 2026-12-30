@@ -104,11 +104,6 @@
                   "string",
                   "null"
                 ],
-                "enum": [
-                  "open",
-                  "done",
-                  null
-                ],
                 "description": "open or done"
               }
             }
@@ -194,11 +189,6 @@
               "type": [
                 "string",
                 "null"
-              ],
-              "enum": [
-                "open",
-                "done",
-                null
               ],
               "description": "open or done"
             }
@@ -378,11 +368,6 @@
                     "type": [
                       "string",
                       "null"
-                    ],
-                    "enum": [
-                      "open",
-                      "done",
-                      null
                     ],
                     "description": "open or done"
                   }
@@ -824,14 +809,7 @@
                   "string",
                   "null"
                 ],
-                "enum": [
-                  "text",
-                  "number",
-                  "money",
-                  "date",
-                  null
-                ],
-                "description": "the kind of value"
+                "description": "the kind of value. Known values: text, number, money, date"
               }
             }
           }
@@ -916,14 +894,7 @@
                 "string",
                 "null"
               ],
-              "enum": [
-                "text",
-                "number",
-                "money",
-                "date",
-                null
-              ],
-              "description": "the kind of value"
+              "description": "the kind of value. Known values: text, number, money, date"
             }
           }
         }

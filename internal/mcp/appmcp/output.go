@@ -26,39 +26,65 @@ var truncatedNote = fmt.Sprintf(
 
 // rowSchema is one record: a property per exposed field, typed by fieldSchema so the developer's
 // describe text shows. A value can be null (a nullable column, or a field with a read rule), so
-// every typed property allows null, and an enum allows it too. Nothing is required and other
-// properties are allowed: a client keeps this schema, and a column added or removed since it was
-// read must not fail an answer.
+// every typed property allows null. Nothing is required, other properties are allowed and no
+// values are listed: a client keeps this schema, and a column or a value added since it was read
+// must not fail an answer.
 func rowSchema(m Model) schema {
 	props := schema{}
 	for _, f := range m.Fields {
 		s := fieldSchema(f)
+		describeValues(s, f.Enum)
 		if t, ok := s["type"].(string); ok {
 			s["type"] = []string{t, "null"}
 		}
-		if enum, ok := s["enum"].([]any); ok {
-			s["enum"] = append(slices.Clone(enum), nil)
-		}
-		openObjects(s)
+		openSchema(s)
 		props[f.Name] = s
 	}
 	return schema{"type": "object", "properties": props}
 }
 
-// openObjects lets every object under an output schema node hold more than it names, as the value
-// of a rich text or blocks field may once the schema of the project has moved on.
-func openObjects(node any) {
+// maxKnownValues is the most bytes of values a description is given.
+const maxKnownValues = 200
+
+// describeValues adds the values known now to the description, unless it says them all already or
+// the list of them is long.
+func describeValues(s schema, values []any) {
+	desc, _ := s["description"].(string)
+	names := make([]string, len(values))
+	said := true
+	for i, v := range values {
+		names[i] = fmt.Sprint(v)
+		said = said && strings.Contains(desc, names[i])
+	}
+	list := strings.Join(names, ", ")
+	if said || len(list) > maxKnownValues {
+		return
+	}
+	if desc != "" {
+		desc = strings.TrimSuffix(desc, ".") + ". "
+	}
+	s["description"] = desc + "Known values: " + list
+}
+
+// openSchema takes out of an output schema node what would fail an answer once the project's schema
+// has moved on: closed objects and lists of allowed values, at any depth, as inside the value of a
+// rich text or blocks field.
+func openSchema(node any) {
 	switch n := node.(type) {
 	case map[string]any:
 		if n["additionalProperties"] == false {
 			delete(n, "additionalProperties")
 		}
+		// The keyword is a list. A property that happens to be called enum is a map, and stays.
+		if _, ok := n["enum"].([]any); ok {
+			delete(n, "enum")
+		}
 		for _, child := range n {
-			openObjects(child)
+			openSchema(child)
 		}
 	case []any:
 		for _, child := range n {
-			openObjects(child)
+			openSchema(child)
 		}
 	}
 }

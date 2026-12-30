@@ -2,6 +2,7 @@ package appmcp
 
 import (
 	"encoding/json"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -33,6 +34,7 @@ func TestOutputSchemasTakeARowThatChangedSinceTheyWereRead(t *testing.T) {
 		{Name: "ref", Type: "text", Readable: true, Writable: true},
 		{Name: "points", Type: "int4", Readable: true, Writable: true},
 		{Name: "body", Type: "jsonb", Readable: true, Writable: true, Kind: KindBlocks, Blocks: []Block{{Name: "quote"}}},
+		{Name: "text", Type: "jsonb", Readable: true, Writable: true, Kind: KindRichText, Blocks: []Block{{Name: "quote"}}},
 	}}
 	rows := map[string]string{
 		"a column added":    `{"ref":"a","points":1,"body":[],"added_since":"x"}`,
@@ -69,5 +71,48 @@ func TestInputSchemasStayClosed(t *testing.T) {
 		if s["additionalProperties"] != false {
 			t.Errorf("%s input schema takes unknown arguments", name)
 		}
+	}
+}
+
+// An enum or a block type may gain a value after a client read the schema, so no output schema
+// lists them. The description says which are known, and what a call may send stays listed.
+func TestOutputSchemasTakeANewAllowedValue(t *testing.T) {
+	told := "open or done"
+	m := Model{Model: "Task", Fields: []Field{
+		{Name: "status", Type: "text", Readable: true, Writable: true, Enum: []any{"open", "done"}, Description: &told},
+		{Name: "size", Type: "text", Readable: true, Writable: true, Enum: []any{"small", "large"}},
+		{Name: "body", Type: "jsonb", Readable: true, Writable: true, Kind: KindBlocks, Blocks: []Block{{Name: "quote"}}},
+		{Name: "text", Type: "jsonb", Readable: true, Writable: true, Kind: KindRichText, Blocks: []Block{{Name: "quote"}}},
+	}}
+	row := json.RawMessage(`{"status":"parked","size":"huge","body":[{"type":"table","data":{}}]}`)
+	var answer any
+	if err := json.Unmarshal([]byte(`{"record":`+string(row)+`}`), &answer); err != nil {
+		t.Fatal(err)
+	}
+	if err := resolvedSchema(t, getOutputSchema(m)).Validate(answer); err != nil {
+		t.Errorf("a new value fails the answer: %v", err)
+	}
+	props := rowSchema(m)["properties"].(schema)
+	if got := props["status"].(schema)["description"]; got != told {
+		t.Errorf("values already said are said again: %q", got)
+	}
+	if got := props["size"].(schema)["description"]; got != "Known values: small, large" {
+		t.Errorf("size description = %q", got)
+	}
+	in := createSchema(m)["properties"].(schema)["size"].(schema)
+	if len(in["enum"].([]any)) != 2 {
+		t.Errorf("the input schema lost its enum: %v", in)
+	}
+}
+
+// A long list of values is left out of the description.
+func TestALongListOfValuesIsNotPutInTheDescription(t *testing.T) {
+	values := make([]any, 60)
+	for i := range values {
+		values[i] = "value_" + strconv.Itoa(i)
+	}
+	props := rowSchema(Model{Fields: []Field{{Name: "code", Type: "text", Enum: values}}})["properties"].(schema)
+	if got, has := props["code"].(schema)["description"]; has {
+		t.Errorf("description = %q", got)
 	}
 }

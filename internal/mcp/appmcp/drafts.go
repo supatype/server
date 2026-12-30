@@ -119,7 +119,7 @@ type draftFnParams interface {
 
 func callDraftFn[P draftFnParams](ctx context.Context, ts toolSet, c mcpserver.Caller, m Model, fn string, params P) (mcpserver.UpstreamResponse, error) {
 	// The params hold strings and raw JSON that was valid when it was read, so they always encode.
-	body, _ := json.Marshal(params)
+	body, _ := encodeJSON(params)
 	return ts.gw.rest(ctx, c, m, restCall{
 		method: http.MethodPost, fn: fn, body: body, header: http.Header{"Content-Profile": {publishProfile}},
 	})

@@ -79,27 +79,22 @@ func TestRowSchemaListsEveryExposedFieldAndAllowsNull(t *testing.T) {
 	}
 }
 
-func TestListFilterDescriptionsStartWithTheFieldHint(t *testing.T) {
+func TestListFilterFieldsSayOnlyTheirOwnHint(t *testing.T) {
 	r := newRig(t, nil)
 	tools := toolNames(t, r.connect(t, token(t, "u1", nil)))
 	filter := schemaOf(t, tools["task_list"])["properties"].(map[string]any)["filter"].(map[string]any)["properties"].(map[string]any)
-	if d := filter["status"].(map[string]any)["description"].(string); !strings.HasPrefix(d, "open, done or archived. <operator>.<value>") {
+	if d := filter["status"].(map[string]any)["description"]; d != "open, done or archived" {
 		t.Errorf("status filter description = %q", d)
 	}
-	if d := filter["points"].(map[string]any)["description"].(string); !strings.HasPrefix(d, "<operator>.<value>") {
-		t.Errorf("a field with no hint starts with the operator hint, got %q", d)
+	if d, has := filter["points"].(map[string]any)["description"]; has {
+		t.Errorf("a field with no hint has no description, got %q", d)
 	}
 }
 
-func TestFilterHintDoesNotDoubleAFullStop(t *testing.T) {
-	d := "Use done when finished."
-	got := filterHint(Field{Description: &d})
-	if !strings.HasPrefix(got, "Use done when finished. <operator>") {
-		t.Errorf("hint = %q", got)
-	}
+func TestAnEmptyFieldDescriptionIsNoFilterHint(t *testing.T) {
 	empty := ""
-	if got := filterHint(Field{Description: &empty}); !strings.HasPrefix(got, "<operator>") {
-		t.Errorf("an empty description is no hint, got %q", got)
+	if d, has := filterProperty(Field{Description: &empty})["description"]; has {
+		t.Errorf("an empty description is no hint, got %q", d)
 	}
 }
 

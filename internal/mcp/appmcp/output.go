@@ -176,18 +176,20 @@ func checkListFields(m Model, in listArgs) error {
 	return nil
 }
 
-// filterHint is the description of one filter property: the field's describe text, then the
-// operator hint.
-func filterHint(f Field) string {
-	hint := "<operator>.<value> with the operator one of " + strings.Join(mcpserver.FilterOperators(), ", ") +
-		", for example eq.value or in.(a,b)"
-	if f.Description == nil || *f.Description == "" {
-		return hint
+// filterDescription describes the filter object, once for every field in it: how a condition is
+// written and which operators there are.
+func filterDescription() string {
+	return "Each property filters that field, written <operator>.<value>, for example eq.value or in.(a,b). Operators: " +
+		strings.Join(mcpserver.FilterOperators(), ", ") + ". Filters are combined with AND"
+}
+
+// filterProperty is one field of the filter. It says only what is the field's own, its describe text.
+func filterProperty(f Field) schema {
+	s := schema{"type": "string"}
+	if f.Description != nil && *f.Description != "" {
+		s["description"] = *f.Description
 	}
-	if strings.HasSuffix(*f.Description, ".") {
-		return *f.Description + " " + hint
-	}
-	return *f.Description + ". " + hint
+	return s
 }
 
 // recordBytes is the summed size of records already compacted.

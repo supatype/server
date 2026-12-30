@@ -31,8 +31,8 @@ func TestReadToolsDeclareAnOutputSchemaWithTheFieldHints(t *testing.T) {
 	if get["title"].(map[string]any)["description"] != "What needs doing" {
 		t.Errorf("get record title = %v", get["title"])
 	}
-	if got := get["status"].(map[string]any)["enum"].([]any); len(got) != 4 || got[3] != nil {
-		t.Errorf("get record status enum = %v", got)
+	if got := get["status"].(map[string]any)["description"]; got != "open, done or archived" {
+		t.Errorf("get record status description = %v", got)
 	}
 	list := outputSchemaOf(t, tools["task_list"])
 	props := list["properties"].(map[string]any)
@@ -68,8 +68,8 @@ func TestRowSchemaListsEveryExposedFieldAndAllowsNull(t *testing.T) {
 	if got := props["secret"].(schema)["type"]; !slices.Equal(got.([]string), []string{"string", "null"}) {
 		t.Errorf("secret type = %v, want string or null", got)
 	}
-	if got := props["status"].(schema)["enum"].([]any); !slices.Contains(got, nil) || len(got) != 3 {
-		t.Errorf("status enum = %v, want the values and null", got)
+	if got, listed := props["status"].(schema)["enum"]; listed {
+		t.Errorf("status lists its values %v, which a new one would fail", got)
 	}
 	if _, typed := props["meta"].(schema)["type"]; typed {
 		t.Error("a json field has no type, so it already takes null")

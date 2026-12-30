@@ -78,3 +78,21 @@ func TestMatchesLoopbackAllowsAnyPort(t *testing.T) {
 		}
 	}
 }
+
+func TestRulesRefuseSeparatorsAndControlCharacters(t *testing.T) {
+	for _, uri := range []string{
+		"https://app.example/a,b",
+		"https://app.example/cb?x=1,2",
+		"https://app.example/cb,myapp://callback",
+		"https://app.example/a b",
+		" https://app.example/cb",
+		"https://app.example/cb ",
+		"https://app.example/a\tb",
+		"https://app.example/a\u00a0b",
+		"https://app.example/a\u0085b",
+	} {
+		if Validate(uri) == nil || ValidateSelfRegistered(uri) == nil {
+			t.Errorf("%q was accepted", uri)
+		}
+	}
+}

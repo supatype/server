@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.38.0](https://github.com/supatype/server/compare/v2.37.0...v2.38.0) (2026-12-30)
+
+
+### Features
+
+* **auth:** apply authorized addresses to every email, and let realtime ask which sessions are live ([#294](https://github.com/supatype/server/issues/294)) ([b9ca6a2](https://github.com/supatype/server/commit/b9ca6a2875835a85ae5d30ea5c1263e4195eea0e))
+
 ## [2.37.0](https://github.com/supatype/server/compare/v2.36.1...v2.37.0) (2026-12-30)
 
 

@@ -189,6 +189,7 @@ func (a *appMCP) callFunction(w http.ResponseWriter, call toolCall) {
 		return
 	}
 	w.Header().Set("Content-Type", contentTypeOf(resp.Header))
+	w.Header().Set(proxy.AppMCPFunctionAnswerHeader, "true")
 	w.WriteHeader(resp.StatusCode)
 	_, _ = w.Write(answer)
 }

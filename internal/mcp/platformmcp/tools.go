@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/url"
+	"slices"
 	"strings"
 	"sync/atomic"
 
@@ -25,6 +26,8 @@ const busyMessage = "too many tool calls in flight for this account, retry short
 type tools struct {
 	cp    controlPlane
 	frame mcpserver.Frame[string]
+	// groups are the deploy tool groups this deployment includes.
+	groups []deployGroup
 }
 
 type organisation struct {
@@ -92,11 +95,7 @@ func newServer(e tools, data dataTools, level access) *sdk.Server {
 	// This server is stateless and its tool list never changes, so tools.listChanged is not
 	// advertised. Otherwise a subscriptions/listen request is accepted and blocks forever waiting
 	// for a notification that can never be sent.
-	s := sdk.NewServer(&sdk.Implementation{Name: "supatype-platform-mcp", Version: "0.1.0"}, &sdk.ServerOptions{
-		Capabilities: &sdk.ServerCapabilities{
-			Tools: &sdk.ToolCapabilities{},
-		},
-	})
+	s := sdk.NewServer(&sdk.Implementation{Name: "supatype-platform-mcp", Version: "0.1.0"}, serverOptions(level, e.groups))
 	closed := false
 	readOnly := &sdk.ToolAnnotations{ReadOnlyHint: true, DestructiveHint: &closed, OpenWorldHint: &closed}
 
@@ -119,8 +118,22 @@ func newServer(e tools, data dataTools, level access) *sdk.Server {
 	data.register(s, level == accessRead)
 	if level == accessDeploy {
 		registerDeployTools(s, e)
+		registerDeployResources(s, e)
 	}
 	return s
+}
+
+// serverOptions advertise tools, and to a token that may deploy also the tool groups' instructions and, when a
+// group has any, resources.
+func serverOptions(level access, groups []deployGroup) *sdk.ServerOptions {
+	opts := &sdk.ServerOptions{Capabilities: &sdk.ServerCapabilities{Tools: &sdk.ToolCapabilities{}}}
+	if level == accessDeploy {
+		opts.Instructions = deployInstructions(groups)
+		if slices.ContainsFunc(groups, func(g deployGroup) bool { return len(g.resources) > 0 }) {
+			opts.Capabilities.Resources = &sdk.ResourceCapabilities{}
+		}
+	}
+	return opts
 }
 
 func nonNil[T any](s []T) []T {

@@ -72,6 +72,12 @@ func Collect(root string) (string, error) {
 	}
 	vars = append(vars, mcp...)
 
+	platform, err := StructNames("", &config.PlatformMCP{}, "internal/config.PlatformMCP")
+	if err != nil {
+		return "", fmt.Errorf("gather platform mcp config: %w", err)
+	}
+	vars = append(vars, platform...)
+
 	calls, problems := CallNames(root)
 	if len(problems) > 0 {
 		return "", errors.Join(problems...)

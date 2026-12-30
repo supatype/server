@@ -3,7 +3,11 @@ package main
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+	"time"
+
+	jwt "github.com/golang-jwt/jwt/v5"
 )
 
 func named(name string) http.Handler {
@@ -83,6 +87,38 @@ func TestPlatformTenancyMountsOnlyThePlatformMCP(t *testing.T) {
 		}
 		if rec.Code != status {
 			t.Errorf("%s status %d, want %d", path, rec.Code, status)
+		}
+	}
+}
+
+// The deployment's setting reaches the platform MCP: a deploy grant is shown the builder only with it on.
+func TestPlatformTenancyShowsTheBuilderOnlyWhenTheDeploymentIncludesIt(t *testing.T) {
+	for _, set := range []string{"", "true"} {
+		platformConfig(t)
+		t.Setenv("SUPATYPE_MCP_PLATFORM_BUILDER_ENABLED", set)
+		svc, err := build()
+		if err != nil {
+			t.Fatal(err)
+		}
+		token, err := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{
+			"sub": "user-1", "aud": "https://mcp.example.test/mcp", "iss": "https://api.example.test/auth/v1",
+			"scope": "mcp:read mcp:write mcp:deploy org:o1", "exp": time.Now().Add(time.Hour).Unix(),
+		}).SignedString([]byte("a-key-the-mcp-does-not-hold-at-all"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json, text/event-stream")
+		rec := httptest.NewRecorder()
+		svc.handler.ServeHTTP(rec, req)
+		listed := rec.Body.String()
+		if !strings.Contains(listed, `"create_project"`) {
+			t.Fatalf("builder %q: the deploy tools are not listed: %d %s", set, rec.Code, listed)
+		}
+		if got := strings.Contains(listed, `"start_build"`); got != (set == "true") {
+			t.Errorf("builder %q: start_build listed = %v", set, got)
 		}
 	}
 }

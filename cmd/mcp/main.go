@@ -99,6 +99,7 @@ func buildPlatform() (service, error) {
 		Resource: cfg.Resource, Issuer: cfg.Issuer, ControlPlaneURL: cfg.ControlPlaneURL,
 		ProofKey: cfg.ProofKey.Reveal(), Audit: mcpserver.LogAuditor{Log: logrus.StandardLogger()},
 		MaxCallsPerAccount: cfg.MaxCallsPerAccount, MaxCallsPerProject: cfg.MaxCallsPerAccount, Usage: usage,
+		Builder: cfg.BuilderEnabled,
 	})
 	if err != nil {
 		return service{}, err

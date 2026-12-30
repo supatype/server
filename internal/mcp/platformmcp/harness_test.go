@@ -122,14 +122,18 @@ type rig struct {
 	srv   *httptest.Server
 }
 
-func newRig(t *testing.T, maxCalls int) *rig {
+func newRig(t *testing.T, maxCalls int, set ...func(*Deps)) *rig {
 	t.Helper()
 	cp := newFakeControlPlane(t)
 	aud := &recordingAuditor{}
-	h, err := Handler(Deps{
+	deps := Deps{
 		Resource: testResource, Issuer: testIssuer, ControlPlaneURL: cp.srv.URL, ProofKey: testKey,
 		Audit: aud, MaxCallsPerAccount: maxCalls,
-	})
+	}
+	for _, s := range set {
+		s(&deps)
+	}
+	h, err := Handler(deps)
 	if err != nil {
 		t.Fatal(err)
 	}

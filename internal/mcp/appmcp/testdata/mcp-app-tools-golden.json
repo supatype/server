@@ -30,24 +30,22 @@
           "type": "object",
           "properties": {
             "id": {
-              "type": "string",
-              "description": "<operator>.<value> with the operator one of eq, neq, gt, gte, lt, lte, like, ilike, is, in, cs, cd, for example eq.value or in.(a,b)"
+              "type": "string"
             },
             "external_id": {
               "type": "string",
-              "description": "The id in the system the task came from. <operator>.<value> with the operator one of eq, neq, gt, gte, lt, lte, like, ilike, is, in, cs, cd, for example eq.value or in.(a,b)"
+              "description": "The id in the system the task came from"
             },
             "title": {
-              "type": "string",
-              "description": "<operator>.<value> with the operator one of eq, neq, gt, gte, lt, lte, like, ilike, is, in, cs, cd, for example eq.value or in.(a,b)"
+              "type": "string"
             },
             "status": {
               "type": "string",
-              "description": "open or done. <operator>.<value> with the operator one of eq, neq, gt, gte, lt, lte, like, ilike, is, in, cs, cd, for example eq.value or in.(a,b)"
+              "description": "open or done"
             }
           },
           "additionalProperties": false,
-          "description": "field to filter on, as <operator>.<value>. Filters are combined with AND"
+          "description": "Each property filters that field, written <operator>.<value>, for example eq.value or in.(a,b). Operators: eq, neq, gt, gte, lt, lte, like, ilike, is, in, cs, cd. Filters are combined with AND"
         },
         "order": {
           "type": "string",
@@ -444,16 +442,14 @@
           "type": "object",
           "properties": {
             "id": {
-              "type": "string",
-              "description": "<operator>.<value> with the operator one of eq, neq, gt, gte, lt, lte, like, ilike, is, in, cs, cd, for example eq.value or in.(a,b)"
+              "type": "string"
             },
             "name": {
-              "type": "string",
-              "description": "<operator>.<value> with the operator one of eq, neq, gt, gte, lt, lte, like, ilike, is, in, cs, cd, for example eq.value or in.(a,b)"
+              "type": "string"
             }
           },
           "additionalProperties": false,
-          "description": "field to filter on, as <operator>.<value>. Filters are combined with AND"
+          "description": "Each property filters that field, written <operator>.<value>, for example eq.value or in.(a,b). Operators: eq, neq, gt, gte, lt, lte, like, ilike, is, in, cs, cd. Filters are combined with AND"
         },
         "order": {
           "type": "string",
@@ -756,24 +752,21 @@
           "type": "object",
           "properties": {
             "id": {
-              "type": "string",
-              "description": "<operator>.<value> with the operator one of eq, neq, gt, gte, lt, lte, like, ilike, is, in, cs, cd, for example eq.value or in.(a,b)"
+              "type": "string"
             },
             "interface_id": {
-              "type": "string",
-              "description": "<operator>.<value> with the operator one of eq, neq, gt, gte, lt, lte, like, ilike, is, in, cs, cd, for example eq.value or in.(a,b)"
+              "type": "string"
             },
             "name": {
-              "type": "string",
-              "description": "<operator>.<value> with the operator one of eq, neq, gt, gte, lt, lte, like, ilike, is, in, cs, cd, for example eq.value or in.(a,b)"
+              "type": "string"
             },
             "type": {
               "type": "string",
-              "description": "the kind of value. <operator>.<value> with the operator one of eq, neq, gt, gte, lt, lte, like, ilike, is, in, cs, cd, for example eq.value or in.(a,b)"
+              "description": "the kind of value"
             }
           },
           "additionalProperties": false,
-          "description": "field to filter on, as <operator>.<value>. Filters are combined with AND"
+          "description": "Each property filters that field, written <operator>.<value>, for example eq.value or in.(a,b). Operators: eq, neq, gt, gte, lt, lte, like, ilike, is, in, cs, cd. Filters are combined with AND"
         },
         "order": {
           "type": "string",
@@ -1056,16 +1049,14 @@
           "type": "object",
           "properties": {
             "id": {
-              "type": "string",
-              "description": "<operator>.<value> with the operator one of eq, neq, gt, gte, lt, lte, like, ilike, is, in, cs, cd, for example eq.value or in.(a,b)"
+              "type": "string"
             },
             "title": {
-              "type": "string",
-              "description": "<operator>.<value> with the operator one of eq, neq, gt, gte, lt, lte, like, ilike, is, in, cs, cd, for example eq.value or in.(a,b)"
+              "type": "string"
             }
           },
           "additionalProperties": false,
-          "description": "field to filter on, as <operator>.<value>. Filters are combined with AND"
+          "description": "Each property filters that field, written <operator>.<value>, for example eq.value or in.(a,b). Operators: eq, neq, gt, gte, lt, lte, like, ilike, is, in, cs, cd. Filters are combined with AND"
         },
         "order": {
           "type": "string",
@@ -1278,20 +1269,17 @@
           "type": "object",
           "properties": {
             "id": {
-              "type": "string",
-              "description": "<operator>.<value> with the operator one of eq, neq, gt, gte, lt, lte, like, ilike, is, in, cs, cd, for example eq.value or in.(a,b)"
+              "type": "string"
             },
             "folder_id": {
-              "type": "string",
-              "description": "<operator>.<value> with the operator one of eq, neq, gt, gte, lt, lte, like, ilike, is, in, cs, cd, for example eq.value or in.(a,b)"
+              "type": "string"
             },
             "body": {
-              "type": "string",
-              "description": "<operator>.<value> with the operator one of eq, neq, gt, gte, lt, lte, like, ilike, is, in, cs, cd, for example eq.value or in.(a,b)"
+              "type": "string"
             }
           },
           "additionalProperties": false,
-          "description": "field to filter on, as <operator>.<value>. Filters are combined with AND"
+          "description": "Each property filters that field, written <operator>.<value>, for example eq.value or in.(a,b). Operators: eq, neq, gt, gte, lt, lte, like, ilike, is, in, cs, cd. Filters are combined with AND"
         },
         "order": {
           "type": "string",

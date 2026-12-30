@@ -72,6 +72,7 @@ const (
 	ErrorCodeSSOMultipleAccounts               ErrorCode = "sso_multiple_accounts"
 	ErrorCodeSAMLEntityIDMismatch              ErrorCode = "saml_entity_id_mismatch"
 	ErrorCodeConflict                          ErrorCode = "conflict"
+	ErrorCodeMailWordingLocked                 ErrorCode = "mail_wording_locked"
 	ErrorCodeProviderDisabled                  ErrorCode = "provider_disabled"
 	ErrorCodeUserSSOManaged                    ErrorCode = "user_sso_managed"
 	ErrorCodeReauthenticationNeeded            ErrorCode = "reauthentication_needed"

@@ -694,6 +694,11 @@ type MailerConfiguration struct {
 	SESRegion                   string `json:"-" envconfig:"SUPATYPE_SES_REGION"`
 	AllowUnverifiedEmailSignIns bool   `json:"allow_unverified_email_sign_ins" split_words:"true" default:"false"`
 
+	// WordingLocked makes every email go out with the built-in subject and body, and refuses saved
+	// edits. The platform sets it (SUPATYPE_MAILER_WORDING_LOCKED) where mail goes through its own
+	// sender; unset, as on self-host, nothing is locked.
+	WordingLocked bool `json:"wording_locked" split_words:"true"`
+
 	Subjects      EmailContentConfiguration  `json:"subjects"`
 	Templates     EmailContentConfiguration  `json:"templates"`
 	URLPaths      EmailContentConfiguration  `json:"url_paths"`

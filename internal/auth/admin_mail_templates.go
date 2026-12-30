@@ -22,16 +22,19 @@ type mailTemplateResponse struct {
 	Content string     `json:"content"`
 	Saved   bool       `json:"saved"`
 	SavedAt *time.Time `json:"saved_at,omitempty"`
+	// WordingLocked says the default wording is in force and a save is refused.
+	WordingLocked bool `json:"wording_locked,omitempty"`
 }
 
 func newMailTemplateResponse(tpl templatemailer.AdminTemplate) mailTemplateResponse {
 	html := strings.TrimSpace(tpl.Body)
 	return mailTemplateResponse{
-		Subject: tpl.Subject,
-		Body:    html,
-		Content: html,
-		Saved:   tpl.SavedAt != nil,
-		SavedAt: tpl.SavedAt,
+		Subject:       tpl.Subject,
+		Body:          html,
+		Content:       html,
+		Saved:         tpl.SavedAt != nil,
+		SavedAt:       tpl.SavedAt,
+		WordingLocked: tpl.Locked,
 	}
 }
 
@@ -106,6 +109,9 @@ func (a *API) adminMailTemplateDelete(w http.ResponseWriter, r *http.Request) er
 }
 
 func mailTemplateWriteError(err error) error {
+	if errors.Is(err, templatemailer.ErrWordingLocked) {
+		return apierrors.NewForbiddenError(apierrors.ErrorCodeMailWordingLocked, "%v", err)
+	}
 	var invalid *templatemailer.InvalidTemplateError
 	if errors.As(err, &invalid) {
 		return apierrors.NewBadRequestError(apierrors.ErrorCodeValidationFailed, "%v", err).WithInternalError(err)

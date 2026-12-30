@@ -334,3 +334,8 @@ func keyObjectNames(raw json.RawMessage, columns []string) bool {
 // AppMCPMaxArgsBytes is the most the arguments of one app MCP tool call may weigh: 1 MiB. The MCP
 // refuses a call over it and the gateway holds the bodies it receives to it.
 const AppMCPMaxArgsBytes = 1 << 20
+
+// AppMCPFunctionAnswerHeader is how the gateway marks an answer to a tool call as the project's
+// function's own. The gateway sets it itself and copies no header of the function's but the content
+// type, so a function cannot set it and a refusal of the gateway's never carries it.
+const AppMCPFunctionAnswerHeader = "X-Supatype-Mcp-Function-Answer"

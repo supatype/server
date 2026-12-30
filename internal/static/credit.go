@@ -138,10 +138,8 @@ func wantsGzip(r *http.Request, size int64) bool {
 func gzipped(src io.Reader) (*bytes.Reader, error) {
 	var out bytes.Buffer
 	zw := gzip.NewWriter(&out)
-	if _, err := io.Copy(zw, src); err != nil {
-		return nil, err
-	}
-	if err := zw.Close(); err != nil {
+	_, err := io.Copy(zw, src)
+	if err = errors.Join(err, zw.Close()); err != nil {
 		return nil, err
 	}
 	return bytes.NewReader(out.Bytes()), nil

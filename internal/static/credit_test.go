@@ -3,7 +3,9 @@ package static
 import (
 	"bytes"
 	"compress/gzip"
+	"errors"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -243,5 +245,79 @@ func TestAnUnreadablePageIsServedAsItIs(t *testing.T) {
 	}
 	if _, err := openPage(dir, "big.html"); err == nil {
 		t.Error("a page over the cap was unpacked")
+	}
+}
+
+func TestWhatIsNotAReadableFileIsNotAPage(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "folder.html"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	for name, at := range map[string][2]string{
+		"a folder named as a page": {dir, "folder.html"},
+		"a site that is not there": {filepath.Join(dir, "gone"), "index.html"},
+	} {
+		if p, err := openPage(at[0], at[1]); err == nil {
+			p.close()
+			t.Errorf("%s was opened", name)
+		}
+	}
+}
+
+// failsAfter is a page whose disk stops answering once ok reads have been made.
+type failsAfter struct {
+	io.ReaderAt
+	ok int
+}
+
+func (f *failsAfter) ReadAt(p []byte, off int64) (int, error) {
+	if f.ok--; f.ok < 0 {
+		return 0, errors.New("the disk went away")
+	}
+	return f.ReaderAt.ReadAt(p, off)
+}
+
+// A page that cannot be read to its end is not given the line, since nothing says where its end is.
+func TestAPageThatStopsReadingIsNotGivenTheLine(t *testing.T) {
+	for reads := range 2 {
+		src := &failsAfter{ReaderAt: strings.NewReader("<html><body>hi</body>"), ok: reads}
+		if at, ok := lineOffset(src, 21); ok {
+			t.Errorf("after %d reads the line went at %d", reads, at)
+		}
+	}
+}
+
+func TestAPageThatWillNotPackIsSentPlain(t *testing.T) {
+	src := page{ReaderAt: &failsAfter{ReaderAt: strings.NewReader(doc)}, size: int64(len(doc)), close: func() {}}
+	req := httptest.NewRequest(http.MethodHead, "/", nil)
+	req.Header.Set("Accept-Encoding", "gzip")
+	rec := httptest.NewRecorder()
+	writeCredited(rec, req, src, int64(strings.Index(doc, "</body>")))
+	if got := rec.Header().Get("Content-Encoding"); got != "" {
+		t.Errorf("Content-Encoding = %q, want none", got)
+	}
+	if got, want := rec.Header().Get("Content-Length"), strconv.Itoa(len(credited)); got != want {
+		t.Errorf("Content-Length = %q, want %q", got, want)
+	}
+}
+
+// The answer that nothing has changed carries the packed copy's own tag and no body.
+func TestAPackedPageABrowserHoldsIsNotSentAgain(t *testing.T) {
+	on := true
+	h := creditedSite(t, &on, map[string]string{"index.html": doc})
+	first := ask(h, http.MethodGet, "/", "Accept-Encoding", "gzip")
+	tag := first.Header().Get("ETag")
+	if first.Header().Get("Content-Encoding") != "gzip" || tag == "" {
+		t.Fatalf("the first answer was not packed: %v", first.Header())
+	}
+	again := ask(h, http.MethodGet, "/", "Accept-Encoding", "gzip", "If-None-Match", tag)
+	if again.Code != http.StatusNotModified || again.Body.Len() != 0 || again.Header().Get("ETag") != tag {
+		t.Errorf("%d %q ETag %q, want 304 with no body and %q", again.Code, again.Body, again.Header().Get("ETag"), tag)
+	}
+}
+
+func TestAPageThatIsNowhereIsNotFound(t *testing.T) {
+	if _, err := openPage(t.TempDir(), "none.html"); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("err = %v, want fs.ErrNotExist", err)
 	}
 }

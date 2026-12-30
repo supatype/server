@@ -116,3 +116,12 @@ func TestALongListOfValuesIsNotPutInTheDescription(t *testing.T) {
 		t.Errorf("description = %q", got)
 	}
 }
+
+// Numbers are written out in full, as a client writes them, and never with an exponent.
+func TestKnownNumberValuesAreWrittenInFull(t *testing.T) {
+	s := schema{}
+	describeValues(s, []any{float64(1000000), 2.5, true})
+	if got := s["description"]; got != "Known values: 1000000, 2.5, true" {
+		t.Errorf("description = %q", got)
+	}
+}

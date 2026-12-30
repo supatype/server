@@ -4,7 +4,6 @@ import (
 	"context"
 	"net/http"
 	"net/url"
-	"regexp"
 	"strings"
 	"time"
 
@@ -662,25 +661,6 @@ func validateSentWithinFrequencyLimit(sentAt *time.Time, frequency time.Duration
 		return apierrors.NewTooManyRequestsError(apierrors.ErrorCodeOverEmailSendRateLimit, "%s", generateFrequencyLimitErrorMessage(sentAt, frequency))
 	}
 	return nil
-}
-
-var emailLabelPattern = regexp.MustCompile("[+][^@]+@")
-
-func (a *API) checkEmailAddressAuthorization(email string) bool {
-	if len(a.config.External.Email.AuthorizedAddresses) > 0 {
-		// allow labelled emails when authorization rules are in place
-		normalized := emailLabelPattern.ReplaceAllString(email, "@")
-
-		for _, authorizedAddress := range a.config.External.Email.AuthorizedAddresses {
-			if strings.EqualFold(normalized, authorizedAddress) {
-				return true
-			}
-		}
-
-		return false
-	}
-
-	return true
 }
 
 type sendEmailParams struct {

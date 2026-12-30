@@ -1127,6 +1127,12 @@ func validatePostgresPath(u *url.URL) error {
 	return nil
 }
 
+// IsSymmetricHookSecret reports whether secret is a v1 hook secret in the shape
+// an HTTP hook is required to have, which holds a key.
+func IsSymmetricHookSecret(secret string) bool {
+	return symmetricSecretFormat.MatchString(secret)
+}
+
 func isValidSecretFormat(secret string) bool {
 	return symmetricSecretFormat.MatchString(secret) || asymmetricSecretFormat.MatchString(secret)
 }

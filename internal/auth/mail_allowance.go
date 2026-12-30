@@ -36,17 +36,23 @@ func (p *prepaidSends) add(key sendKey, now time.Time) {
 			delete(p.expires, k)
 		}
 	}
-	p.expires[key] = append(p.expires[key], now.Add(prepaidSendTTL))
+	p.expires[key] = append(unexpired(p.expires[key], now), now.Add(prepaidSendTTL))
+}
+
+// unexpired drops the expired entries from the front of list, which is in the
+// order they were added and so in the order they expire.
+func unexpired(list []time.Time, now time.Time) []time.Time {
+	for len(list) > 0 && !list[0].After(now) {
+		list = list[1:]
+	}
+	return list
 }
 
 // take uses up one unexpired entry for key and reports whether there was one.
 func (p *prepaidSends) take(key sendKey, now time.Time) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	list := p.expires[key]
-	for len(list) > 0 && !list[0].After(now) {
-		list = list[1:]
-	}
+	list := unexpired(p.expires[key], now)
 	found := len(list) > 0
 	if found {
 		list = list[1:]

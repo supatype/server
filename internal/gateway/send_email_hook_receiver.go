@@ -114,7 +114,9 @@ func verifySendEmailHookSignature(payload []byte, headers http.Header, secrets c
 	}
 	var lastErr error
 	for _, s := range secrets {
-		if !strings.HasPrefix(s, "v1,") {
+		// Checked here whatever the hook URI: startup only checks the secrets of an
+		// HTTP hook, and a secret with no key would accept anybody's signature.
+		if !conf.IsSymmetricHookSecret(s) {
 			lastErr = errors.New("invalid secret format")
 			continue
 		}

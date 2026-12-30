@@ -133,3 +133,21 @@ func TestAFailedPollKeepsTheLastState(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, changed)
 }
+
+// A directory that cannot be read when the watch starts is not a change.
+func TestAFailedCatchUpAsksForNoReload(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "watched")
+	writeGapFile(t, dir, "A=1\n")
+	rl, _ := gapReloader(dir, false)
+	rl.Since(TakeBaseline(t.Context(), dir))
+	ws := newWatchState(func(*conf.GlobalConfiguration) {})
+
+	require.NoError(t, os.RemoveAll(dir))
+	rl.catchUp(t.Context(), ws)
+	require.Empty(t, ws.ch, "a failed check asked for a reload")
+
+	// The change is still seen once the directory can be read again.
+	writeGapFile(t, dir, "A=changed\n")
+	rl.catchUp(t.Context(), ws)
+	require.Len(t, ws.ch, 1, "the change after the failed check was missed")
+}

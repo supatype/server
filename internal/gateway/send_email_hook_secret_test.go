@@ -1,9 +1,12 @@
 package gateway
 
 import (
+	"encoding/base64"
+	"strings"
 	"testing"
 
 	standardwebhooks "github.com/standard-webhooks/standard-webhooks/libraries/go"
+	"github.com/stretchr/testify/require"
 
 	"github.com/supatype/server/internal/conf"
 )
@@ -27,4 +30,18 @@ func TestTheSendEmailHookRefusesUnusableSecrets(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The configuration checks a secret's characters, not that it decodes. One that
+// does not decode verifies nothing, and must not stop the next one being tried.
+func TestASecretThatDoesNotDecodeIsPassedOver(t *testing.T) {
+	payload := []byte(`{}`)
+	broken := "v1,whsec_" + strings.Repeat("A", 33)
+	require.True(t, conf.IsSymmetricHookSecret(broken))
+
+	good := "whsec_" + base64.StdEncoding.EncodeToString([]byte(strings.Repeat("k", 32)))
+	headers := signedRequest(t, good, payload).Header
+
+	require.Error(t, verifySendEmailHookSignature(payload, headers, conf.HTTPHookSecrets{broken}))
+	require.NoError(t, verifySendEmailHookSignature(payload, headers, conf.HTTPHookSecrets{broken, "v1," + good}))
 }

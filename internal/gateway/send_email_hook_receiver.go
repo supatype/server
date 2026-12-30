@@ -132,7 +132,6 @@ func verifySendEmailHookSignature(payload []byte, headers http.Header, secrets c
 		}
 		lastErr = verr
 	}
-	// Every iteration either returned or recorded why it could not, so by here
-	// there is always something to say.
+	// There is at least one secret, and each one either returned or set this.
 	return lastErr
 }

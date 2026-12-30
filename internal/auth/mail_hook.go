@@ -67,6 +67,22 @@ func inboundExternalURL(siteURL string) (*url.URL, error) {
 	return ext, nil
 }
 
+// applyTokenHashes restores the one-time tokens that the links are built from.
+// They are not part of the user's JSON; the payload carries them as hashes.
+func applyTokenHashes(u *models.User, ed mail.EmailData) {
+	switch ed.EmailActionType {
+	case mail.SignupVerification, mail.InviteVerification:
+		u.ConfirmationToken = ed.TokenHash
+	case mail.RecoveryVerification, mail.MagicLinkVerification:
+		u.RecoveryToken = ed.TokenHash
+	case mail.EmailChangeVerification:
+		// TokenHash belongs to the new address and TokenHashNew to the current
+		// one (see the sendEmail hook branch).
+		u.EmailChangeTokenNew = ed.TokenHash
+		u.EmailChangeTokenCurrent = ed.TokenHashNew
+	}
+}
+
 // DeliverInboundSendEmailHook performs templated delivery for a verified send-email hook payload
 // (same templates, authorized address list and send limit as the non-hook path).
 // Caller must validate the Standard Webhooks signature first.
@@ -85,6 +101,8 @@ func (a *API) DeliverInboundSendEmailHook(r *http.Request, in *v0hooks.SendEmail
 	if err := a.chargeInboundSend(r, in); err != nil {
 		return err
 	}
+
+	applyTokenHashes(in.User, in.EmailData)
 
 	ctx := withExternalHost(r.Context(), ext)
 	return a.deliverTemplatedEmailSwitch(ctx, r.WithContext(ctx), in.User, in.EmailData.RedirectTo, ext, params.otp, params)

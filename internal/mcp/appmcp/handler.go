@@ -322,7 +322,10 @@ func (e *endpoint) serverFor(r *http.Request) *sdk.Server {
 		return newOffServer()
 	}
 	ts := e.tools
-	ts.caps, ts.client, ts.gw.lineWait = s.caps, r.Context(), s.lineWait
+	ts.caps, ts.gw.lineWait = s.caps, s.lineWait
+	if s.manifest.Line.Kept() {
+		ts.client = r.Context()
+	}
 	return newServer(ts, s.caller, s.manifest)
 }
 

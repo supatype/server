@@ -28,7 +28,8 @@ type toolSet struct {
 	// caps are the limits this call is held to: the project's own, within the platform ceiling.
 	caps Limits
 	// client is the context of the HTTP request the call came in, which ends when the agent hangs up. The
-	// SDK runs a tool on a context of its own that does not. Nil ties a call to nothing.
+	// SDK runs a tool on a context of its own that does not. Nil ties a call to nothing, as for a gateway from
+	// before the line: it stops a write that is running when its caller goes, and may skip its after hook.
 	client context.Context
 }
 

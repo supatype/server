@@ -125,7 +125,8 @@ func TestARequestThatIsNoCallIsRefusedByTheTransport(t *testing.T) {
 func TestARequestWaitsForRoomAndTheGatewayIsToldWhatIsLeft(t *testing.T) {
 	bodies := smallBodies()
 	r := newRig(t, func(d *Deps) { d.Bodies, d.LineWait = bodies, 5*time.Second })
-	time.AfterFunc(1100*time.Millisecond, takeAll(t, bodies, "u1"))
+	// Half a second to either side of what is left of whole seconds, for a machine that is busy.
+	time.AfterFunc(1500*time.Millisecond, takeAll(t, bodies, "u1"))
 	big := bigCall(200<<10, "1")
 	start := time.Now()
 	_, _, body := r.post(t, token(t, "u1", nil), strings.NewReader(big), int64(len(big)))

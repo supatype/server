@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 	"testing"
@@ -267,7 +268,10 @@ func (a answering) Do(context.Context, mcpserver.UpstreamRequest) (mcpserver.Ups
 
 func TestARefusalAfterABeforeHookIsWordedAsOne(t *testing.T) {
 	body := strings.Replace(noTurnBody, `"limit":8`, `"limit":8,"before_hook_ran":true`, 1)
-	got := refusal(mcpserver.UpstreamResponse{Status: 429, Header: http.Header{refusedMark: {"true"}}, Body: []byte(body)}, "a-token")
+	got := refusal(mcpserver.UpstreamResponse{Status: 429, Header: http.Header{refusedMark: {"true"}, "Retry-After": {"5"}}, Body: []byte(body)}, "a-token")
+	if strings.Contains(got.Msg, "send the same call again") {
+		t.Errorf("the hook would run again: %q", got.Msg)
+	}
 	if !got.NoTurn || strings.Contains(got.Msg, "did not run") || !strings.HasPrefix(got.Msg, "nothing was written by this call: ") {
 		t.Errorf("refusal = %+v", got)
 	}
@@ -335,5 +339,60 @@ func TestTheGatewayIsToldHowLongACallMayWait(t *testing.T) {
 		if got := r.gw.seen("/rest/v1/task")[0].Header.Get("X-Supatype-App-Line-Wait"); got != want {
 			t.Errorf("allowing for %v the header is %q, want %q", wait, got, want)
 		}
+	}
+}
+
+// watchEnd has the gateway hold every read, and reports on ended whether its caller went away meanwhile.
+func (g *fakeGateway) watchEnd() (running chan struct{}, ended chan bool) {
+	running, ended = make(chan struct{}), make(chan bool, 1)
+	serve := g.srv.Config.Handler
+	g.srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if !strings.HasPrefix(req.URL.Path, "/rest/v1/") {
+			serve.ServeHTTP(w, req)
+			return
+		}
+		_, _ = io.ReadAll(req.Body)
+		close(running)
+		select {
+		case <-req.Context().Done():
+			ended <- true
+		case <-time.After(700 * time.Millisecond):
+			ended <- false
+		}
+	})
+	return running, ended
+}
+
+// A gateway that keeps a line goes on with a call that has its turn when its caller hangs up. One from before
+// the line stops it, and a write it stops may have been made without its after hook.
+func TestOnlyAGatewayWithALineIsToldThatTheAgentHungUp(t *testing.T) {
+	for name, c := range map[string]struct {
+		manifest string
+		ended    bool
+	}{"a gateway with a line": {behindALine(testManifest), true}, "one from before it": {testManifest, false}} {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t, nil)
+			r.gw.manifest = c.manifest
+			running, ended := r.gw.watchEnd()
+			ctx, hangUp := context.WithCancel(t.Context())
+			go r.listTasks(ctx, token(t, "u1", nil))
+			<-running
+			hangUp()
+			if got := <-ended; got != c.ended {
+				t.Errorf("the gateway's call was ended = %v, want %v", got, c.ended)
+			}
+		})
+	}
+}
+
+// listTasks calls task_list on a request that ends with ctx.
+func (r *rig) listTasks(ctx context.Context, tok string) {
+	body := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"task_list","arguments":{}}}`
+	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, r.srv.URL+"/mcp/v1", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	if resp, err := (bearer{token: tok, headers: r.kong}).RoundTrip(req); err == nil {
+		_, _ = io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
 	}
 }

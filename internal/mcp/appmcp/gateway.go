@@ -363,7 +363,8 @@ func noTurnText(resp mcpserver.UpstreamResponse) string {
 	_ = json.Unmarshal(resp.Body, &e) // a body that is not the gateway's leaves the sentence without its reason
 	text := "this call did not run, so nothing was read or written: " + e.Message
 	if e.BeforeHookRan {
-		text = "nothing was written by this call: " + e.Message
+		// The message says that the hook would run again, so it is not for this text to say to send it again.
+		return "nothing was written by this call: " + e.Message + " [" + proxy.CodeTooManyCalls + "]"
 	}
 	if seconds, err := strconv.Atoi(resp.Header.Get("Retry-After")); err == nil && seconds > 0 {
 		unit := "seconds"

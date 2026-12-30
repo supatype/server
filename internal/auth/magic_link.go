@@ -61,6 +61,10 @@ func (a *API) MagicLink(w http.ResponseWriter, r *http.Request) error {
 	if err := params.Validate(a); err != nil {
 		return err
 	}
+	// Refused before anything is created, and alike whether or not the account exists.
+	if err := a.requireAuthorizedEmail(params.Email); err != nil {
+		return err
+	}
 
 	if params.Data == nil {
 		params.Data = make(map[string]interface{})

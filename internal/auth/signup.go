@@ -204,6 +204,13 @@ func (a *API) Signup(w http.ResponseWriter, r *http.Request) error {
 		if err != nil {
 			return err
 		}
+		// A signup that has to send a confirmation is refused before the account is
+		// looked up. With autoconfirm on nothing is sent, so nothing is refused.
+		if !config.Mailer.Autoconfirm {
+			if err := a.requireAuthorizedEmail(params.Email); err != nil {
+				return err
+			}
+		}
 		user, err = models.IsDuplicatedEmail(db, params.Email, params.Aud, nil, config.Experimental.ProvidersWithOwnLinkingDomain)
 	case "phone":
 		if !config.External.Phone.Enabled {

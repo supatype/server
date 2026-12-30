@@ -36,6 +36,10 @@ type LimiterOptions struct {
 	Email ratelimit.Limiter
 	Phone ratelimit.Limiter
 
+	// prepaidEmail holds the emails counted before they went to the send-email hook. It lives
+	// here so that it outlasts a configuration reload, as the limiters do.
+	prepaidEmail prepaidSends
+
 	Signups             *limiter.Limiter
 	AnonymousSignIns    *limiter.Limiter
 	Recover             *limiter.Limiter

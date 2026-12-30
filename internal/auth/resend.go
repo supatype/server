@@ -3,6 +3,7 @@ package auth
 import (
 	"net/http"
 
+	"github.com/sirupsen/logrus"
 	"github.com/supatype/server/internal/auth/apierrors"
 	mail "github.com/supatype/server/internal/auth/mailer"
 	"github.com/supatype/server/internal/auth/models"
@@ -143,6 +144,11 @@ func (a *API) Resend(w http.ResponseWriter, r *http.Request) error {
 		}
 		return nil
 	})
+	if isEmailNotAuthorized(err) {
+		// An unknown address is answered this way, so an account has to be too.
+		logrus.WithError(err).Warn("Resent email not sent")
+		return sendJSON(w, http.StatusOK, map[string]string{})
+	}
 	if err != nil {
 		return err
 	}

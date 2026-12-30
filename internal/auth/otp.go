@@ -79,6 +79,10 @@ func (a *API) Otp(w http.ResponseWriter, r *http.Request) error {
 		params.Data = make(map[string]interface{})
 	}
 
+	if err := a.requireAuthorizedOtpEmail(params.Email); err != nil {
+		return err
+	}
+
 	if ok, err := a.shouldCreateUser(r, params); !ok {
 		return apierrors.NewUnprocessableEntityError(apierrors.ErrorCodeOTPDisabled, "Signups not allowed for otp")
 	} else if err != nil {
@@ -206,6 +210,17 @@ func (a *API) SmsOtp(w http.ResponseWriter, r *http.Request) error {
 	return sendJSON(w, http.StatusOK, SmsOtpResponse{
 		MessageID: messageID,
 	})
+}
+
+// requireAuthorizedOtpEmail refuses an address before the account is looked up,
+// so that a known and an unknown one are answered alike. A missing or invalid
+// address is left for the flow to report.
+func (a *API) requireAuthorizedOtpEmail(email string) error {
+	normalized, err := a.validateEmail(email)
+	if err != nil {
+		return nil
+	}
+	return a.requireAuthorizedEmail(normalized)
 }
 
 func (a *API) shouldCreateUser(r *http.Request, params *OtpParams) (bool, error) {

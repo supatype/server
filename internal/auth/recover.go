@@ -3,6 +3,7 @@ package auth
 import (
 	"net/http"
 
+	"github.com/sirupsen/logrus"
 	"github.com/supatype/server/internal/auth/apierrors"
 	"github.com/supatype/server/internal/auth/models"
 	"github.com/supatype/server/internal/auth/storage"
@@ -43,6 +44,12 @@ func (a *API) Recover(w http.ResponseWriter, r *http.Request) error {
 	flowType := getFlowFromChallenge(params.CodeChallenge)
 	if err := params.Validate(a); err != nil {
 		return err
+	}
+	// Answered as an unknown address is, and before looking the account up, so the
+	// reply does not say whether one exists.
+	if err := a.requireAuthorizedEmail(params.Email); err != nil {
+		logrus.WithError(err).Warn("Recovery email not sent")
+		return sendJSON(w, http.StatusOK, map[string]string{})
 	}
 
 	var user *models.User

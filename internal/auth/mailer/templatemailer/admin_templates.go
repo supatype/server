@@ -2,6 +2,7 @@ package templatemailer
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"time"
 
@@ -32,9 +33,16 @@ func (m *Mailer) UseSavedTemplates(store SavedTemplateStore) {
 	m.saved = newSavedTemplates(store)
 }
 
-// entry is the template mail of type typ is sent with: the saved edit when
-// there is one, otherwise the configured or built-in template.
+// ErrWordingLocked is returned when saving a template while the wording is locked.
+var ErrWordingLocked = errors.New("emails sent through Supatype's own sender use the default wording on the Free plan: add your own email sender, or upgrade your plan, to change it")
+
+// entry is the template mail of type typ is sent with: the built-in one while
+// the wording is locked, else the saved edit when there is one, otherwise the
+// configured or built-in template.
 func (m *Mailer) entry(ctx context.Context, cfg *conf.GlobalConfiguration, typ string) (*tplCacheEntry, error) {
+	if cfg.Mailer.WordingLocked {
+		return m.tc.loadEntryDefault(typ), nil
+	}
 	if m.saved != nil {
 		if ent, ok := m.saved.entry(ctx, typ); ok {
 			return ent, nil
@@ -50,12 +58,21 @@ type AdminTemplate struct {
 	// SavedAt is when the edit in force was saved, and nil when the configured
 	// or built-in template is in force.
 	SavedAt *time.Time
+	// Locked means the built-in wording is in force and cannot be changed.
+	Locked bool
 }
 
 // AdminTemplateSnapshot returns the template in force for typ. It reads the
 // store directly rather than through the cache, so the view never shows an
 // answer older than the database's.
 func (m *Mailer) AdminTemplateSnapshot(ctx context.Context, typ string) (AdminTemplate, error) {
+	if m.cfg.Mailer.WordingLocked {
+		return AdminTemplate{
+			Subject: getEmailContentConfig(defaultTemplateSubjects, typ, ""),
+			Body:    getEmailContentConfig(defaultTemplateBodies, typ, ""),
+			Locked:  true,
+		}, nil
+	}
 	if m.saved != nil {
 		saved, err := m.saved.store.Find(ctx, typ)
 		if err != nil {
@@ -78,6 +95,9 @@ func (m *Mailer) AdminTemplateSnapshot(ctx context.Context, typ string) (AdminTe
 // AdminTemplateSave saves subject and html as the template of typ, after
 // checking both parse, and returns when it was saved.
 func (m *Mailer) AdminTemplateSave(ctx context.Context, typ, subject, html string) (time.Time, error) {
+	if m.cfg.Mailer.WordingLocked {
+		return time.Time{}, ErrWordingLocked
+	}
 	if m.saved == nil {
 		return time.Time{}, ErrNoSavedTemplateStore
 	}

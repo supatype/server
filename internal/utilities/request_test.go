@@ -5,6 +5,7 @@ import (
 	"net/http/httptest"
 	tst "testing"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/supatype/server/internal/conf"
 	"github.com/supatype/server/internal/stff"
@@ -284,4 +285,50 @@ func TestIsRedirectURLValidRefusesScriptAndLocalSchemes(t *tst.T) {
 		require.False(t, IsRedirectURLValid(&config, uri), uri)
 	}
 	require.True(t, IsRedirectURLValid(&config, "myapp://callback"))
+}
+
+// The allow list is matched against the address as text, so the host is judged first, read the way a
+// browser reads it.
+func TestIsRedirectURLValidReadsHostAsBrowserDoes(t *tst.T) {
+	config := conf.GlobalConfiguration{
+		SiteURL:      "https://app.example.com",
+		URIAllowList: []string{"http://localhost:*/**", "https://*.example.com/**", "myapp://**"},
+		JWT:          conf.JWTConfiguration{Secret: "testsecret"},
+	}
+	require.NoError(t, config.ApplyDefaults())
+	for uri, want := range map[string]bool{
+		"http://localhost:5173/cb":                 true,
+		"http://127.0.0.1:5173/cb":                 true,
+		"https://preview-1.example.com/cb?a=b":     true,
+		"myapp://1.2":                              true,
+		"https://0x7f000002?.example.com/cb":       false,
+		"https://0X7F000002?.example.com/cb":       false,
+		"http://localhost:x@0x7f000002/cb":         false,
+		"http://localhost:x@host/cb":               false,
+		"https://user@preview-1.example.com/cb":    false,
+		"https://preview-1.example.com.0x1/cb":     false,
+		"https:///preview-1.example.com/cb":        false,
+		"https://\\preview-1.example.com/cb":       false,
+		"https://preview-1.example.com\\@other/cb": false,
+	} {
+		assert.Equal(t, want, IsRedirectURLValid(&config, uri), uri)
+	}
+}
+
+// A site address with no host, such as a native app's bare scheme, matches its own scheme only.
+func TestIsRedirectURLValidSiteWithoutHost(t *tst.T) {
+	config := conf.GlobalConfiguration{
+		SiteURL: "myapp://",
+		JWT:     conf.JWTConfiguration{Secret: "testsecret"},
+	}
+	require.NoError(t, config.ApplyDefaults())
+	for uri, want := range map[string]bool{
+		"myapp://":                 true,
+		"myapp:///signed-in":       true,
+		"other:///signed-in":       false,
+		"https:///app.example.com": false,
+		"/signed-in":               false,
+	} {
+		assert.Equal(t, want, IsRedirectURLValid(&config, uri), uri)
+	}
 }

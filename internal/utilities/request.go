@@ -103,6 +103,10 @@ func GetReferrer(r *http.Request, config *conf.GlobalConfiguration) string {
 }
 
 var decimalIPAddressPattern = regexp.MustCompile("^[0-9]+$")
+
+// numericHostPattern matches a host a browser reads as an IPv4 address: its last label is a decimal or
+// hexadecimal number (WHATWG URL, "ends in a number"). No domain name ends that way.
+var numericHostPattern = regexp.MustCompile(`(?i)(^|\.)([0-9]+|0x[0-9a-f]*)$`)
 var regularHostname = regexp.MustCompile("^[a-zA-Z0-9]([a-zA-Z0-9.-]*[a-zA-Z0-9])?$")
 
 func IsRedirectURLValid(config *conf.GlobalConfiguration, redirectURL string) bool {
@@ -119,7 +123,7 @@ func IsRedirectURLValid(config *conf.GlobalConfiguration, redirectURL string) bo
 	}
 
 	// As long as the referrer came from the site, we will redirect back there
-	if berr == nil && rerr == nil && base.Hostname() == refurl.Hostname() {
+	if berr == nil && rerr == nil && isSameSite(base, refurl) {
 		return true
 	}
 
@@ -136,8 +140,7 @@ func IsRedirectURLValid(config *conf.GlobalConfiguration, redirectURL string) bo
 		return false
 	} else if ip := net.ParseIP(refurl.Hostname()); ip != nil {
 		return ip.IsLoopback()
-	} else if isHTTP && !regularHostname.MatchString(refurl.Hostname()) {
-		// hostname uses characters that are not typically used
+	} else if isHTTP && !isPlainWebHost(refurl) {
 		return false
 	}
 
@@ -157,6 +160,22 @@ func IsRedirectURLValid(config *conf.GlobalConfiguration, redirectURL string) bo
 	}
 
 	return false
+}
+
+// isSameSite reports whether refurl is on the site's host. A site address with no host, such as a
+// native app's bare scheme, is matched by its scheme instead.
+func isSameSite(site, refurl *url.URL) bool {
+	if site.Hostname() == "" {
+		return refurl.Hostname() == "" && site.Scheme != "" && site.Scheme == refurl.Scheme
+	}
+	return site.Hostname() == refurl.Hostname()
+}
+
+// isPlainWebHost reports whether an http(s) address names its host plainly: ordinary hostname
+// characters, no user name in front, and not a number a browser would read as an IP address.
+func isPlainWebHost(refurl *url.URL) bool {
+	host := refurl.Hostname()
+	return refurl.User == nil && regularHostname.MatchString(host) && !numericHostPattern.MatchString(host)
 }
 
 // getRedirectTo tries extract redirect url from header or from query params

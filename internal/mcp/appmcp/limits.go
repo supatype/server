@@ -24,6 +24,9 @@ type Limits struct {
 	PerUserPerMinute int
 	// PerProjectInFlight caps a project's tool calls in flight across its users.
 	PerProjectInFlight int
+	// FirstCalls is the part of PerProjectInFlight kept for users with nothing in flight, so a few users at
+	// their own cap do not shut out everybody else.
+	FirstCalls int
 }
 
 // DefaultLimits are 2 in flight and 60 a minute per user, and 64 in flight per project.
@@ -38,7 +41,8 @@ type LineCaps struct {
 	// PerUser is one user's calls. The gateway holds 30 of one kind for a user (10 running and 20 waiting),
 	// so the default leaves room for a few of another kind beside a full burst.
 	PerUser int
-	// PerProject is a project's calls across its users. The default lets three users at their own cap in.
+	// PerProject is a project's calls across its users. A quarter of them is kept for users with nothing in
+	// flight. The default lets three users send 30 each at once.
 	PerProject int
 }
 
@@ -47,7 +51,10 @@ func DefaultLineCaps() LineCaps { return LineCaps{PerUser: 40, PerProject: 128} 
 
 // over is the caps for a gateway that keeps a line: these for what is in flight, and the rate of l.
 func (c LineCaps) over(l Limits) Limits {
-	return Limits{PerUserInFlight: c.PerUser, PerUserPerMinute: l.PerUserPerMinute, PerProjectInFlight: c.PerProject}
+	return Limits{
+		PerUserInFlight: c.PerUser, PerUserPerMinute: l.PerUserPerMinute,
+		PerProjectInFlight: c.PerProject, FirstCalls: c.PerProject / 4,
+	}
 }
 
 // ManifestLimits are the caps a project asks for in `mcp_app.limits` (contract section 8.4), as the
@@ -144,6 +151,10 @@ func busyProjectMessage(max int) string {
 	return fmt.Sprintf("too many tool calls in flight for this project (at most %d at once): this one did not run, so retry shortly", max)
 }
 
+func attemptsMessage(perMinute int) string {
+	return fmt.Sprintf("more than %d tool calls a minute for this user, refused ones included: stop and wait a minute before calling again", perMinute)
+}
+
 func rateMessage(perMinute int) string {
 	return fmt.Sprintf("more than %d tool calls a minute for this user, wait a little and retry", perMinute)
 }
@@ -157,18 +168,19 @@ type inFlight struct {
 
 func newInFlight() *inFlight { return &inFlight{n: map[string]int{}} }
 
-// acquire takes a slot unless the key already has max in flight. max below 1 means no limit.
-func (f *inFlight) acquire(key string, max int) (release func(), ok bool) {
+// acquire takes a slot unless the key already has max in flight, and says how many the key has with it. max
+// below 1 means no limit.
+func (f *inFlight) acquire(key string, max int) (release func(), held int, ok bool) {
 	if max < 1 {
-		return func() {}, true
+		return func() {}, 0, true
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.n[key] >= max {
-		return nil, false
+		return nil, f.n[key], false
 	}
 	f.n[key]++
-	return func() { f.give(key) }, true
+	return func() { f.give(key) }, f.n[key], true
 }
 
 func (f *inFlight) give(key string) {
@@ -186,10 +198,15 @@ type callLimits struct {
 	user    *inFlight
 	project *inFlight
 	rate    *rateWindow
+	// attempts counts every call, the refused ones too, against attemptsPerCall times the rate.
+	attempts *rateWindow
 }
 
+// attemptsPerCall is how many times over a user may call in a minute when refused calls are counted.
+const attemptsPerCall = 5
+
 func newCallLimits() *callLimits {
-	return &callLimits{user: newInFlight(), project: newInFlight(), rate: newRateWindow()}
+	return &callLimits{user: newInFlight(), project: newInFlight(), rate: newRateWindow(), attempts: newRateWindow()}
 }
 
 // admission is an admitted call's hold on its limits.
@@ -201,14 +218,22 @@ type admission struct {
 }
 
 // admit takes the slots a call needs, or says why the call is refused. The rate is counted last, so a call
-// refused for any reason costs the user nothing of their minute.
+// refused for any reason costs the user nothing of their minute. The attempts are counted first, so a
+// client that ignores refusals does not go on for ever.
 func (l *callLimits) admit(c mcpserver.Caller, now time.Time, caps Limits) (admitted admission, refused string) {
 	userKey := string(c.Tenant) + "\x00" + c.Sub
-	giveUser, ok := l.user.acquire(userKey, caps.PerUserInFlight)
+	if most := caps.PerUserPerMinute * attemptsPerCall; !l.attempts.allow(userKey, now, most) {
+		return admission{}, attemptsMessage(most)
+	}
+	giveUser, mine, ok := l.user.acquire(userKey, caps.PerUserInFlight)
 	if !ok {
 		return admission{}, busyUserMessage(caps.PerUserInFlight)
 	}
-	giveProject, ok := l.project.acquire(string(c.Tenant), caps.PerProjectInFlight)
+	room := caps.PerProjectInFlight
+	if mine > 1 {
+		room -= caps.FirstCalls
+	}
+	giveProject, _, ok := l.project.acquire(string(c.Tenant), room)
 	if !ok {
 		giveUser()
 		return admission{}, busyProjectMessage(caps.PerProjectInFlight)

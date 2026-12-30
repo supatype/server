@@ -61,26 +61,48 @@ func stripMCPMarkers(h http.Header) {
 // respondTool runs the seven steps of spec 7.1. Each refusal answers before the next step runs, so a
 // call refused at the access rule has not been read, minted for or run.
 func respondTool(w http.ResponseWriter, a *appMCP, c appCaller, r *http.Request) {
+	call, ok := a.readTool(w, c, r)
+	if !ok {
+		return
+	}
+	lane := a.toolLane(call.tool)
+	again := func() bool {
+		if !a.stillAdmitted(w, r) {
+			return false
+		}
+		if call, ok = a.readTool(w, c, r); !ok {
+			return false
+		}
+		if a.toolLane(call.tool) != lane {
+			changedWhileWaiting(w)
+			return false
+		}
+		return true
+	}
+	a.inTurn(w, r, turnAsk{lane: lane, sub: c.sub, wait: waitAllowed(r), again: again}, func(r *http.Request) {
+		call.req = r
+		a.runTool(w, call)
+	})
+}
+
+// readTool is the call once it has passed steps 1 to 4. It answers the refusal itself.
+func (a *appMCP) readTool(w http.ResponseWriter, c appCaller, r *http.Request) (toolCall, bool) {
 	tool, ok := a.admitTool(w, c, r)
 	if !ok {
-		return
+		return toolCall{}, false
 	}
 	args, body, ok := a.readToolInput(w, r, tool)
-	if !ok {
-		return
-	}
-	turn, ok := a.takeTurn(w, r, a.toolLane(tool), c.sub)
-	if !ok {
-		return
-	}
-	defer turn.leave()
-	token, err := a.mintToolToken(tool, c)
-	if err != nil {
+	return toolCall{tool: tool, caller: c, args: args, body: body, req: r}, ok
+}
+
+// runTool mints the call's token and runs what is behind the tool.
+func (a *appMCP) runTool(w http.ResponseWriter, call toolCall) {
+	var err error
+	if call.token, err = a.mintToolToken(call.tool, call.caller); err != nil {
 		writeMintFailure(w, err)
 		return
 	}
-	call := toolCall{tool: tool, caller: c, token: token, args: args, body: body, req: r}
-	switch tool.Backing.Kind {
+	switch call.tool.Backing.Kind {
 	case proxy.ToolBackingFunction:
 		a.callFunction(w, call)
 	case proxy.ToolBackingSQL:
@@ -156,7 +178,7 @@ func (a *appMCP) readToolInput(w http.ResponseWriter, r *http.Request, tool prox
 		utilities.WriteJSON(w, http.StatusInternalServerError, map[string]string{"error": "tool_misconfigured"})
 		return nil, nil, false
 	}
-	body, err := io.ReadAll(io.LimitReader(r.Body, maxToolBody+1))
+	body, err := bodyBytes(r, maxToolBody)
 	if err != nil {
 		writeInvalidInput(w, &inputError{message: "the arguments could not be read"})
 		return nil, nil, false

@@ -36,7 +36,7 @@ func assertEmpty(t *testing.T, l *lane) {
 
 func mustEnter(t *testing.T, l *lane, sub string) *laneTurn {
 	t.Helper()
-	turn, ref := l.enter(t.Context(), sub, projectCaps{})
+	turn, ref := l.enter(t.Context(), sub, projectCaps{}, time.Minute)
 	if ref != nil {
 		t.Fatalf("%s refused: %+v", sub, ref)
 	}
@@ -51,7 +51,7 @@ func queue(t *testing.T, l *lane, subs ...string) (served chan string, turns cha
 	for _, sub := range subs {
 		before := l.waitingNow()
 		go func() {
-			turn, ref := l.enter(context.Background(), sub, projectCaps{})
+			turn, ref := l.enter(context.Background(), sub, projectCaps{}, time.Minute)
 			if ref != nil {
 				served <- fmt.Sprintf("%s refused: %+v", sub, ref)
 				return
@@ -157,7 +157,7 @@ func TestAProjectHoldsSoManyWaitingAndNoMore(t *testing.T) {
 func TestACallThatWaitsTooLongIsRefusedAndLeavesTheLine(t *testing.T) {
 	l := testLane(2, func(c *laneConfig) { c.maxWait = 20 * time.Millisecond })
 	one, two := mustEnter(t, l, "a"), mustEnter(t, l, "b")
-	if _, ref := l.enter(t.Context(), "c", projectCaps{}); ref == nil || *ref != (laneRefusal{reason: laneExpired, limit: 2}) {
+	if _, ref := l.enter(t.Context(), "c", projectCaps{}, time.Minute); ref == nil || *ref != (laneRefusal{reason: laneExpired, limit: 2, waited: 20 * time.Millisecond}) {
 		t.Errorf("refusal = %+v, want wait_expired at 2", ref)
 	}
 	one.leave()
@@ -170,7 +170,7 @@ func TestACallerThatGoesAwayLeavesTheLineAtOnce(t *testing.T) {
 	held := mustEnter(t, l, "x")
 	ctx, cancel := context.WithCancel(t.Context())
 	gone := make(chan *laneRefusal)
-	go func() { _, ref := l.enter(ctx, "a", projectCaps{}); gone <- ref }()
+	go func() { _, ref := l.enter(ctx, "a", projectCaps{}, time.Minute); gone <- ref }()
 	eventually(t, "a is waiting", func() bool { return l.waitingNow() == 1 })
 	cancel()
 	if ref := <-gone; ref == nil || ref.reason != laneAbandoned {
@@ -189,7 +189,7 @@ func TestATurnGivenToACallerThatHasGoneIsGivenBack(t *testing.T) {
 	if !w.granted {
 		t.Fatal("the lane was free")
 	}
-	if ref := l.await(ctx, w, &laneTurn{lane: l, user: w.user}); ref == nil || ref.reason != laneAbandoned {
+	if ref := l.await(ctx, w, &laneTurn{lane: l, user: w.user}, time.Minute); ref == nil || ref.reason != laneAbandoned {
 		t.Errorf("refusal = %+v, want abandoned", ref)
 	}
 	assertEmpty(t, l)
@@ -238,7 +238,7 @@ func TestALaneKeepsItsCountUnderEveryKindOfExit(t *testing.T) {
 			defer wg.Done()
 			ctx, cancel := context.WithTimeout(context.Background(), time.Duration(rand.IntN(5000))*time.Microsecond)
 			defer cancel()
-			turn, _ := l.enter(ctx, fmt.Sprintf("u%d", i%7), projectCaps{})
+			turn, _ := l.enter(ctx, fmt.Sprintf("u%d", i%7), projectCaps{}, time.Minute)
 			if turn == nil {
 				return
 			}

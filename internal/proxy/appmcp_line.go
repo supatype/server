@@ -11,6 +11,15 @@ const (
 	// AppMCPLineWait is the longest a call waits for its turn. It is a constant and not a setting because
 	// the MCP's own timeout has to allow for it on top of the work.
 	AppMCPLineWait = 5 * time.Second
+	// AppMCPLineShortWait is the longest a call waits when its MCP did not say it allows for a wait. One from
+	// before the line stops listening at 15 seconds, and the work may take 13 of them.
+	AppMCPLineShortWait = time.Second
+	// AppMCPLineWaitHeader is how the MCP says how many seconds of waiting its timeout allows for. Nothing
+	// vouches for it, and nothing needs to: it only lets a call wait longer, and never past AppMCPLineWait.
+	AppMCPLineWaitHeader = "X-Supatype-App-Line-Wait"
+	// AppMCPLineRefusedHeader marks an answer as the gateway's own refusal of a call that got no turn. The
+	// gateway takes it off whatever an upstream answers, so a function or a database cannot claim it.
+	AppMCPLineRefusedHeader = "X-Supatype-App-Line-Refused"
 	// CodeTooManyCalls is the error code of a call the line refused, always with status 429.
 	CodeTooManyCalls = "too_many_calls"
 )

@@ -178,6 +178,11 @@ func (g tokenGuard) middleware(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
+		release, ok := g.app.holdBody(w, r)
+		if !ok {
+			return
+		}
+		defer release()
 		bearer, resource, verdict := g.judgeMCPCall(r)
 		if verdict != callProven {
 			if verdict == callProofBad {

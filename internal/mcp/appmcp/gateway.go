@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/supatype/server/internal/mcp/mcpserver"
 	"github.com/supatype/server/internal/proxy"
@@ -64,6 +65,8 @@ type verifyAnswer struct {
 type gatewayClient struct {
 	verify mcpserver.Upstream
 	data   mcpserver.Upstream
+	// lineWait is how long data's timeout allows a call to wait for its turn, on top of the work.
+	lineWait time.Duration
 }
 
 // Verify has the gateway check the token (signature, audience, issuer, expiry, live session) and
@@ -198,6 +201,12 @@ type restCall struct {
 }
 
 func (g gatewayClient) send(ctx context.Context, c mcpserver.Caller, method, path string, body []byte, h http.Header) (mcpserver.UpstreamResponse, error) {
+	if seconds := int(g.lineWait / time.Second); seconds > 0 {
+		if h = h.Clone(); h == nil {
+			h = http.Header{}
+		}
+		h.Set(proxy.AppMCPLineWaitHeader, strconv.Itoa(seconds))
+	}
 	resp, err := g.data.Do(ctx, mcpserver.UpstreamRequest{
 		Gateway: c.Gateway, TenantHeaders: c.TenantHeaders, Token: c.Token, Method: method, Path: path, Body: body, Header: h,
 	})
@@ -244,6 +253,9 @@ func refusal(resp mcpserver.UpstreamResponse, token string) *gatewayError {
 	if resp.Status == http.StatusForbidden && strings.Contains(resp.Header.Get("WWW-Authenticate"), "insufficient_scope") {
 		return &gatewayError{Status: resp.Status, Msg: "this connection can only read: writing needs the mcp:write scope, so sign in again and approve write access"}
 	}
+	if resp.Header.Get(proxy.AppMCPLineRefusedHeader) != "" {
+		return &gatewayError{Status: resp.Status, Msg: mcpserver.Redact(noTurnText(resp), token), NoTurn: true}
+	}
 	var e struct {
 		Error      string `json:"error"`
 		Column     string `json:"column"`
@@ -254,9 +266,6 @@ func refusal(resp mcpserver.UpstreamResponse, token string) *gatewayError {
 		Message    string `json:"message"`
 	}
 	if json.Unmarshal(resp.Body, &e) == nil {
-		if resp.Status == http.StatusTooManyRequests && e.Error == proxy.CodeTooManyCalls {
-			return &gatewayError{Status: resp.Status, Msg: mcpserver.Redact(noTurnText(e.Message, resp.Header), token), NoTurn: true}
-		}
 		if text, ok := toolRefusal(e.Error, e.Path, e.Message); ok {
 			return &gatewayError{Status: resp.Status, Msg: mcpserver.Redact(fmt.Sprintf("%s [%s]", text, e.Error), token)}
 		}
@@ -321,10 +330,18 @@ func functionErrorText(body []byte) string {
 }
 
 // noTurnText says that the gateway's line refused the call, why (the gateway's sentence, which carries the
-// number) and when to send it again.
-func noTurnText(why string, h http.Header) string {
-	text := "this call did not run, so nothing was read or written: " + why
-	if seconds, err := strconv.Atoi(h.Get("Retry-After")); err == nil && seconds > 0 {
+// number) and when to send it again. Only an answer the gateway marked as its own refusal is worded so.
+func noTurnText(resp mcpserver.UpstreamResponse) string {
+	var e struct {
+		Message       string `json:"message"`
+		BeforeHookRan bool   `json:"before_hook_ran"`
+	}
+	_ = json.Unmarshal(resp.Body, &e) // a body that is not the gateway's leaves the sentence without its reason
+	text := "this call did not run, so nothing was read or written: " + e.Message
+	if e.BeforeHookRan {
+		text = "nothing was written by this call: " + e.Message
+	}
+	if seconds, err := strconv.Atoi(resp.Header.Get("Retry-After")); err == nil && seconds > 0 {
 		unit := "seconds"
 		if seconds == 1 {
 			unit = "second"

@@ -38,6 +38,7 @@ type projectCaps struct{ perUser, perProject int }
 // The reasons a lane refuses a call.
 const (
 	laneUserFull  = "user_full"
+	laneUserBusy  = "user_busy"
 	laneFull      = "project_full"
 	laneExpired   = "wait_expired"
 	laneAbandoned = "abandoned"
@@ -47,6 +48,8 @@ const (
 type laneRefusal struct {
 	reason string
 	limit  int
+	// waited is how long the call waited in vain, for one whose wait ran out.
+	waited time.Duration
 }
 
 type lane struct {
@@ -69,11 +72,13 @@ type laneUser struct {
 	waiting []*laneWaiter
 }
 
-// laneWaiter is one call's place. ready is closed when it is given a turn.
+// laneWaiter is one call's place. ready is closed when it is given a turn, or loses its place to a user
+// who had none: refused then says so.
 type laneWaiter struct {
 	user    *laneUser
 	ready   chan struct{}
 	granted bool
+	refused *laneRefusal
 }
 
 func newLane(cfg laneConfig) *lane {
@@ -82,13 +87,14 @@ func newLane(cfg laneConfig) *lane {
 	return l
 }
 
-// applyLocked works out the caps in force. Where there is more than one turn, one user never holds them
-// all, so a user whose calls are slow cannot shut the others out.
-func (l *lane) applyLocked(ask projectCaps) {
-	perUser := lowered(l.perUser, ask.perUser)
-	l.limit = lowered(l.size, ask.perProject)
-	l.userLimit = lowered(min(perUser, max(1, l.limit-1)), l.userMax)
-	l.userHeld = perUser + l.waitingPerUser
+func (l *lane) applyLocked(ask projectCaps) { l.limit, l.userLimit, l.userHeld = l.capsFor(ask) }
+
+// capsFor works out the caps for what the project asks. Where there is more than one turn, one user never
+// holds them all, so a user whose calls are slow cannot shut the others out.
+func (c laneConfig) capsFor(ask projectCaps) (limit, userLimit, userHeld int) {
+	perUser := lowered(c.perUser, ask.perUser)
+	limit = lowered(c.size, ask.perProject)
+	return limit, lowered(min(perUser, max(1, limit-1)), c.userMax), perUser + c.waitingPerUser
 }
 
 // lowered is n held to ask, when ask is a cap at all.
@@ -108,9 +114,12 @@ type laneTurn struct {
 	waited bool
 }
 
-// enter takes a turn for sub, waiting for one if it must. A caller that goes away while it waits leaves
-// the line at once.
-func (l *lane) enter(ctx context.Context, sub string, ask projectCaps) (*laneTurn, *laneRefusal) {
+// enter takes a turn for sub, waiting for one if it must, for up to wait or the lane's own longest wait. A
+// caller that goes away while it waits leaves the line at once, and one that has gone is given no turn.
+func (l *lane) enter(ctx context.Context, sub string, ask projectCaps, wait time.Duration) (*laneTurn, *laneRefusal) {
+	if ctx.Err() != nil {
+		return nil, &laneRefusal{reason: laneAbandoned}
+	}
 	w, ref := l.join(sub, ask)
 	if ref != nil {
 		return nil, ref
@@ -122,15 +131,15 @@ func (l *lane) enter(ctx context.Context, sub string, ask projectCaps) (*laneTur
 	default:
 	}
 	turn.waited = true
-	if ref := l.await(ctx, w, turn); ref != nil {
+	if ref := l.await(ctx, w, turn, min(wait, l.maxWait)); ref != nil {
 		return nil, ref
 	}
 	return turn, nil
 }
 
-// await waits for w to be given its turn, for as long as a call may wait and its caller is there.
-func (l *lane) await(ctx context.Context, w *laneWaiter, turn *laneTurn) *laneRefusal {
-	timer := time.NewTimer(l.maxWait)
+// await waits for w to be given its turn, for as long as it may and its caller is there.
+func (l *lane) await(ctx context.Context, w *laneWaiter, turn *laneTurn, wait time.Duration) *laneRefusal {
+	timer := time.NewTimer(wait)
 	defer timer.Stop()
 	select {
 	case <-w.ready:
@@ -138,23 +147,32 @@ func (l *lane) await(ctx context.Context, w *laneWaiter, turn *laneTurn) *laneRe
 	case <-ctx.Done():
 	}
 	// A turn can be given in the moment the wait ends, and it is then the call's to use or give back.
-	granted := !l.abandon(w)
-	if ctx.Err() != nil {
-		if granted {
-			turn.leave()
-		}
-		return &laneRefusal{reason: laneAbandoned}
+	ref := l.settle(w, wait)
+	if ctx.Err() == nil {
+		return ref
 	}
-	if !granted {
-		return &laneRefusal{reason: laneExpired, limit: l.limitNow()}
+	if ref == nil {
+		turn.leave()
 	}
-	return nil
+	return &laneRefusal{reason: laneAbandoned}
 }
 
-func (l *lane) limitNow() int {
+// settle ends w's wait. It is nil when the call has its turn, and otherwise says why it has none, having
+// taken it out of the line.
+func (l *lane) settle(w *laneWaiter, waited time.Duration) *laneRefusal {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return l.limit
+	switch {
+	case w.granted:
+		return nil
+	case w.refused != nil:
+		return w.refused
+	}
+	l.removeLocked(w)
+	if w.user.running >= l.userLimit {
+		return &laneRefusal{reason: laneUserBusy, limit: l.userLimit, waited: waited}
+	}
+	return &laneRefusal{reason: laneExpired, limit: l.limit, waited: waited}
 }
 
 // join puts the call in the line and gives out what turns are free, which may be its own.
@@ -177,11 +195,28 @@ func (l *lane) join(sub string, ask projectCaps) (*laneWaiter, *laneRefusal) {
 	u.waiting = append(u.waiting, w)
 	l.waiting++
 	l.serveLocked()
-	if !w.granted && l.waiting > l.maxWaiting {
+	if !w.granted && l.waiting > l.maxWaiting && !l.makeRoomLocked(u) {
 		l.removeLocked(w)
 		return nil, &laneRefusal{reason: laneFull, limit: l.maxWaiting}
 	}
 	return w, nil
+}
+
+// makeRoomLocked finds a place in a full line for the first call of a user who has nothing else in it: the
+// newest call of the user with the most waiting gives up its own.
+func (l *lane) makeRoomLocked(u *laneUser) bool {
+	if u.running > 0 || len(u.waiting) > 1 {
+		return false
+	}
+	most := slices.MaxFunc(l.turns, func(a, b *laneUser) int { return len(a.waiting) - len(b.waiting) })
+	if len(most.waiting) < 2 {
+		return false
+	}
+	last := most.waiting[len(most.waiting)-1]
+	l.removeLocked(last)
+	last.refused = &laneRefusal{reason: laneFull, limit: l.maxWaiting}
+	close(last.ready)
+	return true
 }
 
 // serveLocked gives every free turn to the next user who may run one more, who then goes to the back.
@@ -204,17 +239,6 @@ func (l *lane) serveLocked() {
 		w.granted = true
 		close(w.ready)
 	}
-}
-
-// abandon takes a call that is still waiting out of the line. It is false when the call has its turn.
-func (l *lane) abandon(w *laneWaiter) bool {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if w.granted {
-		return false
-	}
-	l.removeLocked(w)
-	return true
 }
 
 func (l *lane) removeLocked(w *laneWaiter) {

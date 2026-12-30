@@ -16,10 +16,12 @@ import (
 	jwt "github.com/golang-jwt/jwt/v5"
 	"github.com/sirupsen/logrus"
 	"github.com/supatype/server/internal/apiconfig"
+	"github.com/supatype/server/internal/bodybudget"
 	"github.com/supatype/server/internal/config"
 	"github.com/supatype/server/internal/customhost"
 	"github.com/supatype/server/internal/jwtsecret"
 	"github.com/supatype/server/internal/mcpproof"
+	"github.com/supatype/server/internal/memlimit"
 	"github.com/supatype/server/internal/modes"
 	"github.com/supatype/server/internal/origins"
 	"github.com/supatype/server/internal/proxy"
@@ -88,6 +90,10 @@ type appMCP struct {
 	toolHTTP *http.Client
 	// line is where a call waits its turn before it is run.
 	line callLine
+	// capsTold holds the project caps already logged as lower here than asked.
+	capsTold sync.Map
+	// bodies is the memory the bodies of calls, running and waiting, may take.
+	bodies *bodybudget.Budget
 }
 
 func newAppMCP(d *Deps) *appMCP {
@@ -119,6 +125,7 @@ func newAppMCP(d *Deps) *appMCP {
 		handlers:      d.Schedules,
 		toolHTTP:      newToolHTTPClient(),
 		line:          newCallLine(d.Config),
+		bodies:        newAppBodies(memlimit.Container()),
 	}
 }
 
@@ -151,6 +158,27 @@ func (a *appMCP) app(r *http.Request) (*proxy.AppMCP, bool) {
 // it was issued for. A token with no session must be one exchanged from an API key, which has none
 // to check; a user token with its session_id stripped is not.
 func (a *appMCP) authenticate(r *http.Request, bearer string) (appCaller, *appRefusal) {
+	claims, sub, ref := a.signedClaims(bearer)
+	if ref != nil {
+		return appCaller{}, ref
+	}
+	if ref := a.checkSession(r.Context(), claims); ref != nil {
+		return appCaller{}, ref
+	}
+	exp, _ := claims.GetExpirationTime()
+	email, _ := claims["email"].(string)
+	clientID, _ := claims["client_id"].(string)
+	return appCaller{claims: claims, sub: sub, email: email, clientID: clientID, scopes: scopesOf(claims), exp: exp.Time}, nil
+}
+
+// signedFor is the user a bearer was signed for, by signature and claims alone: no session is looked up.
+func (a *appMCP) signedFor(bearer string) (string, *appRefusal) {
+	_, sub, ref := a.signedClaims(bearer)
+	return sub, ref
+}
+
+// signedClaims is the claims and the subject of a bearer the project signed for the app MCP.
+func (a *appMCP) signedClaims(bearer string) (jwt.MapClaims, string, *appRefusal) {
 	claims := jwt.MapClaims{}
 	opts := []jwt.ParserOption{
 		jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()}),
@@ -166,19 +194,13 @@ func (a *appMCP) authenticate(r *http.Request, bearer string) (appCaller, *appRe
 		return err
 	})
 	if err != nil || mcpResourceOf(bearer, a.origins) != resourceApp {
-		return appCaller{}, unauthorized("The token is not valid for the app MCP")
+		return nil, "", unauthorized("The token is not valid for the app MCP")
 	}
 	sub, _ := claims["sub"].(string)
 	if strings.TrimSpace(sub) == "" {
-		return appCaller{}, unauthorized("The token has no subject")
+		return nil, "", unauthorized("The token has no subject")
 	}
-	if ref := a.checkSession(r.Context(), claims); ref != nil {
-		return appCaller{}, ref
-	}
-	exp, _ := claims.GetExpirationTime()
-	email, _ := claims["email"].(string)
-	clientID, _ := claims["client_id"].(string)
-	return appCaller{claims: claims, sub: sub, email: email, clientID: clientID, scopes: scopesOf(claims), exp: exp.Time}, nil
+	return claims, sub, nil
 }
 
 func (a *appMCP) checkSession(ctx context.Context, claims jwt.MapClaims) *appRefusal {
@@ -223,8 +245,8 @@ func unauthorized(message string) *appRefusal {
 }
 
 // serveData is one app MCP call to /rest/v1: verified, checked against what the developer exposed, and
-// forwarded to the data API in its turn, under a token minted for the end user alone. The turn is held until
-// the answer has been streamed.
+// forwarded to the data API under a token minted for the end user alone. It takes its turn on the way, at
+// PostgREST's door (dataInTurn).
 func (a *appMCP) serveData(w http.ResponseWriter, r *http.Request, bearer string, next http.Handler) {
 	app, on := a.app(r)
 	if !on {
@@ -241,17 +263,13 @@ func (a *appMCP) serveData(w http.ResponseWriter, r *http.Request, bearer string
 		writeAppRefusal(w, ref)
 		return
 	}
-	turn, ok := a.takeTurn(w, r, a.line.rest, caller.sub)
-	if !ok {
-		return
-	}
-	defer turn.leave()
 	forwarded, err := a.forward(r, caller, call)
 	if err != nil {
 		writeMintFailure(w, err)
 		return
 	}
-	next.ServeHTTP(w, forwarded)
+	waiting := &waitingData{app: a, caller: caller, call: call, from: r, wait: waitAllowed(r)}
+	next.ServeHTTP(w, forwarded.WithContext(context.WithValue(forwarded.Context(), waitingDataKey{}, waiting)))
 }
 
 // writeMintFailure answers a call whose token could not be minted: a caller whose role may not use the
@@ -283,7 +301,7 @@ func (a *appMCP) forwardWith(r *http.Request, token string, caller appCaller, ca
 	} else {
 		out.Header.Del("apikey")
 	}
-	for _, h := range []string{mcpproof.Header, "X-Supatype-Acting-Mode"} {
+	for _, h := range []string{mcpproof.Header, "X-Supatype-Acting-Mode", proxy.AppMCPLineWaitHeader} {
 		out.Header.Del(h)
 	}
 	out.Header.Set(viaHeader, viaMCP)

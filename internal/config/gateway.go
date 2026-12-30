@@ -468,8 +468,10 @@ type Config struct {
 	// take. A deployment whose PostgREST has a pool of 1 (Cloud Free) sets 1.
 	AppMCPRestCalls int `envconfig:"SUPATYPE_APP_MCP_REST_CALLS" default:"8"`
 
-	// AppMCPFunctionCalls is the most app MCP function tools running at once.
-	AppMCPFunctionCalls int `envconfig:"SUPATYPE_APP_MCP_FUNCTION_CALLS" default:"16"`
+	// AppMCPFunctionCalls is the most app MCP function tools running at once. The default is what a project
+	// could have in flight before there was a line, so an app whose functions are slow is refused no more
+	// than it was.
+	AppMCPFunctionCalls int `envconfig:"SUPATYPE_APP_MCP_FUNCTION_CALLS" default:"64"`
 
 	// AppMCPCallsPerUser is the most app MCP calls one user runs at once in one lane (data, functions,
 	// transactions). It is also the ceiling of a project's own mcp_app.limits.per_user_in_flight.

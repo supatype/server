@@ -69,7 +69,15 @@ var lineCalls = []lineCall{
 
 func (r *lineRig) send(t *testing.T, c lineCall) *httptest.ResponseRecorder {
 	t.Helper()
-	return r.do(c.method, c.target, proven(signApp(t, appClaims()), testMCPKey, c.body))
+	return r.do(c.method, c.target, patient(proven(signApp(t, appClaims()), testMCPKey, c.body)))
+}
+
+// patient is a call from an MCP that allows for the whole wait.
+func patient(call func(*http.Request)) func(*http.Request) {
+	return func(req *http.Request) {
+		call(req)
+		req.Header.Set(proxy.AppMCPLineWaitHeader, "5")
+	}
 }
 
 // fill takes every turn of a lane for other users and returns what gives them back.
@@ -140,12 +148,13 @@ func TestEachLaneRefusalCarriesItsNumberAndWhenToRetry(t *testing.T) {
 		retry string
 		say   string
 	}{
-		{laneRefusal{laneUserFull, 30}, "1", "already has 30 calls running or waiting"},
-		{laneRefusal{laneFull, 100}, "5", "100 calls are already waiting in this project"},
-		{laneRefusal{laneExpired, 8}, "5", "busy for the whole 5 seconds this call waited: it runs at most 8 calls"},
+		{laneRefusal{laneUserFull, 30, 0}, "1", "already has 30 calls running or waiting"},
+		{laneRefusal{laneUserBusy, 7, 5 * time.Second}, "1", "own calls were running for the whole 5s this call waited, and one user may run at most 7"},
+		{laneRefusal{laneFull, 100, 0}, "5", "100 calls are already waiting in this project"},
+		{laneRefusal{laneExpired, 8, 5 * time.Second}, "5", "busy for the whole 5s this call waited: it runs at most 8 calls"},
 	} {
 		rec := httptest.NewRecorder()
-		writeLaneRefusal(rec, l, &c.ref)
+		writeLaneRefusal(rec, l, &c.ref, false)
 		body := bodyOf(rec.Body.Bytes())
 		message, _ := body["message"].(string)
 		if rec.Code != 429 || rec.Header().Get("Retry-After") != c.retry || body["reason"] != c.ref.reason ||
@@ -250,7 +259,9 @@ func TestWhatChangedDuringTheWaitIsSeenBeforeTheCallRuns(t *testing.T) {
 			empty := fill(t, r.mcp.line.rest)
 			token := c.token()
 			done := make(chan *httptest.ResponseRecorder, 1)
-			go func() { done <- r.do(http.MethodGet, "/rest/v1/task?select=id", proven(token, testMCPKey, "")) }()
+			go func() {
+				done <- r.do(http.MethodGet, "/rest/v1/task?select=id", patient(proven(token, testMCPKey, "")))
+			}()
 			eventually(t, "the call is waiting", func() bool { return r.mcp.line.rest.waitingNow() == 1 })
 			c.change(r, &off)
 			empty()
@@ -309,7 +320,7 @@ func (r *lineRig) serveNext(t *testing.T, w http.ResponseWriter, next http.Handl
 	token := signApp(t, appClaims())
 	req := httptest.NewRequest(http.MethodGet, "/rest/v1/task?select=id", nil)
 	req.Header.Set("Authorization", "Bearer "+token)
-	r.mcp.serveData(w, req, token, next)
+	r.mcp.serveData(w, req, token, dataInTurn(next))
 }
 
 func TestAPanicGivesTheTurnBack(t *testing.T) {
@@ -329,7 +340,9 @@ func TestTheTurnIsHeldUntilTheAnswerHasBeenStreamed(t *testing.T) {
 	r := newLineRig(t, lineManifest())
 	r.serveNext(t, httptest.NewRecorder(), func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(`[{"id":1},`))
-		w.(http.Flusher).Flush()
+		if err := http.NewResponseController(w).Flush(); err != nil {
+			t.Error(err)
+		}
 		if running, _, _, _ := r.mcp.line.rest.counts(); running != 1 {
 			t.Errorf("%d turns held in the middle of the answer, want 1", running)
 		}
@@ -349,8 +362,8 @@ func TestTheModelsAnswerSaysTheGatewayKeepsALine(t *testing.T) {
 func TestTheLanesFollowTheSettings(t *testing.T) {
 	// A small plan: one PostgREST connection and two for transactions.
 	line := newCallLine(&config.Config{AppMCPRestCalls: 1, DataPoolMaxConns: 2})
-	if line.rest.limit != 1 || line.transactions.limit != 1 || line.functions.limit != 16 {
-		t.Errorf("lanes run %d, %d and %d at once, want 1, 1 and 16", line.rest.limit, line.transactions.limit, line.functions.limit)
+	if line.rest.limit != 1 || line.transactions.limit != 1 || line.functions.limit != 64 {
+		t.Errorf("lanes run %d, %d and %d at once, want 1, 1 and 64", line.rest.limit, line.transactions.limit, line.functions.limit)
 	}
 	line = newCallLine(&config.Config{})
 	if line.rest.limit != 8 || line.transactions.limit != 3 || line.functions.userLimit != 10 {

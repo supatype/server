@@ -3,8 +3,6 @@ package gateway
 import (
 	"bytes"
 	"encoding/json"
-	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -286,11 +284,9 @@ func readAppBody(r *http.Request) ([]byte, *appRefusal) {
 	if r.Body == nil {
 		return nil, invalidBody()
 	}
-	raw, err := io.ReadAll(io.LimitReader(r.Body, maxAppBody+1))
+	raw, err := bodyBytes(r, maxAppBody)
 	if len(raw) > maxAppBody {
-		ref := invalidBody()
-		ref.message = fmt.Sprintf("the request body is over %d bytes", maxAppBody)
-		return nil, ref
+		return nil, bodyTooLarge()
 	}
 	if err != nil || len(raw) == 0 {
 		return nil, invalidBody()

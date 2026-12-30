@@ -15,6 +15,7 @@ import (
 	"github.com/supatype/server/internal/config"
 	"github.com/supatype/server/internal/mcp/appmcp"
 	"github.com/supatype/server/internal/mcp/mcpserver"
+	"github.com/supatype/server/internal/proxy"
 	"github.com/supatype/server/internal/txwrite"
 )
 
@@ -22,11 +23,13 @@ import (
 // functions worker faked. They hold the behaviour a person sees, whichever side a cap sits on.
 
 // slowUpstream is a PostgREST or functions worker that counts what it runs at once, by caller, and
-// answers each call after delay, or when hold is closed for a caller named in held.
+// answers each call after delay, or when release is called for a caller named in held. Like PostgREST it
+// goes on with a call whose client has gone.
 type slowUpstream struct {
-	srv   *httptest.Server
-	delay time.Duration
-	hold  chan struct{}
+	srv     *httptest.Server
+	delay   time.Duration
+	hold    chan struct{}
+	release func()
 
 	mu            sync.Mutex
 	held          map[string]bool
@@ -37,8 +40,9 @@ type slowUpstream struct {
 func newSlowUpstream(t *testing.T, delay time.Duration) *slowUpstream {
 	t.Helper()
 	s := &slowUpstream{delay: delay, hold: make(chan struct{}), held: map[string]bool{}, started: map[string]int{}}
+	s.release = sync.OnceFunc(func() { close(s.hold) })
 	s.srv = httptest.NewServer(http.HandlerFunc(s.serve))
-	t.Cleanup(s.srv.Close)
+	t.Cleanup(func() { s.release(); s.srv.Close() })
 	return s
 }
 
@@ -55,11 +59,7 @@ func (s *slowUpstream) serve(w http.ResponseWriter, r *http.Request) {
 	s.mu.Unlock()
 	defer func() { s.mu.Lock(); s.running--; s.mu.Unlock() }()
 	if held {
-		select {
-		case <-s.hold:
-		case <-r.Context().Done():
-			return
-		}
+		<-s.hold
 	}
 	time.Sleep(s.delay)
 	w.Header().Set("Content-Type", "application/json")
@@ -89,13 +89,18 @@ type lineStack struct {
 
 func newLineStack(t *testing.T, replicas int, delay time.Duration, opts ...rigOption) *lineStack {
 	t.Helper()
+	return newLineStackOf(t, toolManifest(), replicas, delay, opts...)
+}
+
+func newLineStackOf(t *testing.T, m *proxy.RouteManifest, replicas int, delay time.Duration, opts ...rigOption) *lineStack {
+	t.Helper()
 	s := &lineStack{rest: newSlowUpstream(t, delay), functions: newSlowUpstream(t, delay)}
 	a := &appRig{sessions: &fakeSessions{}, keys: &fakeKeys{}}
 	all := append([]rigOption{withMCPKey, func(c *config.Config) {
 		c.PostgRESTURL, c.FunctionsWorkerURL = s.rest.srv.URL, s.functions.srv.URL
 	}}, opts...)
 	var deps *Deps
-	a.rig = newRigWith(t, "dev", toolManifest(),
+	a.rig = newRigWith(t, "dev", m,
 		[]DepsOption{func(d *Deps) { deps = d }, WithAppMCP(a.keys, appIssuer), WithSessionCheck(a.sessions.check), WithTxWrite(txwrite.New(txwrite.Config{}))}, all...)
 	s.mcp = deps.AppMCP
 	s.gateway = httptest.NewServer(a.handler)
@@ -111,7 +116,7 @@ func newMCPReplica(t *testing.T, gateway string) *httptest.Server {
 	up := mcpserver.HTTPUpstream{Keys: mcpserver.FixedGatewayKey(testMCPKey)}
 	h, err := appmcp.Handler(appmcp.Deps{
 		Tenancy: mcpserver.FixedTenancy{Tenant: testTenant, Origin: appOrigin, Gateway: gateway},
-		Verify:  up, Data: up, Audit: discardAudit{}, Limits: appmcp.DefaultLimits(),
+		Verify:  up, Data: up, Audit: discardAudit{}, Limits: appmcp.DefaultLimits(), LineWait: proxy.AppMCPLineWait,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -243,7 +248,7 @@ func TestE2EOneUsersSlowBurstDoesNotHoldBackAnothersCall(t *testing.T) {
 	if took := time.Since(start); took > time.Second {
 		t.Errorf("user-b waited %v behind user-a", took)
 	}
-	close(s.rest.hold)
+	s.rest.release()
 	if bad := wait(); len(bad) > 0 {
 		t.Errorf("user-a: %d refused, first: %s", len(bad), bad[0])
 	}
@@ -262,7 +267,7 @@ func TestE2ESlowFunctionsDoNotHoldBackQuickReads(t *testing.T) {
 	if took := time.Since(start); took > time.Second {
 		t.Errorf("the read waited %v behind slow functions", took)
 	}
-	close(s.functions.hold)
+	s.functions.release()
 	if bad := wait(); len(bad) > 0 {
 		t.Errorf("functions: %d refused, first: %s", len(bad), bad[0])
 	}
@@ -302,7 +307,7 @@ func TestE2ETheNormalAPIIsNotSlowedByABusyAppMCP(t *testing.T) {
 	if peak := s.rest.highest(); peak > 9 {
 		t.Errorf("%d on PostgREST at once, want the app MCP's 8 and the one normal read", peak)
 	}
-	close(s.rest.hold)
+	s.rest.release()
 	for _, wait := range waits {
 		if bad := wait(); len(bad) > 0 {
 			t.Errorf("%d refused, first: %s", len(bad), bad[0])
@@ -329,7 +334,7 @@ func TestE2EARefusalByTheLineIsWordsWithTheNumber(t *testing.T) {
 			t.Errorf("the refusal %q does not say %q", got, want)
 		}
 	}
-	close(s.rest.hold)
+	s.rest.release()
 	if bad := wait(); len(bad) > 0 {
 		t.Errorf("%d refused, first: %s", len(bad), bad[0])
 	}
@@ -353,7 +358,7 @@ func TestE2EAnAgentThatHangsUpTakesItsWaitingCallsWithIt(t *testing.T) {
 	hangUp()
 	wg.Wait()
 	eventually(t, "the line is empty", func() bool { return s.mcp.line.rest.waitingNow() == 0 })
-	close(s.rest.hold)
+	s.rest.release()
 	time.Sleep(100 * time.Millisecond)
 	if n := s.rest.count("user-a"); n != 7 {
 		t.Errorf("%d calls reached PostgREST, want only the 7 that were running when the agent hung up", n)

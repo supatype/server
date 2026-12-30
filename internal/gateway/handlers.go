@@ -224,7 +224,7 @@ func buildREST(d *Deps) http.Handler {
 				Stats:          d.CacheStats,
 				Invalidation:   d.Invalidation,
 			},
-			d.Hooks(restProxyHandler(d)),
+			d.Hooks(dataInTurn(restProxyHandler(d))),
 		),
 	))
 }
@@ -572,10 +572,11 @@ func newHookOptions(d *Deps) modelhooks.Options {
 			// with, or to none, which is a 503 on every write to a hooked table.
 			return hookUpstreamURL(d.Config, d.ManifestFor(req), function, d.Deno != nil)
 		},
-		Claims:    modelhooks.ClaimsFromBearer(d.Config.JWTSecrets()),
-		RequestID: func(req *http.Request) string { return utilities.GetRequestID(req.Context()) },
-		Callback:  d.HookCallback,
-		AfterRows: newAfterRows(d),
+		Claims:       modelhooks.ClaimsFromBearer(d.Config.JWTSecrets()),
+		RequestID:    func(req *http.Request) string { return utilities.GetRequestID(req.Context()) },
+		Callback:     d.HookCallback,
+		AfterRows:    newAfterRows(d),
+		BeforeCalled: noteBeforeHook,
 		Drafts: modelhooks.NewPostgRESTDrafts(
 			func(req *http.Request) string { return PostgRESTUpstream(d.ManifestFor(req), d.Config) },
 			d.RestSchema,

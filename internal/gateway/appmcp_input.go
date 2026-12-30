@@ -203,9 +203,13 @@ func checkArray(raw json.RawMessage, s toolSchema, path string) *inputError {
 	if s.Items == nil {
 		return nil
 	}
-	var items []json.RawMessage
-	_ = json.Unmarshal(raw, &items) // kind is array and the body is valid JSON
-	for i, item := range items {
+	// The items are read one at a time: a list of all of them takes many times the memory of the text. Kind
+	// is array and the body is valid JSON, so no read fails.
+	items := json.NewDecoder(bytes.NewReader(raw))
+	_, _ = items.Token()
+	var item json.RawMessage
+	for i := 0; items.More(); i++ {
+		_ = items.Decode(&item)
 		if err := checkNode(item, *s.Items, fmt.Sprintf("%s[%d]", path, i)); err != nil {
 			return err
 		}

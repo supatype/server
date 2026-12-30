@@ -73,6 +73,9 @@ type Options struct {
 	// Drafts reads the snapshot a publish would put live, so its hooks and validators can judge it.
 	// Without one, a publish of a hooked table is refused rather than let through unchecked.
 	Drafts DraftLoader
+	// BeforeCalled is told that a before hook is about to be called for req. Optional: whoever refuses the
+	// write later on must be able to say that the hook ran.
+	BeforeCalled func(req *http.Request)
 }
 
 type payload struct {
@@ -282,6 +285,9 @@ func callBefore(req *http.Request, target Target, body []byte, filter string, op
 		return unavailableRefusal(view, target.BeforeEvent, "encoding the hook payload: "+err.Error(), log)
 	}
 
+	if opts.BeforeCalled != nil {
+		opts.BeforeCalled(req)
+	}
 	outcome := opts.Dispatcher.Call(req.Context(), url, target.BeforeEvent, view, encoded, depth+1)
 	switch outcome.Kind {
 	case OutcomeReject:

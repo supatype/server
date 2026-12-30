@@ -212,10 +212,12 @@ func (u *recordingUsage) get(s mcpserver.Surface) int {
 
 // rig is the app MCP in front of the fake gateway.
 type rig struct {
-	gw    *fakeGateway
-	srv   *httptest.Server
-	audit *recordingAuditor
-	usage *recordingUsage
+	gw  *fakeGateway
+	srv *httptest.Server
+	// handler is what srv serves, for a request that must not go through a client.
+	handler http.Handler
+	audit   *recordingAuditor
+	usage   *recordingUsage
 	// kong are the tenant headers every client request carries.
 	kong http.Header
 }
@@ -240,10 +242,11 @@ func newRig(t *testing.T, mutate func(*Deps)) *rig {
 	// loopback address the test server listens on, as the gateway in front of the MCP does.
 	// The SDK's DNS rebinding guard rejects a non-localhost Host on a loopback listener, which only the
 	// test server is, so the rig hides its local address from it as a real, non-loopback listener would.
-	r.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+	r.handler = http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		req.Host = strings.TrimPrefix(testOrigin, "https://")
 		h.ServeHTTP(w, req.WithContext(context.WithValue(req.Context(), http.LocalAddrContextKey, nil)))
-	}))
+	})
+	r.srv = httptest.NewServer(r.handler)
 	t.Cleanup(r.srv.Close)
 	return r
 }

@@ -7,7 +7,7 @@ import "fmt"
 // together.
 const (
 	DefaultAppMCPRestCalls      = 8
-	DefaultAppMCPFunctionCalls  = 16
+	DefaultAppMCPFunctionCalls  = 64
 	DefaultAppMCPCallsPerUser   = 10
 	DefaultAppMCPWaitingPerUser = 20
 	DefaultAppMCPMaxWaiting     = 100

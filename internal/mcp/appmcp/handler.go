@@ -14,8 +14,10 @@ import (
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/modelcontextprotocol/go-sdk/oauthex"
 	"github.com/sirupsen/logrus"
+	"github.com/supatype/server/internal/bodybudget"
 	"github.com/supatype/server/internal/customhost"
 	"github.com/supatype/server/internal/mcp/mcpserver"
+	"github.com/supatype/server/internal/memlimit"
 )
 
 // Where the app MCP is served. The Studio MCP keeps /mcp, so the two are separate token audiences.
@@ -44,6 +46,11 @@ type Deps struct {
 	Ceilings Limits
 	// Line bounds the calls open to a gateway that keeps a line. Zero is DefaultLineCaps.
 	Line LineCaps
+	// LineWait is how long the timeout of Data allows a call to wait for its turn at the gateway, on top of
+	// the work. The gateway is told, and keeps a call no longer than that. Zero says nothing.
+	LineWait time.Duration
+	// Bodies is the memory requests may take. Nil is DefaultBodies for this container.
+	Bodies *bodybudget.Budget
 	// Log receives the line written once per project held at a ceiling. Nil is the standard logger.
 	Log   logrus.FieldLogger
 	Clock func() time.Time
@@ -98,7 +105,10 @@ func Handler(d Deps) (http.Handler, error) {
 	if d.ModelsTTL <= 0 {
 		d.ModelsTTL = mcpserver.DefaultModelsTTL
 	}
-	gw := gatewayClient{verify: d.Verify, data: d.Data}
+	if d.Bodies == nil {
+		d.Bodies = DefaultBodies(memlimit.Container())
+	}
+	gw := gatewayClient{verify: d.Verify, data: d.Data, lineWait: d.LineWait}
 	e := &endpoint{
 		d: d, gw: gw, keys: newKeyExchanger(d.Verify, d.Clock), modelsTTL: d.ModelsTTL,
 		verifier:  mcpserver.NewCachingVerifier(gw, d.VerifyTTL, d.Clock),
@@ -107,7 +117,7 @@ func Handler(d Deps) (http.Handler, error) {
 		tools:     toolSet{gw: gw, audit: d.Audit, usage: d.Usage, clock: d.Clock, limits: newCallLimits(), keys: d.Keys},
 		policy:    newLimitPolicy(d.Limits, d.Ceilings, d.Line, d.Log),
 	}
-	e.mcp = sdk.NewStreamableHTTPHandler(e.serverFor, &sdk.StreamableHTTPOptions{Stateless: true})
+	e.mcp = sdk.NewStreamableHTTPHandler(e.serverFor, &sdk.StreamableHTTPOptions{Stateless: true, MaxRequestBodyBytes: maxRequestBody})
 	mux := http.NewServeMux()
 	mux.Handle(Path, e)
 	mux.Handle(MetadataPath, http.HandlerFunc(e.metadata))
@@ -259,6 +269,11 @@ func (e *endpoint) admitted(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, id.Project, err)
 		return
 	}
+	release, ok := e.holdBody(w, r, id)
+	if !ok {
+		return
+	}
+	defer release()
 	e.mcp.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), servedKey{}, s)))
 }
 

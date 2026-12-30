@@ -98,7 +98,8 @@ type MCP struct {
 
 	// AppMaxCallsPerUser caps one end user's app MCP tool calls in flight, per replica.
 	AppMaxCallsPerUser int `envconfig:"SUPATYPE_MCP_APP_MAX_CALLS_PER_USER" default:"2"`
-	// AppCallsPerUserPerMinute caps one end user's app MCP tool calls a minute, per replica.
+	// AppCallsPerUserPerMinute caps one end user's app MCP tool calls a minute, per replica. Calls that were
+	// refused are not among them, and have a cap of their own at five times this.
 	AppCallsPerUserPerMinute int `envconfig:"SUPATYPE_MCP_APP_CALLS_PER_USER_PER_MINUTE" default:"60"`
 	// AppMaxCallsPerProject caps a project's app MCP tool calls in flight across its users, per replica.
 	AppMaxCallsPerProject int `envconfig:"SUPATYPE_MCP_APP_MAX_CALLS_PER_PROJECT" default:"64"`
@@ -114,7 +115,8 @@ type MCP struct {
 	// their turn, running and waiting together, per replica. It protects this service's memory; how many
 	// run at once is the gateway's to say (SUPATYPE_APP_MCP_CALLS_PER_USER there).
 	AppLineMaxCallsPerUser int `envconfig:"SUPATYPE_MCP_APP_LINE_MAX_CALLS_PER_USER" default:"40"`
-	// AppLineMaxCallsPerProject is the same across a project's users.
+	// AppLineMaxCallsPerProject is the same across a project's users. A quarter of it is kept for users with
+	// nothing in flight.
 	AppLineMaxCallsPerProject int `envconfig:"SUPATYPE_MCP_APP_LINE_MAX_CALLS_PER_PROJECT" default:"128"`
 }
 

@@ -12,7 +12,7 @@ func TestAppMCPLineDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := AppMCPLine{Rest: 8, Functions: 16, Transactions: 3, PerUser: 10, WaitingPerUser: 20, MaxWaiting: 100}
+	want := AppMCPLine{Rest: 8, Functions: 64, Transactions: 3, PerUser: 10, WaitingPerUser: 20, MaxWaiting: 100}
 	if got := cfg.AppMCPLine(); got != want {
 		t.Errorf("line = %+v, want %+v", got, want)
 	}

@@ -157,7 +157,8 @@ func appHandler(cfg *config.MCP, verify, data mcpserver.HTTPUpstream, log logrus
 			PerUserInFlight: cfg.AppMaxCallsPerUserCeiling, PerUserPerMinute: cfg.AppCallsPerUserPerMinuteCeiling,
 			PerProjectInFlight: cfg.AppMaxCallsPerProjectCeiling,
 		},
-		Line: appmcp.LineCaps{PerUser: cfg.AppLineMaxCallsPerUser, PerProject: cfg.AppLineMaxCallsPerProject},
+		LineWait: proxy.AppMCPLineWait,
+		Line:     appmcp.LineCaps{PerUser: cfg.AppLineMaxCallsPerUser, PerProject: cfg.AppLineMaxCallsPerProject},
 	})
 }
 

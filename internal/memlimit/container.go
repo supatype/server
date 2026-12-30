@@ -24,3 +24,12 @@ func limitAt(path string) (int64, bool) {
 
 // Container is the memory limit of the server's container, when it has one.
 func Container() (int64, bool) { return limitAt(containerFile) }
+
+// Part is a budget of one part in parts of what the container has left once reserved is set aside for the
+// rest of the process, never under floor or over most. Without a container limit it is most.
+func Part(limit int64, limited bool, reserved, parts, floor, most int64) int64 {
+	if !limited {
+		return most
+	}
+	return min(max((limit-reserved)/parts, floor), most)
+}

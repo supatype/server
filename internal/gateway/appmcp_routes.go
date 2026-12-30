@@ -95,6 +95,8 @@ type keyRequest struct {
 // exchangeKey turns a per-user API key into a short-lived app-resource token. The raw key goes no
 // further than this function: it is hashed here and only the hash is looked up.
 func (a *appMCP) exchangeKey(w http.ResponseWriter, r *http.Request) {
+	// The proof is checked over the body, and anybody can send one, so no more is read than a key needs.
+	r.Body = http.MaxBytesReader(w, r.Body, maxKeyRequest)
 	if !a.proofValid(r) {
 		a.refuseProof(w, r)
 		return

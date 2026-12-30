@@ -57,8 +57,12 @@ func (n nestedAPI) handler() http.Handler {
 			writeAppRefusal(w, ref)
 			return
 		}
-		id := n.identity(r, claims)
-		nestedRun{ex: n.writes(), restSchema: n.restSchema(r), identity: func() (txwrite.Identity, error) { return id, nil }}.serve(w, r, call)
+		run := nestedRun{ex: n.writes(), restSchema: n.restSchema(r), identity: func(r *http.Request) (txwrite.Identity, error) {
+			return n.identity(r, claims), nil
+		}}
+		if run.passes(w, call) {
+			run.run(w, r, call)
+		}
 	})
 }
 

@@ -3,12 +3,14 @@ package appmcp
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/supatype/server/internal/mcp/mcpserver"
+	"github.com/supatype/server/internal/proxy"
 )
 
 // behindALine is the manifest as a gateway that keeps a line answers it.
@@ -18,6 +20,8 @@ func behindALine(manifest string) string {
 
 const (
 	noTurnBody = `{"error":"too_many_calls","reason":"wait_expired","lane":"data","limit":8,"message":"the project was busy for the whole 5 seconds this call waited: it runs at most 8 calls of this kind at once"}`
+	// refusedMark is how the gateway marks a refusal of its own.
+	refusedMark = "X-Supatype-App-Line-Refused"
 	// rowsBody is a list a data call can answer with.
 	rowsBody = `[{"id":"1"}]`
 )
@@ -36,7 +40,7 @@ func TestInFrontOfAGatewayWithNoLineTheOldCapsHold(t *testing.T) {
 }
 
 func TestBehindALineABurstIsPassedOnAndThisServiceStillBoundsItself(t *testing.T) {
-	r := newRig(t, func(d *Deps) { d.Line = LineCaps{PerUser: 30, PerProject: 31} })
+	r := newRig(t, func(d *Deps) { d.Line = LineCaps{PerUser: 30, PerProject: 40} })
 	// The project's own in-flight caps are the gateway's to keep.
 	r.gw.manifest = behindALine(manifestWithLimits(`{"per_user_in_flight": 4, "per_project_in_flight": 4}`))
 	r.gw.verifyBody = `{"sub":"u2","email":"e","client_id":"c","scopes":["mcp:read"]}`
@@ -114,7 +118,7 @@ func TestACallTheLineRefusedIsWordsAThrottleAndNotCounted(t *testing.T) {
 	r := newRig(t, func(d *Deps) { d.Limits.PerUserPerMinute = 1 })
 	r.gw.manifest = behindALine(testManifest)
 	cs := r.connect(t, token(t, "u1", nil))
-	r.gw.restStatus, r.gw.restBody, r.gw.restHeader = http.StatusTooManyRequests, noTurnBody, http.Header{"Retry-After": {"5"}}
+	r.gw.restStatus, r.gw.restBody, r.gw.restHeader = http.StatusTooManyRequests, noTurnBody, http.Header{"Retry-After": {"5"}, refusedMark: {"true"}}
 	for range 3 {
 		res := call(t, cs, "task_list", nil)
 		want := "this call did not run, so nothing was read or written: the project was busy for the whole 5 seconds this call waited: " +
@@ -144,6 +148,10 @@ func TestOther429sAreNotTheLines(t *testing.T) {
 		t.Errorf("refusal = %+v", got)
 	}
 	resp.Body = []byte(noTurnBody)
+	if got := refusal(resp, "t"); got.NoTurn || strings.Contains(got.Msg, "did not run") {
+		t.Errorf("a refusal without the gateway's mark was believed: %+v", got)
+	}
+	resp.Header.Set(refusedMark, "true")
 	if got := refusal(resp, "t"); !got.NoTurn || strings.Contains(got.Msg, "Wait about") {
 		t.Errorf("refusal = %+v", got)
 	}
@@ -238,4 +246,80 @@ func TestACallEndsWhenTheAgentHangsUp(t *testing.T) {
 		t.Error("a call tied to nothing was ended")
 	}
 	end()
+}
+
+// A function that answers 429 with the gateway's own code ran, whatever it says.
+func TestAFunctionsOwn429IsNotSaidNotToHaveRun(t *testing.T) {
+	got, err := gatewayClient{data: answering{mcpserver.UpstreamResponse{
+		Status: 429, Header: http.Header{proxy.AppMCPFunctionAnswerHeader: {"true"}}, Body: []byte(`{"error":"too_many_calls"}`),
+	}}}.tool(t.Context(), testCaller, "x", nil)
+	if err == nil || strings.Contains(err.Error(), "did not run") || resultOf(err) == mcpserver.ResultThrottled {
+		t.Errorf("answer = %+v, %v", got, err)
+	}
+}
+
+// answering is a gateway with one answer.
+type answering struct{ resp mcpserver.UpstreamResponse }
+
+func (a answering) Do(context.Context, mcpserver.UpstreamRequest) (mcpserver.UpstreamResponse, error) {
+	return a.resp, nil
+}
+
+func TestARefusalAfterABeforeHookIsWordedAsOne(t *testing.T) {
+	body := strings.Replace(noTurnBody, `"limit":8`, `"limit":8,"before_hook_ran":true`, 1)
+	got := refusal(mcpserver.UpstreamResponse{Status: 429, Header: http.Header{refusedMark: {"true"}}, Body: []byte(body)}, "a-token")
+	if !got.NoTurn || strings.Contains(got.Msg, "did not run") || !strings.HasPrefix(got.Msg, "nothing was written by this call: ") {
+		t.Errorf("refusal = %+v", got)
+	}
+}
+
+// Three users at their own cap must leave room for the first call of others.
+func TestAProjectKeepsRoomForUsersWithNothingInFlight(t *testing.T) {
+	l, caps := newCallLimits(), newLimitPolicy(Limits{PerUserInFlight: 2, PerUserPerMinute: 1000, PerProjectInFlight: 64}, Limits{}, LineCaps{}, nil).forManifest(testTenant, parseLined(t))
+	now := time.Now()
+	for _, sub := range []string{"a", "b", "c", "d"} {
+		for range 40 {
+			_, _ = l.admit(callerNamed(sub), now, caps)
+		}
+	}
+	for i := range 30 {
+		if _, refused := l.admit(callerNamed(fmt.Sprintf("new-%d", i)), now, caps); refused != "" {
+			t.Fatalf("new user %d: %s", i+1, refused)
+		}
+	}
+	if _, refused := l.admit(callerNamed("new-0"), now, caps); !strings.Contains(refused, "this project") {
+		t.Errorf("a second call = %q, want the project's cap", refused)
+	}
+}
+
+// A refused call costs nothing of the minute, so what stops a client that ignores refusals is this.
+func TestRefusedCallsUseUpTheAttempts(t *testing.T) {
+	now := time.Now()
+	l, caps := newCallLimits(), Limits{PerUserInFlight: 1, PerUserPerMinute: 4, PerProjectInFlight: 9}
+	first, _ := l.admit(testCaller, now, caps)
+	for i := range 19 {
+		if _, refused := l.admit(testCaller, now, caps); !strings.Contains(refused, "in flight") {
+			t.Fatalf("attempt %d = %q", i+2, refused)
+		}
+	}
+	first.release()
+	if _, refused := l.admit(testCaller, now, caps); !strings.Contains(refused, "more than 20 tool calls") {
+		t.Errorf("attempt 21 = %q, want the ceiling on attempts", refused)
+	}
+	if _, refused := l.admit(callerNamed("other"), now, caps); refused != "" {
+		t.Errorf("another user: %s", refused)
+	}
+	if _, refused := l.admit(testCaller, now.Add(61*time.Second), caps); refused != "" {
+		t.Errorf("a minute later: %s", refused)
+	}
+}
+
+func TestTheGatewayIsToldHowLongACallMayWait(t *testing.T) {
+	for wait, want := range map[time.Duration]string{5 * time.Second: "5", 0: ""} {
+		r := newRig(t, func(d *Deps) { d.LineWait = wait })
+		call(t, r.connect(t, token(t, "u1", nil)), "task_list", nil)
+		if got := r.gw.seen("/rest/v1/task")[0].Header.Get("X-Supatype-App-Line-Wait"); got != want {
+			t.Errorf("allowing for %v the header is %q, want %q", wait, got, want)
+		}
+	}
 }

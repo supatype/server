@@ -19,7 +19,7 @@ import (
 )
 
 func TestVerifySendEmailHookSignature_acceptsSignedPayload(t *testing.T) {
-	rawSecret := "MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw"
+	rawSecret := "whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw"
 	secrets := conf.HTTPHookSecrets{"v1," + rawSecret}
 
 	payload := []byte(`{"email_data":{"site_url":"http://localhost:9999"}}`)
@@ -46,7 +46,7 @@ func TestVerifySendEmailHookSignature_acceptsSignedPayload(t *testing.T) {
 }
 
 func TestVerifySendEmailHookSignature_rejectsTamperedBody(t *testing.T) {
-	rawSecret := "MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw"
+	rawSecret := "whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw"
 	secrets := conf.HTTPHookSecrets{"v1," + rawSecret}
 
 	payload := []byte(`{"original":true}`)
@@ -101,12 +101,10 @@ func signedRequest(t *testing.T, secret string, payload []byte) *http.Request {
 // Everything the receiver refuses, and why. A payload that reached delivery
 // unsigned would let anyone who can reach the port send mail as the project.
 func TestTheSendEmailHookReceiverRefuses(t *testing.T) {
-	const secret = "MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw"
+	const secret = "whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw"
 	secrets := conf.HTTPHookSecrets{"v1," + secret}
 
-	// The atomic handler wraps something that is not the auth service, which is
-	// the misconfiguration the last branch reports.
-	receiver := newSendEmailHookReceiver(reloader.NewAtomicHandler(http.NotFoundHandler()), secrets)
+	receiver := newSendEmailHookReceiver(reloader.NewAtomicHandler(stubDeliverer{secrets: secrets}))
 
 	valid := []byte(`{"user":{"id":"00000000-0000-0000-0000-000000000000"},"email_data":{"site_url":"http://localhost:9999"}}`)
 
@@ -127,16 +125,12 @@ func TestTheSendEmailHookReceiverRefuses(t *testing.T) {
 			http.StatusUnauthorized,
 		},
 		"a signature from another secret": {
-			signedRequest(t, "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", valid),
+			signedRequest(t, "whsec_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", valid),
 			http.StatusUnauthorized,
 		},
 		"a signed payload that is not JSON": {
 			signedRequest(t, secret, []byte("{not json")),
 			http.StatusBadRequest,
-		},
-		"a signed payload with nothing to deliver it": {
-			signedRequest(t, secret, valid),
-			http.StatusInternalServerError,
 		},
 	} {
 		rec := httptest.NewRecorder()
@@ -147,11 +141,23 @@ func TestTheSendEmailHookReceiverRefuses(t *testing.T) {
 	}
 }
 
+// A served handler that is not the auth service is a misconfigured server.
+func TestTheSendEmailHookReceiverWithNothingToDeliverIt(t *testing.T) {
+	receiver := newSendEmailHookReceiver(reloader.NewAtomicHandler(http.NotFoundHandler()))
+
+	rec := httptest.NewRecorder()
+	receiver.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/internal/v0hooks/send-email", nil))
+
+	if rec.Code != http.StatusInternalServerError {
+		t.Errorf("status = %d, want 500 (%s)", rec.Code, rec.Body.String())
+	}
+}
+
 // A body that cannot be read at all is a bad request, not a panic. The auth
 // service is on the other end of a network, so a truncated POST is reachable.
 func TestTheSendEmailHookReceiverOnATruncatedBody(t *testing.T) {
-	secrets := conf.HTTPHookSecrets{"v1,MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw"}
-	receiver := newSendEmailHookReceiver(reloader.NewAtomicHandler(http.NotFoundHandler()), secrets)
+	secrets := conf.HTTPHookSecrets{"v1,whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw"}
+	receiver := newSendEmailHookReceiver(reloader.NewAtomicHandler(stubDeliverer{secrets: secrets}))
 
 	req := httptest.NewRequest(http.MethodPost, "/internal/v0hooks/send-email", errReader{})
 	rec := httptest.NewRecorder()
@@ -176,7 +182,7 @@ func TestTheSendEmailHookSecrets(t *testing.T) {
 		"none configured":                 {},
 		"not a v1 secret":                 {"whsec_something"},
 		"a v1 secret that is not one":     {"v1,!!!not base64!!!"},
-		"a v1 secret that does not match": {"v1,MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw"},
+		"a v1 secret that does not match": {"v1,whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw"},
 	} {
 		if err := verifySendEmailHookSignature(payload, headers, secrets); err == nil {
 			t.Errorf("%s: verified", name)
@@ -185,7 +191,14 @@ func TestTheSendEmailHookSecrets(t *testing.T) {
 }
 
 // stubDeliverer stands in for the auth service.
-type stubDeliverer struct{ err error }
+type stubDeliverer struct {
+	err     error
+	secrets conf.HTTPHookSecrets
+}
+
+func (s stubDeliverer) SendEmailHook() conf.ExtensibilityPointConfiguration {
+	return conf.ExtensibilityPointConfiguration{Enabled: true, HTTPHookSecrets: s.secrets}
+}
 
 func (s stubDeliverer) DeliverInboundSendEmailHook(*http.Request, *v0hooks.SendEmailInput) error {
 	return s.err
@@ -197,7 +210,7 @@ func (s stubDeliverer) ServeHTTP(http.ResponseWriter, *http.Request) {}
 // service's own refusals carry a status and reach the caller as they are;
 // anything else is this server's problem, not the caller's.
 func TestWhatTheSendEmailHookAnswersOnceItIsThrough(t *testing.T) {
-	const secret = "MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw"
+	const secret = "whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw"
 	secrets := conf.HTTPHookSecrets{"v1," + secret}
 	payload := []byte(`{"email_data":{"site_url":"http://localhost:9999"}}`)
 
@@ -217,7 +230,7 @@ func TestWhatTheSendEmailHookAnswersOnceItIsThrough(t *testing.T) {
 		},
 	} {
 		receiver := newSendEmailHookReceiver(
-			reloader.NewAtomicHandler(stubDeliverer{err: tc.err}), secrets)
+			reloader.NewAtomicHandler(stubDeliverer{err: tc.err, secrets: secrets}))
 
 		rec := httptest.NewRecorder()
 		receiver.ServeHTTP(rec, signedRequest(t, secret, payload))

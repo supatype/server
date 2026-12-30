@@ -32,6 +32,8 @@ type ConfigFunc func(*conf.GlobalConfiguration)
 type Reloader struct {
 	watchDir string
 	rc       conf.ReloadingConfiguration
+	// baseline is what Since was given, nil when the caller took none.
+	baseline *poller
 
 	// Below here is for DI
 	tickerIval time.Duration
@@ -173,9 +175,16 @@ func (rl *Reloader) watchPoller(
 		logrus.WithError(err).Error("reloader: error polling config directory")
 	}
 
-	pr := newPoller(rl.watchDir)
-	if _, err := pr.poll(ctx); err != nil {
-		errFn(err)
+	// With a baseline the poller carries on from it. Without one, what is there now
+	// is where it starts.
+	pr := rl.baseline
+	if pr != nil {
+		rl.catchUp(ctx, ws)
+	} else {
+		pr = newPoller(rl.watchDir)
+		if _, err := pr.poll(ctx); err != nil {
+			errFn(err)
+		}
 	}
 	return pr.watch(ctx, rl.rc.PollerInterval, ws.notify, errFn)
 }
@@ -236,6 +245,8 @@ func (rl *Reloader) watchNotify(
 
 		logrus.WithError(err).Error("reloader: error watching config directory")
 		addDirFailed = true
+	} else {
+		rl.catchUp(ctx, ws)
 	}
 
 	for {
@@ -252,6 +263,9 @@ func (rl *Reloader) watchNotify(
 			err := rl.addDirFn(ctx, wr, rl.watchDir)
 			if err != nil && !addDirFailed {
 				logrus.WithError(err).Error("reloader: error watching config directory")
+			}
+			if err == nil && addDirFailed {
+				rl.catchUp(ctx, ws)
 			}
 			addDirFailed = err != nil
 

@@ -4,11 +4,9 @@ import (
 	"context"
 	"net/http"
 	"net/url"
-	"regexp"
 	"strings"
 	"time"
 
-	"github.com/supatype/server/internal/auth/hooks/v0hooks"
 	mail "github.com/supatype/server/internal/auth/mailer"
 	"github.com/supatype/server/internal/auth/mailer/validateclient"
 	"github.com/supatype/server/internal/observability"
@@ -665,25 +663,6 @@ func validateSentWithinFrequencyLimit(sentAt *time.Time, frequency time.Duration
 	return nil
 }
 
-var emailLabelPattern = regexp.MustCompile("[+][^@]+@")
-
-func (a *API) checkEmailAddressAuthorization(email string) bool {
-	if len(a.config.External.Email.AuthorizedAddresses) > 0 {
-		// allow labelled emails when authorization rules are in place
-		normalized := emailLabelPattern.ReplaceAllString(email, "@")
-
-		for _, authorizedAddress := range a.config.External.Email.AuthorizedAddresses {
-			if strings.EqualFold(normalized, authorizedAddress) {
-				return true
-			}
-		}
-
-		return false
-	}
-
-	return true
-}
-
 type sendEmailParams struct {
 	emailActionType     string
 	otp                 string
@@ -702,47 +681,11 @@ func (a *API) sendEmail(r *http.Request, tx *storage.Connection, u *models.User,
 	externalURL := getExternalHost(ctx)
 	otp := params.otp
 
-	if params.emailActionType != mail.EmailChangeVerification {
-		if u.GetEmail() != "" && !a.checkEmailAddressAuthorization(u.GetEmail()) {
-			return apierrors.NewBadRequestError(apierrors.ErrorCodeEmailAddressNotAuthorized, "Email address %q cannot be used as it is not authorized", u.GetEmail())
-		}
-	} else {
-		// first check that the user can update their address to the
-		// new one in u.EmailChange
-		if u.EmailChange != "" && !a.checkEmailAddressAuthorization(u.EmailChange) {
-			return apierrors.NewBadRequestError(apierrors.ErrorCodeEmailAddressNotAuthorized, "Email address %q cannot be used as it is not authorized", u.EmailChange)
-		}
-
-		// if secure email change is enabled, check that the user
-		// account (which could have been created before the authorized
-		// address authorization restriction was enabled) can even
-		// receive the confirmation message to the existing address
-		if config.Mailer.SecureEmailChangeEnabled && u.GetEmail() != "" && !a.checkEmailAddressAuthorization(u.GetEmail()) {
-			return apierrors.NewBadRequestError(apierrors.ErrorCodeEmailAddressNotAuthorized, "Email address %q cannot be used as it is not authorized", u.GetEmail())
-		}
+	if err := a.requireAuthorizedRecipients(u, params); err != nil {
+		return err
 	}
-
-	// if the number of events is set to zero, we immediately apply rate limits.
-	if config.RateLimitEmailSent.Events == 0 {
-		emailRateLimitCounter.Add(
-			ctx,
-			1,
-			metric.WithAttributeSet(attribute.NewSet(attribute.String("path", r.URL.Path))),
-		)
-		return EmailRateLimitExceeded
-	}
-
-	// Every send counts, whether or not the project asks for confirmations: a
-	// project with them off still sends invitations, recovery, magic links,
-	// one-time codes and email changes through the same sender, so skipping the
-	// cap there left those uncapped.
-	if ok := a.limiterOpts.Email.Allow(); !ok {
-		emailRateLimitCounter.Add(
-			ctx,
-			1,
-			metric.WithAttributeSet(attribute.NewSet(attribute.String("path", r.URL.Path))),
-		)
-		return EmailRateLimitExceeded
+	if err := a.takeEmailSendAllowance(r); err != nil {
+		return err
 	}
 
 	if config.Hook.SendEmail.Enabled {
@@ -799,13 +742,7 @@ func (a *API) sendEmail(r *http.Request, tx *storage.Connection, u *models.User,
 			emailData.FactorType = params.factorType
 		}
 
-		input := v0hooks.NewSendEmailInput(
-			r,
-			u,
-			emailData,
-		)
-		output := v0hooks.SendEmailOutput{}
-		return a.hooksMgr.InvokeHook(tx, r, input, &output)
+		return a.invokeSendEmailHook(r, tx, u, emailData)
 	}
 
 	return a.deliverTemplatedEmailSwitch(ctx, r, u, referrerURL, externalURL, otp, params)
@@ -880,47 +817,4 @@ func (a *API) deliverTemplatedEmailSwitch(
 	default:
 		return err
 	}
-}
-
-// DeliverInboundSendEmailHook performs templated delivery for a verified send-email hook payload
-// (same templates as the non-hook path). Caller must validate the Standard Webhooks signature first.
-func (a *API) DeliverInboundSendEmailHook(r *http.Request, in *v0hooks.SendEmailInput) error {
-	if in == nil || in.User == nil {
-		return apierrors.NewBadRequestError(apierrors.ErrorCodeValidationFailed, "%s", "missing user in hook payload")
-	}
-	ed := in.EmailData
-	if strings.TrimSpace(ed.SiteURL) == "" {
-		return apierrors.NewBadRequestError(apierrors.ErrorCodeValidationFailed, "%s", "missing email_data.site_url")
-	}
-	ext, err := url.Parse(ed.SiteURL)
-	if err != nil || ext.Scheme == "" || ext.Host == "" {
-		return apierrors.NewBadRequestError(apierrors.ErrorCodeValidationFailed, "%s", "invalid email_data.site_url")
-	}
-
-	ctx := withExternalHost(r.Context(), ext)
-	r2 := r.WithContext(ctx)
-	externalURL := getExternalHost(ctx)
-	if externalURL == nil {
-		return apierrors.NewInternalServerError("missing external URL for email delivery")
-	}
-
-	otpNew := ed.TokenNew
-	otpCur := ed.Token
-	if ed.EmailActionType == mail.EmailChangeVerification && ed.TokenNew == "" {
-		// Insecure email-change path only carries a single OTP on the wire (see sendEmail hook branch).
-		otpNew = ed.Token
-		otpCur = ed.Token
-	}
-
-	params := sendEmailParams{
-		emailActionType: ed.EmailActionType,
-		otp:             otpCur,
-		otpNew:          otpNew,
-		oldEmail:        ed.OldEmail,
-		oldPhone:        ed.OldPhone,
-		provider:        ed.Provider,
-		factorType:      ed.FactorType,
-	}
-
-	return a.deliverTemplatedEmailSwitch(ctx, r2, in.User, ed.RedirectTo, externalURL, otpCur, params)
 }

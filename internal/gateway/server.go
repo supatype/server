@@ -76,6 +76,9 @@ func New(ctx context.Context) (http.Handler, func(), error) {
 // served on SUPATYPE_APP_ADDR. The handler is nil when no app address is set. Its syncer runs until ctx
 // ends, and drain waits for it.
 func NewWithApp(ctx context.Context) (http.Handler, http.Handler, func(), error) {
+	// Taken before the directory is read, so that a change made before the reloader
+	// is watching is not lost.
+	baseline := reloader.TakeBaseline(ctx, WatchDir)
 	if err := conf.LoadEnvFiles(ConfigFile, WatchDir); err != nil {
 		var dirErr *conf.DirectoryError
 		if !errors.As(err, &dirErr) {
@@ -361,10 +364,8 @@ func NewWithApp(ctx context.Context) (http.Handler, http.Handler, func(), error)
 		return pc
 	}
 
-	var sendEmailHook http.Handler
-	if authCfg.Hook.SendEmail.Enabled && len(authCfg.Hook.SendEmail.HTTPHookSecrets) > 0 {
-		sendEmailHook = newSendEmailHookReceiver(ah, authCfg.Hook.SendEmail.HTTPHookSecrets)
-	}
+	// Always mounted: it reads the live settings and answers 404 while the hook is off.
+	sendEmailHook := newSendEmailHookReceiver(ah)
 
 	// The CORS policy: the site URL and what is configured, and a list saved from Studio kept in the
 	// auth schema on the auth service's own connection, so every replica and every restart read the
@@ -438,6 +439,7 @@ func NewWithApp(ctx context.Context) (http.Handler, http.Handler, func(), error)
 			}
 
 			rl := reloader.NewReloader(rc, WatchDir)
+			rl.Since(baseline)
 			if err = rl.Watch(ctx, reload.Apply); err != nil {
 				le.WithError(err).Error("authCfg reloader is exiting")
 			}

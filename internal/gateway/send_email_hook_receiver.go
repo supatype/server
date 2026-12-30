@@ -28,61 +28,84 @@ import (
 
 const sendEmailHookMaxBody = 200 * 1024
 
-// sendEmailDeliverer is as much of the auth service as this receiver uses: it
-// templates the mail and sends it, the same path a direct send takes.
+// sendEmailDeliverer is as much of the auth service as this receiver uses: its
+// current hook settings, and templating and sending the mail, the same path a
+// direct send takes.
 type sendEmailDeliverer interface {
+	SendEmailHook() conf.ExtensibilityPointConfiguration
 	DeliverInboundSendEmailHook(r *http.Request, in *v0hooks.SendEmailInput) error
 }
 
-func newSendEmailHookReceiver(ah *reloader.AtomicHandler, secrets conf.HTTPHookSecrets) http.Handler {
+// newSendEmailHookReceiver serves the auth service ah holds at the time of each
+// request, so a reload that turns the hook on or off, or changes its secrets,
+// applies to the next delivery.
+func newSendEmailHookReceiver(ah *reloader.AtomicHandler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost {
-			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-			return
-		}
-
-		raw, err := io.ReadAll(io.LimitReader(r.Body, sendEmailHookMaxBody+1))
-		if err != nil {
-			http.Error(w, "bad request", http.StatusBadRequest)
-			return
-		}
-		if len(raw) > sendEmailHookMaxBody {
-			http.Error(w, "payload too large", http.StatusRequestEntityTooLarge)
-			return
-		}
-
-		if err := verifySendEmailHookSignature(raw, r.Header, secrets); err != nil {
-			logrus.WithError(err).Warn("send-email hook: signature verification failed")
-			http.Error(w, "unauthorized", http.StatusUnauthorized)
-			return
-		}
-
-		var in v0hooks.SendEmailInput
-		if err := json.Unmarshal(raw, &in); err != nil {
-			http.Error(w, "invalid json", http.StatusBadRequest)
-			return
-		}
-
 		a, ok := ah.LoadHandler().(sendEmailDeliverer)
 		if !ok {
 			logrus.Error("send-email hook: the served handler cannot deliver mail")
 			http.Error(w, "misconfigured server", http.StatusInternalServerError)
 			return
 		}
-
-		if err := a.DeliverInboundSendEmailHook(r, &in); err != nil {
-			var herr *apierrors.HTTPError
-			if errors.As(err, &herr) {
-				http.Error(w, herr.Message, herr.HTTPStatus)
-				return
-			}
-			logrus.WithError(err).Error("send-email hook: delivery failed")
-			http.Error(w, "internal error", http.StatusInternalServerError)
+		hook := a.SendEmailHook()
+		if !hook.Enabled || len(hook.HTTPHookSecrets) == 0 {
+			http.NotFound(w, r)
 			return
 		}
-
+		in, ok := readSendEmailHook(w, r, hook.HTTPHookSecrets)
+		if !ok {
+			return
+		}
+		if err := a.DeliverInboundSendEmailHook(r, in); err != nil {
+			writeSendEmailHookError(w, err)
+			return
+		}
 		w.WriteHeader(http.StatusNoContent)
 	})
+}
+
+// readSendEmailHook returns the signed payload of r. When it cannot, it has
+// already answered the request.
+func readSendEmailHook(w http.ResponseWriter, r *http.Request, secrets conf.HTTPHookSecrets) (*v0hooks.SendEmailInput, bool) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return nil, false
+	}
+
+	raw, err := io.ReadAll(io.LimitReader(r.Body, sendEmailHookMaxBody+1))
+	if err != nil {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return nil, false
+	}
+	if len(raw) > sendEmailHookMaxBody {
+		http.Error(w, "payload too large", http.StatusRequestEntityTooLarge)
+		return nil, false
+	}
+
+	if err := verifySendEmailHookSignature(raw, r.Header, secrets); err != nil {
+		logrus.WithError(err).Warn("send-email hook: signature verification failed")
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return nil, false
+	}
+
+	var in v0hooks.SendEmailInput
+	if err := json.Unmarshal(raw, &in); err != nil {
+		http.Error(w, "invalid json", http.StatusBadRequest)
+		return nil, false
+	}
+	return &in, true
+}
+
+// writeSendEmailHookError passes on the auth service's own refusals and keeps
+// everything else to the log.
+func writeSendEmailHookError(w http.ResponseWriter, err error) {
+	var herr *apierrors.HTTPError
+	if errors.As(err, &herr) {
+		http.Error(w, herr.Message, herr.HTTPStatus)
+		return
+	}
+	logrus.WithError(err).Error("send-email hook: delivery failed")
+	http.Error(w, "internal error", http.StatusInternalServerError)
 }
 
 func verifySendEmailHookSignature(payload []byte, headers http.Header, secrets conf.HTTPHookSecrets) error {
@@ -91,7 +114,9 @@ func verifySendEmailHookSignature(payload []byte, headers http.Header, secrets c
 	}
 	var lastErr error
 	for _, s := range secrets {
-		if !strings.HasPrefix(s, "v1,") {
+		// Checked here whatever the hook URI: startup only checks the secrets of an
+		// HTTP hook, and a secret with no key would accept anybody's signature.
+		if !conf.IsSymmetricHookSecret(s) {
 			lastErr = errors.New("invalid secret format")
 			continue
 		}
@@ -107,7 +132,6 @@ func verifySendEmailHookSignature(payload []byte, headers http.Header, secrets c
 		}
 		lastErr = verr
 	}
-	// Every iteration either returned or recorded why it could not, so by here
-	// there is always something to say.
+	// There is at least one secret, and each one either returned or set this.
 	return lastErr
 }

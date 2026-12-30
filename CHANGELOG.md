@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.36.1](https://github.com/supatype/server/compare/v2.36.0...v2.36.1) (2026-12-30)
+
+
+### Bug Fixes
+
+* **mcp:** drop expired cache entries, and size the Go heap to the container ([#285](https://github.com/supatype/server/issues/285)) ([7713cab](https://github.com/supatype/server/commit/7713cab589e78fcf9bc8276f01635570e57c1d91))
+
 ## [2.36.0](https://github.com/supatype/server/compare/v2.35.1...v2.36.0) (2026-12-29)
 
 

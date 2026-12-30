@@ -86,7 +86,7 @@ func (h *hookHandler) serveCreate(w http.ResponseWriter, req *http.Request, kind
 		refuseUnreadable(w, log, "create arguments", err)
 		return
 	}
-	body, ok := readBody(w, req, h.maxBody, log)
+	body, ok := h.admittedBody(w, req, log)
 	if !ok {
 		return
 	}

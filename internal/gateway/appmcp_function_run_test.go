@@ -3,7 +3,6 @@ package gateway
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"maps"
@@ -208,6 +207,7 @@ func TestOnlyATokenTheGatewayMadeForAFunctionPutsARequestInTheLine(t *testing.T)
 	}{
 		"a function's token":                   {functionToken(t, "user-1", time.Now()), true},
 		"one that has just expired":            {functionToken(t, "user-1", time.Now().Add(-70*time.Second)), true},
+		"one that expired long ago":            {functionToken(t, "user-1", time.Now().Add(-125*time.Second)), false},
 		"a user's own token":                   {signedWith(t, testJWTSecret, nil), false},
 		"a user's token that claims to be one": {signedWith(t, "another-secret-of-somebody-else-entirely", tool), false},
 		"the service role key":                 {"service-role-key", false},
@@ -295,10 +295,7 @@ func (s *lineStack) sendRaw(t *testing.T, token string, length int, sent []byte)
 
 func assertRoomIsFree(t *testing.T, room waitingRoom) {
 	t.Helper()
-	if !room.TryAcquire(room.size) {
-		t.Error("some of the room for bodies is still taken")
-		return
-	}
+	eventually(t, "the room for bodies is free", func() bool { return room.TryAcquire(room.size) })
 	room.Release(room.size)
 }
 
@@ -332,33 +329,42 @@ func TestOnlySoManyLargeBodiesOfFunctionsWait(t *testing.T) {
 	assertEmpty(t, l)
 }
 
+// The body of a write with no hook has not been read when it is refused.
 func TestARefusalOfAFunctionsWriteIsWholeAndSaysWhetherAHookRan(t *testing.T) {
-	for event, ran := range map[string]bool{"beforeChange": true, "afterChange": false} {
-		s := newLineStackOf(t, hookedManifest(event), 1, 0)
+	for name, m := range map[string]*proxy.RouteManifest{
+		"no hook": lineManifest(), "a before hook": hookedManifest("beforeChange"), "an after hook": hookedManifest("afterChange"),
+	} {
+		s := newLineStackOf(t, m, 1, 0)
 		s.runsFunctions(func(string, string) error { return nil })
 		l := s.mcp.line.rest
 		l.maxWait = 20 * time.Millisecond
 		empty := fill(t, l)
-		body := taskOf(900 << 10)
-		req, _ := http.NewRequest(http.MethodPost, s.gateway.URL+"/rest/v1/task", bytes.NewReader(body))
-		req.Header.Set("Authorization", "Bearer "+functionToken(t, "user-a", time.Now()))
-		resp, err := http.DefaultClient.Do(req)
-		if err != nil {
-			t.Fatal(err)
+		err := s.request(http.MethodPost, "/rest/v1/task", functionToken(t, "user-a", time.Now()), string(taskOf(900<<10)))
+		if err == nil {
+			t.Fatalf("%s: the write was not refused", name)
 		}
-		var got struct {
-			Reason  string `json:"reason"`
-			HookRan bool   `json:"before_hook_ran"`
-			Message string `json:"message"`
-		}
-		err = json.NewDecoder(resp.Body).Decode(&got)
-		_ = resp.Body.Close()
-		if err != nil || resp.StatusCode != http.StatusTooManyRequests || got.Reason != "wait_expired" || got.HookRan != ran || strings.Contains(got.Message, "before hook") != ran {
-			t.Errorf("%s: %d %+v %v", event, resp.StatusCode, got, err)
+		_, answer, _ := strings.Cut(err.Error(), " 429 ")
+		body, ran := bodyOf([]byte(answer)), name == "a before hook"
+		message, _ := body["message"].(string)
+		if body["reason"] != "wait_expired" || (body["before_hook_ran"] == true) != ran || strings.Contains(message, "before hook") != ran {
+			t.Errorf("%s: %v", name, err)
 		}
 		empty()
 		assertEmpty(t, l)
 	}
+}
+
+func TestABodyOfUnknownLengthCountsForTheMostItMayWeigh(t *testing.T) {
+	r := newLineRig(t, lineManifest())
+	r.mcp.functionBodies = newWaitingRoom(2 * maxAppBody)
+	req := httptest.NewRequest(http.MethodPost, "/rest/v1/task", nil)
+	req.ContentLength = -1
+	f := &functionRun{app: r.mcp}
+	if !f.holdBody(httptest.NewRecorder(), req) || r.mcp.functionBodies.TryAcquire(maxAppBody+1) {
+		t.Error("it did not take the room of the largest body")
+	}
+	f.giveBack()
+	assertRoomIsFree(t, r.mcp.functionBodies)
 }
 
 // A body that never comes would otherwise hold a turn for as long as its connection stands.
@@ -371,6 +377,22 @@ func TestAFunctionThatStopsSendingLosesItsTurn(t *testing.T) {
 	eventually(t, "it has its turn", func() bool { return running() == 1 })
 	eventually(t, "the turn is given back", func() bool { return running() == 0 })
 	assertEmpty(t, l)
+}
+
+// Nor may it hold the room that others need for a body to show a hook.
+func TestAFunctionThatStopsSendingToAHookGivesTheRoomBack(t *testing.T) {
+	s := newLineStackOf(t, hookedManifest("beforeChange"), 1, 0)
+	s.mcp.line.rest.maxAnswer = 300 * time.Millisecond
+	room := s.mcp.functionBodies
+	s.sendRaw(t, functionToken(t, "user-a", time.Now()), 1<<20, []byte(`{"title":`))
+	eventually(t, "it has its room", func() bool {
+		free := room.TryAcquire(room.size)
+		if free {
+			room.Release(room.size)
+		}
+		return !free
+	})
+	assertRoomIsFree(t, room)
 }
 
 func TestAPanicUnderAFunctionsRequestGivesEverythingBack(t *testing.T) {
@@ -497,5 +519,79 @@ func TestAFunctionsRequestWaitsNoLongerThanAnyOther(t *testing.T) {
 	body := bodyOf(rec.Body.Bytes())
 	if rec.Code != http.StatusTooManyRequests || body["error"] != proxy.CodeTooManyCalls || body["lane"] != "data" || rec.Header().Get("Retry-After") == "" {
 		t.Errorf("%d %v %v", rec.Code, rec.Header(), body)
+	}
+}
+
+// A body that was read, to show it to a hook or to check a query, is on the heap for as long as it waits, so
+// it counts for all it weighs, and it does before the hook runs.
+func TestE2EABodyThatIsReadCountsForAllItWeighs(t *testing.T) {
+	const big = 1000 << 10
+	for name, c := range map[string]struct{ path, body string }{
+		"shown to a hook": {"/rest/v1/task", string(taskOf(big))},
+		"a GraphQL query": {"/graphql/v1", `{"query":"{ a }","variables":{"v":"` + strings.Repeat("x", big) + `"}}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newLineStackOf(t, hookedManifest("beforeChange"), 1, 0, func(c *config.Config) { c.GraphQLURL = c.PostgRESTURL })
+			var hooks atomic.Int64
+			s.runsFunctions(func(string, string) error { hooks.Add(1); return nil })
+			s.mcp.functionBodies = newWaitingRoom(5 << 19)
+			l, done := s.mcp.line.rest, make(chan error, 1)
+			empty, token := fill(t, l), functionToken(t, "user-a", time.Now())
+			go func() { done <- atOnce(2, func() error { return s.request(http.MethodPost, c.path, token, c.body) }) }()
+			eventually(t, "two wait", func() bool { return l.waitingOfFunctions() == 2 })
+			ran := hooks.Load()
+			err := s.request(http.MethodPost, c.path, token, c.body)
+			if err == nil || !strings.Contains(err.Error(), `"reason":"bodies"`) || hooks.Load() != ran {
+				t.Errorf("the third: %v after %d more hooks, want it refused for its body before any", err, hooks.Load()-ran)
+			}
+			empty()
+			if err := <-done; err != nil {
+				t.Error(err)
+			}
+			assertRoomIsFree(t, s.mcp.functionBodies)
+			assertEmpty(t, l)
+		})
+	}
+}
+
+// per_user_in_flight is how many calls an agent may have. What one of them reads in parallel is its own.
+func TestE2EAProjectsCapsAreForCallsNotForWhatAFunctionAsks(t *testing.T) {
+	m := toolManifest()
+	m.MCPApp.Limits = &proxy.AppMCPLimits{PerUserInFlight: 2, PerProjectInFlight: 2}
+	s := newLineStackOf(t, m, 1, 0)
+	s.rest.held["user-a"] = true
+	token := functionToken(t, "user-a", time.Now())
+	done := make(chan error, 1)
+	go func() {
+		done <- atOnce(20, func() error { return s.request(http.MethodGet, "/rest/v1/task", token, "") })
+	}()
+	eventually(t, "the function reads as much as one user may", func() bool { return s.rest.count("user-a") == 7 })
+	s.rest.release()
+	if err := <-done; err != nil {
+		t.Error(err)
+	}
+}
+
+// The caps of a project hold for its calls whatever its functions ask for meanwhile, and in either order.
+func TestTheCapsOfCallsAndOfFunctionsDoNotMix(t *testing.T) {
+	l, caps := testLane(8), projectCaps{perUser: 2, perProject: 3}
+	join := func(sub string, ofFunction bool, n int) (running int) {
+		for range n {
+			ask := caps
+			if ofFunction {
+				ask = projectCaps{}
+			}
+			w, _, ref := l.join(visitor{sub: sub, ofFunction: ofFunction}, ask)
+			if ref != nil {
+				t.Fatalf("%s: %+v", sub, ref)
+			}
+			if w.state == hasTurn {
+				running++
+			}
+		}
+		return running
+	}
+	if a, f, b, c := join("a", false, 3), join("a", true, 3), join("b", false, 2), join("c", true, 3); a != 2 || f != 3 || b != 1 || c != 2 {
+		t.Errorf("%d and %d calls and %d and %d requests of functions run, want 2 and 1, 3 and 2", a, b, f, c)
 	}
 }

@@ -28,9 +28,19 @@ func (l *lane) counts() (running, waiting, users, turns int) {
 
 func (l *lane) waitingNow() int { _, waiting, _, _ := l.counts(); return waiting }
 
+// assertEmpty checks that nothing is left in the lane. A client has its answer a moment before the turn is
+// given back, so it allows for that.
 func assertEmpty(t *testing.T, l *lane) {
 	t.Helper()
-	if running, waiting, users, turns := l.counts(); running+waiting+users+turns != 0 {
+	left := func() int {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		return l.running + l.calls + l.waiting + len(l.users) + len(l.turns)
+	}
+	for end := time.Now().Add(time.Second); left() != 0 && time.Now().Before(end); time.Sleep(time.Millisecond) {
+	}
+	if left() != 0 {
+		running, waiting, users, turns := l.counts()
 		t.Errorf("left behind: %d running, %d waiting, %d users, %d turns", running, waiting, users, turns)
 	}
 }
@@ -300,4 +310,30 @@ func TestACallPushedOutOfAFullLineNeverRuns(t *testing.T) {
 		t.Error("no call was refused for a full line, so this proves nothing")
 	}
 	assertEmpty(t, l)
+}
+
+// What noPlace says beforehand is what joining the line then says, in every state of the lane.
+func TestNoPlaceAgreesWithTheLine(t *testing.T) {
+	said := map[string]int{}
+	for round := range 300 {
+		l := testLane(1+round%4, func(c *laneConfig) { c.perUser, c.waitingPerUser, c.maxWaiting = 2, 2, 3 })
+		caps := projectCaps{perUser: round % 3, perProject: round % 5}
+		for range 25 {
+			v := visitor{sub: fmt.Sprintf("u%d", upTo(5)), ofFunction: upTo(3) == 0}
+			before := l.noPlace(v.sub, caps)
+			_, _, ref := l.join(v, caps)
+			if v.ofFunction {
+				continue
+			}
+			if (before == nil) != (ref == nil) || ref != nil && *before != *ref {
+				t.Fatalf("round %d: noPlace says %+v and the line %+v", round, before, ref)
+			}
+			if ref != nil {
+				said[ref.reason]++
+			}
+		}
+	}
+	if said[laneFull] == 0 || said[laneUserFull] == 0 {
+		t.Errorf("refusals seen: %v, want both kinds", said)
+	}
 }

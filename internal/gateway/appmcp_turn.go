@@ -60,16 +60,19 @@ func (a *appMCP) inTurn(w http.ResponseWriter, r *http.Request, ask turnAsk, run
 	if turn.waited && ask.again != nil && !ask.again() {
 		return
 	}
-	run(&timedAnswer{ResponseWriter: w, limit: ask.lane.maxAnswer}, r.WithContext(context.WithoutCancel(r.Context())))
+	answer := &timedAnswer{ResponseWriter: w, limit: ask.lane.maxAnswer}
+	run(answer, r.WithContext(context.WithoutCancel(r.Context())))
+	answer.end(r)
 }
 
 // timedAnswer gives the client so long to take an answer, from when it starts. A client that stops reading
-// would otherwise hold the call in a write, and its turn with it, for ever. The HTTP server takes the limit off
-// again before the connection's next request.
+// would otherwise hold the call in a write, and its turn with it, for ever.
 type timedAnswer struct {
 	http.ResponseWriter
 	limit   time.Duration
 	started bool
+	// whole is true when the client has all of the answer once it is sent: it states its length or has no body.
+	whole bool
 }
 
 // Unwrap lets http.ResponseController reach the writer underneath.
@@ -84,12 +87,33 @@ func (t *timedAnswer) start() {
 
 func (t *timedAnswer) WriteHeader(status int) {
 	t.start()
+	t.whole = status == http.StatusNoContent || t.Header().Get("Content-Length") != ""
 	t.ResponseWriter.WriteHeader(status)
 }
 
 func (t *timedAnswer) Write(p []byte) (int, error) {
 	t.start()
 	return t.ResponseWriter.Write(p)
+}
+
+// end sends the answer and takes the limit off, for what may still follow in the request: an after hook runs
+// once the turn is given back, for up to 30 seconds. The server's own limit on writing applies again, from now.
+//
+// Only an answer the client then has all of is sent here. Any other ends with the request, and one the
+// gateway wrote itself has its length worked out there.
+func (t *timedAnswer) end(r *http.Request) {
+	if !t.started {
+		return
+	}
+	conn := http.NewResponseController(t.ResponseWriter)
+	if t.whole {
+		_ = conn.Flush() // a client that has gone does not read it
+	}
+	var limit time.Time
+	if srv, ok := r.Context().Value(http.ServerContextKey).(*http.Server); ok && srv.WriteTimeout > 0 {
+		limit = time.Now().Add(srv.WriteTimeout)
+	}
+	_ = conn.SetWriteDeadline(limit)
 }
 
 // waitAllowed is how long r's MCP says it may wait (proxy.AppMCPLineWaitHeader). The lane holds it to its
@@ -165,6 +189,24 @@ func noteBeforeHook(r *http.Request) {
 	if f := functionRunOf(r); f != nil {
 		f.hooked = true
 	}
+}
+
+// admitBody judges a request to the project's API before its body is read and a hook runs for it. A write the
+// line has no place for is refused here, and not after its hook. It answers the refusal itself, and is false
+// then. Any other request goes straight through.
+func admitBody(w http.ResponseWriter, r *http.Request) bool {
+	if f := functionRunOf(r); f != nil {
+		return f.holdBody(w, r)
+	}
+	d := waitingDataOf(r)
+	if d == nil {
+		return true
+	}
+	ref := d.app.line.rest.noPlace(d.caller.sub, d.app.projectCaps(r))
+	if ref != nil {
+		writeLaneRefusal(w, d.app.line.rest, ref, false)
+	}
+	return ref == nil
 }
 
 // dataInTurn puts an app MCP call, and what a function asks for while it serves one, in the line for

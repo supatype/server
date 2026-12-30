@@ -281,7 +281,7 @@ func buildGraphQL(d *Deps) http.Handler {
 			return
 		}
 		limits := d.graphQLLimits(req)
-		if !checkGraphQLRequest(w, req, limits) {
+		if !admitBody(w, req) || !checkGraphQLRequest(w, req, limits) {
 			return
 		}
 		dataInTurn(upstreamProxy(u, readOnlyRefusal, graphQLRowCap(limits.MaxRows))).ServeHTTP(w, rewriteToGraphQLRPC(req))
@@ -577,6 +577,7 @@ func newHookOptions(d *Deps) modelhooks.Options {
 		Callback:     d.HookCallback,
 		AfterRows:    newAfterRows(d),
 		BeforeCalled: noteBeforeHook,
+		Admit:        admitBody,
 		Drafts: modelhooks.NewPostgRESTDrafts(
 			func(req *http.Request) string { return PostgRESTUpstream(d.ManifestFor(req), d.Config) },
 			d.RestSchema,

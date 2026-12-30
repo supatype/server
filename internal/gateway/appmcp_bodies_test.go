@@ -159,7 +159,7 @@ func TestWhatACallIsToldWhenItsBodyIsNotTakenIn(t *testing.T) {
 		bodybudget.Abandoned: {statusClientClosed, "abandoned"},
 	} {
 		rec := httptest.NewRecorder()
-		writeBodyRefusal(rec, &bodybudget.Refusal{Reason: reason, Limit: 32}, false)
+		writeBodyRefusal(rec, &bodybudget.Refusal{Reason: reason, Limit: 32})
 		if rec.Code != want.status || !strings.Contains(rec.Body.String(), want.text) {
 			t.Errorf("reason %d: %d %s", reason, rec.Code, rec.Body)
 		}

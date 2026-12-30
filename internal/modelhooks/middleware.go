@@ -76,6 +76,9 @@ type Options struct {
 	// BeforeCalled is told that a before hook is about to be called for req. Optional: whoever refuses the
 	// write later on must be able to say that the hook ran.
 	BeforeCalled func(req *http.Request)
+	// Admit judges a request before its body is read into memory for a hook or a validator. Optional: it
+	// answers a refusal itself, and is false then.
+	Admit func(w http.ResponseWriter, req *http.Request) bool
 }
 
 type payload struct {
@@ -146,7 +149,7 @@ func (h *hookHandler) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 
-	body, ok := readBody(w, req, h.maxBody, log)
+	body, ok := h.admittedBody(w, req, log)
 	if !ok {
 		return
 	}
@@ -232,6 +235,14 @@ func declaredFor(req *http.Request, hooks HooksFunc, validators ValidatorsFunc) 
 		fields = validators(req)
 	}
 	return declared, fields
+}
+
+// admittedBody is readBody for a request that Admit lets through.
+func (h *hookHandler) admittedBody(w http.ResponseWriter, req *http.Request, log *logrus.Entry) ([]byte, bool) {
+	if h.opts.Admit != nil && !h.opts.Admit(w, req) {
+		return nil, false
+	}
+	return readBody(w, req, h.maxBody, log)
 }
 
 // readBody buffers the request body under the cap.

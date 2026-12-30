@@ -84,9 +84,9 @@ func laneMessage(ref *laneRefusal) string {
 }
 
 // writeBodyRefusal answers a call there was no room for: its body, or what that body takes once it is taken
-// apart. The call has not run, but for its before hook when hookRan says so.
-func writeBodyRefusal(w http.ResponseWriter, ref *bodybudget.Refusal, hookRan bool) {
-	body, retry := noTurn{Reason: reasonBodies, Limit: ref.Limit, BeforeHookRan: hookRan}, retryAfterBusy
+// apart. The call has not run.
+func writeBodyRefusal(w http.ResponseWriter, ref *bodybudget.Refusal) {
+	body, retry := noTurn{Reason: reasonBodies, Limit: ref.Limit}, retryAfterBusy
 	kib := ref.Limit >> 10
 	switch ref.Reason {
 	case bodybudget.Abandoned:

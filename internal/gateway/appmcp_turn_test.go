@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -442,4 +443,120 @@ func TestACallerThatHasAlreadyGoneIsGivenNoTurn(t *testing.T) {
 		t.Errorf("turn %v, refusal %+v", turn, ref)
 	}
 	assertEmpty(t, l)
+}
+
+// slowHook makes the hook of a write take d, and PostgREST answer 201 with or without a stated length, or 204.
+func (s *lineStack) slowHook(d time.Duration, status int, stated bool) {
+	s.functions.delay = d
+	s.rest.srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.ReadAll(r.Body)
+		if status == http.StatusNoContent {
+			w.WriteHeader(status)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if stated {
+			w.Header().Set("Content-Length", "10")
+		}
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(`[{"id":`))
+		_ = http.NewResponseController(w).Flush()
+		_, _ = w.Write([]byte(`1}]`))
+	})
+}
+
+// create sends an app MCP write of sub's straight to the gateway, and returns the whole answer.
+func (s *lineStack) create(t *testing.T, sub string) (status int, body string) {
+	t.Helper()
+	req, _ := http.NewRequest(http.MethodPost, s.gateway.URL+"/rest/v1/task?select=id", nil)
+	proven(signApp(t, appClaims(withClaim("sub", sub))), testMCPKey, `{"title":"x"}`)(req)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("no answer to the write: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Errorf("the answer was cut short after %q: %v", raw, err)
+	}
+	return resp.StatusCode, string(raw)
+}
+
+// The time a client has for an answer is for the answer. An after hook that ends later than that must not
+// cost it the answer to a write that is committed.
+func TestE2EAnAfterHookThatOutlastsTheAnswersTimeDoesNotCutItShort(t *testing.T) {
+	for name, c := range map[string]struct {
+		status int
+		stated bool
+		body   string
+	}{
+		"a stated length":  {http.StatusCreated, true, `[{"id":1}]`},
+		"no stated length": {http.StatusCreated, false, `[{"id":1}]`},
+		"no body":          {http.StatusNoContent, true, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newLineStackOf(t, hookedManifest("afterChange"), 1, 0)
+			s.mcp.line.rest.maxAnswer = 100 * time.Millisecond
+			s.slowHook(700*time.Millisecond, c.status, c.stated)
+			start := time.Now()
+			if status, body := s.create(t, "user-a"); status != c.status || body != c.body {
+				t.Errorf("answer = %d %q", status, body)
+			}
+			if took := time.Since(start); c.stated && took > 500*time.Millisecond {
+				t.Errorf("the client waited %v, for the hook too", took)
+			}
+			assertEmpty(t, s.mcp.line.rest)
+		})
+	}
+}
+
+// A line with no place left will refuse the write, so its hook must not run first.
+func TestE2EAWriteAFullLineRefusesDoesNotRunItsHook(t *testing.T) {
+	for _, c := range []struct {
+		waiting []string
+		reason  string
+	}{{[]string{"x", "y"}, laneFull}, {[]string{"user-a", "user-a"}, laneUserFull}} {
+		t.Run(c.reason, func(t *testing.T) {
+			s := newLineStackOf(t, hookedManifest("beforeChange"), 1, 0)
+			var hooks atomic.Int64
+			s.runsFunctions(func(string, string) error { hooks.Add(1); return nil })
+			l := s.mcp.line.rest
+			l.maxWaiting, l.perUser, l.waitingPerUser = 2, 1, 1
+			empty := fill(t, l)
+			served, turns := queue(t, l, c.waiting...)
+			status, raw := s.create(t, "user-a")
+			if body := bodyOf([]byte(raw)); status != http.StatusTooManyRequests || body["reason"] != c.reason || body["before_hook_ran"] != nil || hooks.Load() != 0 {
+				t.Errorf("answer = %d %s after %d hooks, want %s before any", status, raw, hooks.Load(), c.reason)
+			}
+			empty()
+			for range c.waiting {
+				<-served
+				(<-turns).leave()
+			}
+			assertEmpty(t, l)
+		})
+	}
+}
+
+// deadlines is a writer that keeps the last limit set on it.
+type deadlines struct {
+	*httptest.ResponseRecorder
+	last time.Time
+}
+
+func (d *deadlines) SetWriteDeadline(at time.Time) error { d.last = at; return nil }
+
+func TestTheServersOwnLimitOnWritingAppliesAgainAfterTheTurn(t *testing.T) {
+	r := newLineRig(t, lineManifest())
+	for _, timeout := range []time.Duration{0, time.Hour} {
+		w := &deadlines{ResponseRecorder: httptest.NewRecorder()}
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		req = req.WithContext(context.WithValue(req.Context(), http.ServerContextKey, &http.Server{WriteTimeout: timeout, ReadHeaderTimeout: time.Second}))
+		r.mcp.inTurn(w, req, turnAsk{lane: r.mcp.line.rest, visitor: visitor{sub: "a"}, wait: time.Second}, func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusOK)
+		})
+		if timeout == 0 && !w.last.IsZero() || timeout > 0 && time.Until(w.last) < 59*time.Minute {
+			t.Errorf("a server that allows %v: the limit is %v", timeout, w.last)
+		}
+	}
 }

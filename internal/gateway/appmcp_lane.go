@@ -58,11 +58,13 @@ type lane struct {
 	laneConfig
 
 	mu sync.Mutex
-	// limit, userLimit and userHeld are size, the running cap of one user and the running and waiting cap
-	// of one user, with the project's own caps applied.
+	// limit, userLimit and userHeld are for calls, with the project's own caps applied: how many run, how many
+	// of one user run, and how many of one user run and wait. What functions ask for is held to size and
+	// fairShare alone.
 	limit, userLimit, userHeld int
-	// running is every call that has a turn. waiting is those in the line that take a place in it.
-	running, waiting int
+	// running is everything that has a turn, and calls is that without what functions ask for. waiting is
+	// those in the line that take a place in it.
+	running, calls, waiting int
 	// users holds only those with a call running or waiting, so memory follows the calls.
 	users map[string]*laneUser
 	// turns are the users with a call waiting, the next to be served first.
@@ -70,8 +72,9 @@ type lane struct {
 }
 
 type laneUser struct {
-	sub     string
-	running int
+	sub string
+	// running and calls are the user's part of the lane's.
+	running, calls int
 	// places is how many of the user's calls, running and waiting, count toward userHeld.
 	places  int
 	waiting []*laneWaiter
@@ -81,8 +84,9 @@ type laneUser struct {
 type visitor struct {
 	sub string
 	// ofFunction is a request made by a function that serves one of the user's calls. It waits its turn like
-	// any other, but takes no place in the line: the call it is part of was let in already, and one refused
-	// halfway leaves that call half done. It neither keeps a call out nor is pushed out by one.
+	// any other, but is not held to the project's caps on calls and takes no place in the line: the call it is
+	// part of was let in already, and one refused halfway leaves that call half done. It neither keeps a call
+	// out nor is pushed out by one.
 	ofFunction bool
 }
 
@@ -127,6 +131,9 @@ func (c laneConfig) capsFor(ask projectCaps) (limit, userLimit, userHeld int) {
 	limit = lowered(c.size, ask.perProject)
 	return limit, lowered(min(perUser, max(1, limit-1)), c.userMax), perUser + c.waitingPerUser
 }
+
+// fairShare is the most one user may have running at once, calls and requests of functions together.
+func (c laneConfig) fairShare() int { return max(1, c.size-1) }
 
 // lowered is n held to ask, when ask is a cap at all.
 func lowered(n, ask int) int {
@@ -198,17 +205,23 @@ func (l *lane) settle(w *laneWaiter, waited time.Duration) *laneRefusal {
 		return &laneRefusal{reason: laneFull, limit: l.maxWaiting}
 	}
 	l.removeLocked(w)
-	if w.user.running >= l.userLimit {
-		return &laneRefusal{reason: laneUserBusy, limit: l.userLimit, waited: waited}
+	limit, userLimit := l.limit, l.userLimit
+	if w.ofFunction {
+		limit, userLimit = l.size, l.fairShare()
 	}
-	return &laneRefusal{reason: laneExpired, limit: l.limit, waited: waited}
+	if w.user.running >= l.fairShare() || !w.ofFunction && w.user.calls >= userLimit {
+		return &laneRefusal{reason: laneUserBusy, limit: userLimit, waited: waited}
+	}
+	return &laneRefusal{reason: laneExpired, limit: limit, waited: waited}
 }
 
 // join puts the call in the line and gives out what turns are free. atOnce is true when one was its own.
 func (l *lane) join(v visitor, ask projectCaps) (w *laneWaiter, atOnce bool, ref *laneRefusal) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.applyLocked(ask)
+	if !v.ofFunction {
+		l.applyLocked(ask)
+	}
 	u := l.users[v.sub]
 	if u == nil {
 		u = &laneUser{sub: v.sub}
@@ -225,6 +238,26 @@ func (l *lane) join(v visitor, ask projectCaps) (w *laneWaiter, atOnce bool, ref
 		return nil, false, &laneRefusal{reason: laneFull, limit: l.maxWaiting}
 	}
 	return w, w.state == hasTurn, nil
+}
+
+// noPlace is why a call of sub would be refused at once if it came now, or nil. It takes no place itself, so a
+// call that is let past may still be refused.
+func (l *lane) noPlace(sub string, ask projectCaps) *laneRefusal {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.applyLocked(ask)
+	u := l.users[sub]
+	if u == nil {
+		u = &laneUser{sub: sub}
+	}
+	if u.places >= l.userHeld {
+		return &laneRefusal{reason: laneUserFull, limit: l.userHeld}
+	}
+	runs := l.running < l.size && l.mayRunLocked(&laneWaiter{user: u})
+	if runs || l.waiting < l.maxWaiting || u.places == 0 && len(l.mostPlacesLocked()) > 1 {
+		return nil
+	}
+	return &laneRefusal{reason: laneFull, limit: l.maxWaiting}
 }
 
 // addLocked puts w at the end of its user's calls.
@@ -245,18 +278,23 @@ func (u *laneUser) placesWaiting() []*laneWaiter {
 	return slices.DeleteFunc(slices.Clone(u.waiting), func(w *laneWaiter) bool { return w.ofFunction })
 }
 
+// mostPlacesLocked is the waiting calls of the user who has the most of them.
+func (l *lane) mostPlacesLocked() (most []*laneWaiter) {
+	for _, u := range l.turns {
+		if theirs := u.placesWaiting(); len(theirs) > len(most) {
+			most = theirs
+		}
+	}
+	return most
+}
+
 // makeRoomLocked finds a place in a full line for the first call of a user who has nothing else in it: the
 // newest call of the user with the most waiting gives up its own.
 func (l *lane) makeRoomLocked(u *laneUser) bool {
 	if u.places > 1 {
 		return false
 	}
-	var most []*laneWaiter
-	for _, other := range l.turns {
-		if theirs := other.placesWaiting(); len(theirs) > len(most) {
-			most = theirs
-		}
-	}
+	most := l.mostPlacesLocked()
 	if len(most) < 2 {
 		return false
 	}
@@ -266,22 +304,44 @@ func (l *lane) makeRoomLocked(u *laneUser) bool {
 	return true
 }
 
+// mayRunLocked reports whether w may have a free turn: the user has a share left and, for a call, the
+// project's caps allow one more.
+func (l *lane) mayRunLocked(w *laneWaiter) bool {
+	u := w.user
+	return u.running < l.fairShare() && (w.ofFunction || l.calls < l.limit && u.calls < l.userLimit)
+}
+
+// nextLocked is whose turn it is, and which of what they have waiting is the first that may run.
+func (l *lane) nextLocked() (user, waiter int) {
+	for i, u := range l.turns {
+		if u.running >= l.fairShare() {
+			continue
+		}
+		if j := slices.IndexFunc(u.waiting, l.mayRunLocked); j >= 0 {
+			return i, j
+		}
+	}
+	return -1, -1
+}
+
 // serveLocked gives every free turn to the next user who may run one more, who then goes to the back.
 func (l *lane) serveLocked() {
-	for l.running < l.limit {
-		i := slices.IndexFunc(l.turns, func(u *laneUser) bool { return u.running < l.userLimit })
+	for l.running < l.size {
+		i, j := l.nextLocked()
 		if i < 0 {
 			return
 		}
 		u := l.turns[i]
-		w := u.waiting[0]
+		w := u.waiting[j]
 		l.turns = slices.Delete(l.turns, i, i+1)
-		u.waiting = slices.Delete(u.waiting, 0, 1)
+		u.waiting = slices.Delete(u.waiting, j, j+1)
 		if len(u.waiting) > 0 {
 			l.turns = append(l.turns, u)
 		}
 		if !w.ofFunction {
 			l.waiting--
+			l.calls++
+			u.calls++
 		}
 		l.running++
 		u.running++
@@ -317,6 +377,8 @@ func (t *laneTurn) leave() {
 		l.running--
 		t.user.running--
 		if !t.ofFunction {
+			l.calls--
+			t.user.calls--
 			t.user.places--
 		}
 		l.serveLocked()

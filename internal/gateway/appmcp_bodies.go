@@ -68,7 +68,7 @@ func (a *appMCP) holdBody(w http.ResponseWriter, r *http.Request) (held *http.Re
 	allowed, start := waitAllowed(r), time.Now()
 	share, refused := a.bodies.Take(r.Context(), bodybudget.Ask{User: token.sub, Length: r.ContentLength, Until: start.Add(allowed)})
 	if refused != nil {
-		bodybudget.Refuse(w, r, func(w http.ResponseWriter) { writeBodyRefusal(w, refused, false) })
+		bodybudget.Refuse(w, r, func(w http.ResponseWriter) { writeBodyRefusal(w, refused) })
 		return nil, nil, false
 	}
 	waited := time.Since(start)
@@ -102,7 +102,7 @@ func readHeld(w http.ResponseWriter, r *http.Request, share *bodybudget.Share) (
 	}
 	start := time.Now()
 	if refused := share.Weigh(r.Context(), held); refused != nil {
-		writeBodyRefusal(w, refused, false)
+		writeBodyRefusal(w, refused)
 		return 0, false
 	}
 	r.Body = mcpproof.NewBody(held)

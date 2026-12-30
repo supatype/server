@@ -11,6 +11,7 @@ import (
 	"github.com/gofrs/uuid"
 	"github.com/pkg/errors"
 	"github.com/supatype/server/internal/auth/storage"
+	"github.com/supatype/server/internal/redirecturi"
 )
 
 // OAuth client type constants
@@ -40,6 +41,16 @@ const (
 // deliberately listed here.
 func IsSelfRegistered(registrationType string) bool {
 	return registrationType != OAuthServerRegistrationManual
+}
+
+// RedirectURIRule is the redirect URI rule for a client registered the given way. A self-registered
+// client introduced itself, so it gets the stricter rule; an administrator's client keeps the general
+// one, which allows private-use schemes for first-party native apps.
+func RedirectURIRule(registrationType string) func(string) error {
+	if IsSelfRegistered(registrationType) {
+		return redirecturi.ValidateSelfRegistered
+	}
+	return redirecturi.Validate
 }
 
 // OAuthServerClient represents an OAuth client application registered with this OAuth server
@@ -133,12 +144,16 @@ func (c *OAuthServerClient) Validate() error {
 	return nil
 }
 
-// GetRedirectURIs returns the redirect URIs as a slice
+// GetRedirectURIs returns the stored redirect URIs that pass the client's rule. Each is judged again
+// on the way out, since a row may be older than the rule.
 func (c *OAuthServerClient) GetRedirectURIs() []string {
 	if c.RedirectURIs == "" {
 		return []string{}
 	}
-	return strings.Split(c.RedirectURIs, ",")
+	rule := RedirectURIRule(c.RegistrationType)
+	return slices.DeleteFunc(strings.Split(c.RedirectURIs, ","), func(uri string) bool {
+		return rule(uri) != nil
+	})
 }
 
 // SetRedirectURIs sets the redirect URIs from a slice

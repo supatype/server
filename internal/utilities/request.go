@@ -12,6 +12,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/supatype/server/internal/conf"
+	"github.com/supatype/server/internal/redirecturi"
 	"github.com/supatype/server/internal/stff"
 )
 
@@ -111,6 +112,11 @@ func IsRedirectURLValid(config *conf.GlobalConfiguration, redirectURL string) bo
 
 	base, berr := url.Parse(config.SiteURL)
 	refurl, rerr := url.Parse(redirectURL)
+
+	// A script or local-content scheme is refused whatever its host or the allow list says
+	if rerr == nil && redirecturi.IsDangerousScheme(refurl.Scheme) {
+		return false
+	}
 
 	// As long as the referrer came from the site, we will redirect back there
 	if berr == nil && rerr == nil && base.Hostname() == refurl.Hostname() {

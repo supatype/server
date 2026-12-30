@@ -265,3 +265,23 @@ func TestIsRedirectURLValidAuthorizationPages(t *tst.T) {
 		})
 	}
 }
+
+func TestIsRedirectURLValidRefusesScriptAndLocalSchemes(t *tst.T) {
+	config := conf.GlobalConfiguration{
+		SiteURL:      "https://app.example.com",
+		URIAllowList: []string{"**"},
+		JWT:          conf.JWTConfiguration{Secret: "testsecret"},
+	}
+	require.NoError(t, config.ApplyDefaults())
+	for _, uri := range []string{
+		"javascript://app.example.com/x",
+		"JavaScript:x",
+		"data:text/html,x",
+		"blob:https://app.example.com/id",
+		"vbscript://app.example.com/x",
+		"file://app.example.com/etc/passwd",
+	} {
+		require.False(t, IsRedirectURLValid(&config, uri), uri)
+	}
+	require.True(t, IsRedirectURLValid(&config, "myapp://callback"))
+}

@@ -124,7 +124,7 @@ type OAuthServerClientRegisterParams struct {
 // validate validates the OAuth client registration parameters
 func (p *OAuthServerClientRegisterParams) validate() error {
 	// Validate redirect URIs (required for registration)
-	if err := validateRedirectURIList(p.RedirectURIs, true, redirectRuleFor(p.RegistrationType)); err != nil {
+	if err := validateRedirectURIList(p.RedirectURIs, true, models.RedirectURIRule(p.RegistrationType)); err != nil {
 		return err
 	}
 
@@ -185,17 +185,6 @@ func (p *OAuthServerClientRegisterParams) validate() error {
 //   - https://tools.ietf.org/html/rfc6819#section-5.1.1
 func validateRedirectURI(uri string) error {
 	return redirecturi.Validate(uri)
-}
-
-// redirectRuleFor is the redirect URI rule for a client registered the given way. A self-registered
-// client (dynamic, or any type other than manual) introduced itself, so it gets the stricter rule; an
-// administrator's client keeps the general one, which allows private-use schemes for first-party
-// native apps.
-func redirectRuleFor(registrationType string) func(string) error {
-	if models.IsSelfRegistered(registrationType) {
-		return redirecturi.ValidateSelfRegistered
-	}
-	return validateRedirectURI
 }
 
 // generateClientSecret generates a secure random client secret

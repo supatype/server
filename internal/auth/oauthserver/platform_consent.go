@@ -118,6 +118,9 @@ func (s *Server) decideForPlatform(tx *storage.Connection, authorizationID strin
 	if err := checkPlatformAuthorization(auth, decision.UserID, time.Now()); err != nil {
 		return "", err
 	}
+	if err := s.checkStoredRedirect(auth); err != nil {
+		return "", err
+	}
 	user, err := findPlatformUser(tx, decision.UserID)
 	if err != nil {
 		return "", err

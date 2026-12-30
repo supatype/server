@@ -442,7 +442,20 @@ func (s *Server) validateAndFindAuthorization(r *http.Request, db *storage.Conne
 		return nil, apierrors.NewBadRequestError(apierrors.ErrorCodeValidationFailed, "authorization request cannot be processed")
 	}
 
+	if err := s.checkStoredRedirect(authorization); err != nil {
+		return nil, err
+	}
+
 	return authorization, nil
+}
+
+// checkStoredRedirect judges an authorization's redirect address again before it is used, since the
+// row may be older than the rule the client is now held to.
+func (s *Server) checkStoredRedirect(authorization *models.OAuthServerAuthorization) error {
+	if authorization.Client == nil || !s.isValidRedirectURI(authorization.Client, authorization.RedirectURI) {
+		return apierrors.NewBadRequestError(apierrors.ErrorCodeValidationFailed, "invalid redirect_uri")
+	}
+	return nil
 }
 
 // validateAuthorizationOwnership checks if the authorization belongs to the authenticated user

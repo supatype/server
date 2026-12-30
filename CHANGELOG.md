@@ -1,5 +1,19 @@
 # Changelog
 
+## [2.37.0](https://github.com/supatype/server/compare/v2.36.1...v2.37.0) (2026-12-30)
+
+
+### Features
+
+* **auth:** lock email wording when the platform says so ([#288](https://github.com/supatype/server/issues/288)) ([81570a3](https://github.com/supatype/server/commit/81570a332378f4b9aebc78258be8bfde42c56e5a))
+* **mcp:** offer the app builder's tools where a deployment asks for them ([#290](https://github.com/supatype/server/issues/290)) ([e5b6d55](https://github.com/supatype/server/commit/e5b6d5591ef5642fa083ff78ffa67e77a6ad2588))
+* **site:** put a Supatype line on hosted sites where the manifest asks ([#289](https://github.com/supatype/server/issues/289)) ([66f10fa](https://github.com/supatype/server/commit/66f10fa308f9504b5ae9244feeb641f42d536e4d))
+
+
+### Bug Fixes
+
+* **oauth:** one redirect URI rule for registration, update and use ([#291](https://github.com/supatype/server/issues/291)) ([1684c29](https://github.com/supatype/server/commit/1684c293c283eaaa252dedd6f493208f7181f52f))
+
 ## [2.36.1](https://github.com/supatype/server/compare/v2.36.0...v2.36.1) (2026-12-30)
 
 

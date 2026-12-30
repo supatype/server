@@ -165,6 +165,8 @@ func (tc *TenantConfig) mergeRoutingInto(m *proxy.RouteManifest) {
 	if tc.FrameAncestors != nil {
 		m.FrameAncestors = slices.Clone(tc.FrameAncestors)
 	}
+	// Through the manifest's own merge, so the flag is copied by one rule.
+	proxy.MergeRouteManifest(m, &proxy.RouteManifest{SiteCredit: tc.SiteCredit})
 	if tc.Site != nil {
 		site := *tc.Site
 		m.Site = &site

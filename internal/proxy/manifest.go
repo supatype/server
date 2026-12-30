@@ -70,6 +70,10 @@ type RouteManifest struct {
 	// ones always allowed (see config.SiteFrameAncestors). Read per request.
 	FrameAncestors []string `json:"frame_ancestors,omitempty"`
 
+	// SiteCredit puts the "Proudly built with Supatype" line on the pages of the hosted static site.
+	// The control plane sets it; nil or false means no line. Read per request.
+	SiteCredit *bool `json:"site_credit,omitempty"`
+
 	// FunctionCORS replaces or hands over CORS for single functions. See FunctionCORSMap. A server from
 	// before it ignores the unknown key and applies the project's list everywhere.
 	FunctionCORS FunctionCORSMap `json:"function_cors,omitempty"`
@@ -373,7 +377,16 @@ func CloneRouteManifest(m *RouteManifest) *RouteManifest {
 	// A copy, so one tenant's reload cannot write into another's.
 	cm.Services = maps.Clone(m.Services)
 	cm.FrameAncestors = slices.Clone(m.FrameAncestors)
+	cm.SiteCredit = cloneBool(m.SiteCredit)
 	return &cm
+}
+
+func cloneBool(b *bool) *bool {
+	if b == nil {
+		return nil
+	}
+	v := *b
+	return &v
 }
 
 // MergeRouteManifest copies non-empty string fields, and the service switches it sets, from overlay onto base (mutates base).
@@ -429,6 +442,9 @@ func MergeRouteManifest(base, overlay *RouteManifest) {
 	// Replaced wholesale, an empty list included: an origin taken off the list must stop framing the site.
 	if overlay.FrameAncestors != nil {
 		base.FrameAncestors = slices.Clone(overlay.FrameAncestors)
+	}
+	if overlay.SiteCredit != nil {
+		base.SiteCredit = cloneBool(overlay.SiteCredit)
 	}
 	if overlay.Site != nil {
 		site := *overlay.Site

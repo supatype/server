@@ -79,7 +79,7 @@ func respondTool(w http.ResponseWriter, a *appMCP, c appCaller, r *http.Request)
 		}
 		return true
 	}
-	a.inTurn(w, r, turnAsk{lane: lane, sub: c.sub, wait: waitLeft(r), again: again}, func(w http.ResponseWriter, r *http.Request) {
+	a.inTurn(w, r, turnAsk{lane: lane, visitor: visitor{sub: c.sub}, wait: waitLeft(r), again: again}, func(w http.ResponseWriter, r *http.Request) {
 		call.req = r
 		a.runTool(w, call)
 	})

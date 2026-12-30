@@ -43,6 +43,9 @@ type noTurn struct {
 
 func (n noTurn) write(w http.ResponseWriter, retry int) {
 	n.Error = proxy.CodeTooManyCalls
+	if n.BeforeHookRan {
+		n.Message += ". " + hookRanText
+	}
 	w.Header().Set("Retry-After", strconv.Itoa(retry))
 	w.Header().Set(proxy.AppMCPLineRefusedHeader, "true")
 	utilities.WriteJSON(w, http.StatusTooManyRequests, n)
@@ -55,9 +58,6 @@ func writeLaneRefusal(w http.ResponseWriter, l *lane, ref *laneRefusal, hookRan 
 		return
 	}
 	body := noTurn{Reason: ref.reason, Lane: l.name, Limit: int64(ref.limit), Message: laneMessage(ref), BeforeHookRan: hookRan}
-	if hookRan {
-		body.Message += ". " + hookRanText
-	}
 	retry := retryAfterBusy
 	if ref.reason == laneUserFull || ref.reason == laneUserBusy {
 		retry = retryAfterOwnCalls
@@ -84,9 +84,9 @@ func laneMessage(ref *laneRefusal) string {
 }
 
 // writeBodyRefusal answers a call there was no room for: its body, or what that body takes once it is taken
-// apart. The call has not run.
-func writeBodyRefusal(w http.ResponseWriter, ref *bodybudget.Refusal) {
-	body, retry := noTurn{Reason: reasonBodies, Limit: ref.Limit}, retryAfterBusy
+// apart. The call has not run, but for its before hook when hookRan says so.
+func writeBodyRefusal(w http.ResponseWriter, ref *bodybudget.Refusal, hookRan bool) {
+	body, retry := noTurn{Reason: reasonBodies, Limit: ref.Limit, BeforeHookRan: hookRan}, retryAfterBusy
 	kib := ref.Limit >> 10
 	switch ref.Reason {
 	case bodybudget.Abandoned:

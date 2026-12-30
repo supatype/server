@@ -237,7 +237,7 @@ func TestAUserWithNothingInFlightFindsAPlaceInAFullLine(t *testing.T) {
 		n   int
 	}{{"a", 23}, {"b", 30}, {"c", 23}, {"d", 24}} {
 		for range u.n {
-			w, _, ref := l.join(u.sub, projectCaps{})
+			w, _, ref := l.join(visitor{sub: u.sub}, projectCaps{})
 			if ref != nil {
 				t.Fatalf("%s refused: %+v", u.sub, ref)
 			}
@@ -246,7 +246,7 @@ func TestAUserWithNothingInFlightFindsAPlaceInAFullLine(t *testing.T) {
 			}
 		}
 	}
-	if _, _, ref := l.join("e", projectCaps{}); ref != nil {
+	if _, _, ref := l.join(visitor{sub: "e"}, projectCaps{}); ref != nil {
 		t.Fatalf("a user with nothing in flight was refused: %+v", ref)
 	}
 	select {
@@ -260,7 +260,7 @@ func TestAUserWithNothingInFlightFindsAPlaceInAFullLine(t *testing.T) {
 	if waiting := l.waitingNow(); waiting != 100 {
 		t.Errorf("%d waiting, want 100", waiting)
 	}
-	if _, _, ref := l.join("e", projectCaps{}); ref == nil || ref.reason != laneFull {
+	if _, _, ref := l.join(visitor{sub: "e"}, projectCaps{}); ref == nil || ref.reason != laneFull {
 		t.Errorf("a second call of the new user = %+v, want project_full", ref)
 	}
 	held.leave()
@@ -420,12 +420,12 @@ func TestACallMadeToGiveUpItsPlaceIsToldTheLineIsFull(t *testing.T) {
 	refused := make(chan *laneRefusal, 2)
 	for i := range 2 {
 		go func() {
-			_, ref := l.enter(t.Context(), "a", projectCaps{}, 200*time.Millisecond)
+			_, ref := l.enter(t.Context(), visitor{sub: "a"}, projectCaps{}, 200*time.Millisecond)
 			refused <- ref
 		}()
 		eventually(t, "it waits", func() bool { return l.waitingNow() == i+1 })
 	}
-	if _, _, ref := l.join("b", projectCaps{}); ref != nil {
+	if _, _, ref := l.join(visitor{sub: "b"}, projectCaps{}); ref != nil {
 		t.Fatalf("a new user was refused: %+v", ref)
 	}
 	if ref := <-refused; ref == nil || ref.reason != laneFull || ref.limit != 2 {
@@ -438,7 +438,7 @@ func TestACallerThatHasAlreadyGoneIsGivenNoTurn(t *testing.T) {
 	l := testLane(1)
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if turn, ref := l.enter(ctx, "a", projectCaps{}, time.Second); turn != nil || ref.reason != laneAbandoned {
+	if turn, ref := l.enter(ctx, visitor{sub: "a"}, projectCaps{}, time.Second); turn != nil || ref.reason != laneAbandoned {
 		t.Errorf("turn %v, refusal %+v", turn, ref)
 	}
 	assertEmpty(t, l)

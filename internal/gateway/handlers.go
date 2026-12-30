@@ -210,7 +210,7 @@ func buildStudioConfig(d *Deps) http.Handler {
 func buildREST(d *Deps) http.Handler {
 	// Outermost, beside the masked-fields header: both describe the schema rather than the
 	// caller, and a refused insert is never cached, so where the cache sits does not matter.
-	return draftinsert.Middleware(d.DraftTables, maskedfields.Middleware(d.MaskedFields,
+	return d.appMCP().markFunctionRuns(draftinsert.Middleware(d.DraftTables, maskedfields.Middleware(d.MaskedFields,
 		restcache.Middleware(
 			restcache.Deps{
 				Store:          d.APIStore,
@@ -226,7 +226,7 @@ func buildREST(d *Deps) http.Handler {
 			},
 			d.Hooks(dataInTurn(restProxyHandler(d))),
 		),
-	))
+	)))
 }
 
 // restProxyHandler forwards to PostgREST, telling it which schema to use and
@@ -265,7 +265,7 @@ func restProxyHandler(d *Deps) http.Handler {
 // so ran every GraphQL query with row security bypassed, whoever sent it.
 func buildGraphQL(d *Deps) http.Handler {
 	readOnlyRefusal := withReadOnlyRefusal(d.Config)
-	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+	return d.appMCP().markFunctionRuns(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		// Asked per request: the route manifest's services.graphql, when it says, else
 		// SUPATYPE_GRAPHQL_DISABLED (serviceswitch).
 		m := d.ManifestFor(req)
@@ -284,8 +284,8 @@ func buildGraphQL(d *Deps) http.Handler {
 		if !checkGraphQLRequest(w, req, limits) {
 			return
 		}
-		upstreamProxy(u, readOnlyRefusal, graphQLRowCap(limits.MaxRows)).ServeHTTP(w, rewriteToGraphQLRPC(req))
-	})
+		dataInTurn(upstreamProxy(u, readOnlyRefusal, graphQLRowCap(limits.MaxRows))).ServeHTTP(w, rewriteToGraphQLRPC(req))
+	}))
 }
 
 // graphQLUnavailable answers /graphql/v1 where GraphQL is off: switched off by the project

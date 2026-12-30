@@ -291,6 +291,7 @@ func TestE2ETheNormalAPIIsNotSlowedByABusyAppMCP(t *testing.T) {
 	waits := []func() []string{burst(s.client(t, 0, "user-a"), "task_list", 30), burst(s.client(t, 0, "user-b"), "task_list", 30)}
 	eventually(t, "the app MCP is at its most", func() bool { return s.rest.count("user-a")+s.rest.count("user-b") == 8 })
 	token := signUser(t, "app-user")
+	// The app MCP keeps its turns throughout, so a read that needed one would wait the full 5 seconds.
 	for range 20 {
 		start := time.Now()
 		req, _ := http.NewRequest(http.MethodGet, s.gateway.URL+"/rest/v1/task", nil)
@@ -300,7 +301,7 @@ func TestE2ETheNormalAPIIsNotSlowedByABusyAppMCP(t *testing.T) {
 			t.Fatal(err)
 		}
 		_ = resp.Body.Close()
-		if took := time.Since(start); resp.StatusCode != http.StatusOK || took > 500*time.Millisecond {
+		if took := time.Since(start); resp.StatusCode != http.StatusOK || took > 4*time.Second {
 			t.Errorf("a normal read: %d after %v", resp.StatusCode, took)
 		}
 	}

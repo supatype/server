@@ -7,9 +7,8 @@ import (
 
 // Where an app MCP call waits its turn. A call goes in once it has passed every check that can refuse it
 // (the proof, the token, its session, what the developer exposed, the arguments) and before anything is
-// run for it, but for the hook that runs before a write to PostgREST. It makes one trip through one lane and
-// nothing it does needs a second turn: a function it runs calls the project's API with an ordinary user
-// token, which is not an app MCP call.
+// run for it, but for the hook that runs before a write to PostgREST. It makes one trip through one lane.
+// What a function it runs asks of the project's API waits for turns of its own (appmcp_function_run.go).
 //
 // Nothing else is in the line. The app MCP's short routes (verify, models, key, origins) and the
 // project's own API traffic never come here.

@@ -94,27 +94,28 @@ type appMCP struct {
 	capsTold sync.Map
 	// bodies is the memory the bodies of calls, running and waiting, may take.
 	bodies *bodybudget.Budget
+	// functionBodies is the room for bodies that functions send and that wait for a turn. It is apart from
+	// bodies: a function's own call holds some of that, so waiting for more of it could never end.
+	functionBodies waitingRoom
 }
 
 func newAppMCP(d *Deps) *appMCP {
-	return &appMCP{
-		secret:      d.Config.JWTSecret,
-		verify:      d.Config.JWTSecrets(),
-		wantAud:     d.Config.JWTAud,
-		issuer:      d.MCPIssuer,
-		anonKey:     strings.TrimSpace(d.Config.AnonKey),
-		proofKey:    d.Config.MCPGatewayKey.Reveal(),
-		replay:      mcpproof.NewReplayCache(0),
-		origins:     origins.Set(d.MCPHosts, issuerOrigin(d.MCPIssuer)),
-		appOrigins:  customhost.Origins(d.MCPHosts, d.MCPIssuer),
-		manifestFor: d.ManifestFor,
-		restSchema:  d.RestSchema,
-		sessions:    d.Studio.SessionCheck,
-		keys:        d.MCPKeys,
-		switches:    apiconfig.NewLastKnownMCPSwitch(d.MCPSwitch),
-		tenantOf: func(r *http.Request) string {
-			return restcache.TenantRef(r, d.Config.ManagedProjectRef, d.Config.VerifiesTenantHeader())
-		},
+	return (&appMCP{
+		secret:        d.Config.JWTSecret,
+		verify:        d.Config.JWTSecrets(),
+		wantAud:       d.Config.JWTAud,
+		issuer:        d.MCPIssuer,
+		anonKey:       strings.TrimSpace(d.Config.AnonKey),
+		proofKey:      d.Config.MCPGatewayKey.Reveal(),
+		replay:        mcpproof.NewReplayCache(0),
+		origins:       origins.Set(d.MCPHosts, issuerOrigin(d.MCPIssuer)),
+		appOrigins:    customhost.Origins(d.MCPHosts, d.MCPIssuer),
+		manifestFor:   d.ManifestFor,
+		restSchema:    d.RestSchema,
+		sessions:      d.Studio.SessionCheck,
+		keys:          d.MCPKeys,
+		switches:      apiconfig.NewLastKnownMCPSwitch(d.MCPSwitch),
+		tenantOf:      tenantOf(d.Config),
 		keyLimit:      newClientLimiter(keyExchangeBurst, keyExchangeRefill),
 		writes:        d.txExecutor,
 		adminConfig:   newAdminConfigSource(d).read,
@@ -124,8 +125,20 @@ func newAppMCP(d *Deps) *appMCP {
 		inProcessDeno: d.Deno != nil,
 		handlers:      d.Schedules,
 		toolHTTP:      newToolHTTPClient(),
-		line:          newCallLine(d.Config),
-		bodies:        newAppBodies(memlimit.Container()),
+	}).withLimits()
+}
+
+// withLimits sets how many calls run and wait, and how much memory their bodies may take.
+func (a *appMCP) withLimits() *appMCP {
+	a.line = newCallLine(a.cfg)
+	a.bodies = newAppBodies(memlimit.Container())
+	a.functionBodies = newWaitingRoom(a.bodies.Limits().Size)
+	return a
+}
+
+func tenantOf(c *config.Config) func(*http.Request) string {
+	return func(r *http.Request) string {
+		return restcache.TenantRef(r, c.ManagedProjectRef, c.VerifiesTenantHeader())
 	}
 }
 

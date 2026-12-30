@@ -24,9 +24,9 @@ func KeepConn(ctx context.Context, c net.Conn) context.Context {
 	return context.WithValue(ctx, connKey{}, c)
 }
 
-// holdBack stops the receive buffer of the request's connection from growing. A buffer once set keeps its size,
+// HoldBack stops the receive buffer of the request's connection from growing. A buffer once set keeps its size,
 // so the next requests on the connection have it too.
-func holdBack(ctx context.Context) {
+func HoldBack(ctx context.Context) {
 	if c, ok := ctx.Value(connKey{}).(interface{ SetReadBuffer(int) error }); ok {
 		_ = c.SetReadBuffer(unreadBuffer) // a connection that is gone holds nothing
 	}

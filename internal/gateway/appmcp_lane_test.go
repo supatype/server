@@ -37,7 +37,7 @@ func assertEmpty(t *testing.T, l *lane) {
 
 func mustEnter(t *testing.T, l *lane, sub string) *laneTurn {
 	t.Helper()
-	turn, ref := l.enter(t.Context(), sub, projectCaps{}, time.Minute)
+	turn, ref := l.enter(t.Context(), visitor{sub: sub}, projectCaps{}, time.Minute)
 	if ref != nil {
 		t.Fatalf("%s refused: %+v", sub, ref)
 	}
@@ -52,7 +52,7 @@ func queue(t *testing.T, l *lane, subs ...string) (served chan string, turns cha
 	for _, sub := range subs {
 		before := l.waitingNow()
 		go func() {
-			turn, ref := l.enter(context.Background(), sub, projectCaps{}, time.Minute)
+			turn, ref := l.enter(context.Background(), visitor{sub: sub}, projectCaps{}, time.Minute)
 			if ref != nil {
 				served <- fmt.Sprintf("%s refused: %+v", sub, ref)
 				return
@@ -98,7 +98,7 @@ func TestWithinAUserTheFirstCallIsServedFirst(t *testing.T) {
 	held := mustEnter(t, l, "x")
 	var waiters []*laneWaiter
 	for range 4 {
-		w, _, ref := l.join("a", projectCaps{})
+		w, _, ref := l.join(visitor{sub: "a"}, projectCaps{})
 		if ref != nil {
 			t.Fatal(ref)
 		}
@@ -135,14 +135,14 @@ func TestAUserHasThirtyCallsAtMostWhateverTheLanesSize(t *testing.T) {
 	for _, size := range []int{1, 3, 8, 16} {
 		l := testLane(size)
 		for i := range 30 {
-			if _, _, ref := l.join("a", projectCaps{}); ref != nil {
+			if _, _, ref := l.join(visitor{sub: "a"}, projectCaps{}); ref != nil {
 				t.Fatalf("size %d: call %d refused: %+v", size, i+1, ref)
 			}
 		}
-		if _, _, ref := l.join("a", projectCaps{}); ref == nil || *ref != (laneRefusal{reason: laneUserFull, limit: 30}) {
+		if _, _, ref := l.join(visitor{sub: "a"}, projectCaps{}); ref == nil || *ref != (laneRefusal{reason: laneUserFull, limit: 30}) {
 			t.Errorf("size %d: the 31st call = %+v, want user_full at 30", size, ref)
 		}
-		if _, _, ref := l.join("b", projectCaps{}); ref != nil {
+		if _, _, ref := l.join(visitor{sub: "b"}, projectCaps{}); ref != nil {
 			t.Errorf("size %d: another user was refused: %+v", size, ref)
 		}
 	}
@@ -152,7 +152,7 @@ func TestAProjectHoldsSoManyWaitingAndNoMore(t *testing.T) {
 	l := testLane(1, func(c *laneConfig) { c.maxWaiting = 3 })
 	mustEnter(t, l, "x")
 	queue(t, l, "a", "b", "c")
-	if _, _, ref := l.join("d", projectCaps{}); ref == nil || *ref != (laneRefusal{reason: laneFull, limit: 3}) {
+	if _, _, ref := l.join(visitor{sub: "d"}, projectCaps{}); ref == nil || *ref != (laneRefusal{reason: laneFull, limit: 3}) {
 		t.Errorf("the 4th waiting call = %+v, want project_full at 3", ref)
 	}
 	if _, waiting, users, turns := l.counts(); waiting != 3 || users != 4 || turns != 3 {
@@ -163,7 +163,7 @@ func TestAProjectHoldsSoManyWaitingAndNoMore(t *testing.T) {
 func TestACallThatWaitsTooLongIsRefusedAndLeavesTheLine(t *testing.T) {
 	l := testLane(2, func(c *laneConfig) { c.maxWait = 20 * time.Millisecond })
 	one, two := mustEnter(t, l, "a"), mustEnter(t, l, "b")
-	if _, ref := l.enter(t.Context(), "c", projectCaps{}, time.Minute); ref == nil || *ref != (laneRefusal{reason: laneExpired, limit: 2, waited: 20 * time.Millisecond}) {
+	if _, ref := l.enter(t.Context(), visitor{sub: "c"}, projectCaps{}, time.Minute); ref == nil || *ref != (laneRefusal{reason: laneExpired, limit: 2, waited: 20 * time.Millisecond}) {
 		t.Errorf("refusal = %+v, want wait_expired at 2", ref)
 	}
 	one.leave()
@@ -176,7 +176,7 @@ func TestACallerThatGoesAwayLeavesTheLineAtOnce(t *testing.T) {
 	held := mustEnter(t, l, "x")
 	ctx, cancel := context.WithCancel(t.Context())
 	gone := make(chan *laneRefusal)
-	go func() { _, ref := l.enter(ctx, "a", projectCaps{}, time.Minute); gone <- ref }()
+	go func() { _, ref := l.enter(ctx, visitor{sub: "a"}, projectCaps{}, time.Minute); gone <- ref }()
 	eventually(t, "a is waiting", func() bool { return l.waitingNow() == 1 })
 	cancel()
 	if ref := <-gone; ref == nil || ref.reason != laneAbandoned {
@@ -191,7 +191,7 @@ func TestATurnGivenToACallerThatHasGoneIsGivenBack(t *testing.T) {
 	l := testLane(1)
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	w, atOnce, _ := l.join("a", projectCaps{})
+	w, atOnce, _ := l.join(visitor{sub: "a"}, projectCaps{})
 	if !atOnce {
 		t.Fatal("the lane was free")
 	}
@@ -244,7 +244,7 @@ func TestALaneKeepsItsCountUnderEveryKindOfExit(t *testing.T) {
 			defer wg.Done()
 			ctx, cancel := context.WithTimeout(context.Background(), upTo(5000)*time.Microsecond)
 			defer cancel()
-			turn, _ := l.enter(ctx, fmt.Sprintf("u%d", i%7), projectCaps{}, time.Minute)
+			turn, _ := l.enter(ctx, visitor{sub: fmt.Sprintf("u%d", i%7)}, projectCaps{}, time.Minute)
 			if turn == nil {
 				return
 			}
@@ -276,7 +276,7 @@ func TestACallPushedOutOfAFullLineNeverRuns(t *testing.T) {
 				if i%2 == 0 {
 					sub = fmt.Sprintf("new%d-%d", i, n)
 				}
-				turn, ref := l.enter(context.Background(), sub, projectCaps{}, time.Minute)
+				turn, ref := l.enter(context.Background(), visitor{sub: sub}, projectCaps{}, time.Minute)
 				if ref != nil {
 					if ref.reason == laneFull {
 						pushedOut.Add(1)

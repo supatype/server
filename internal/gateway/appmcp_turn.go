@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/supatype/server/internal/bodybudget"
 	"github.com/supatype/server/internal/proxy"
 )
 
@@ -20,14 +21,26 @@ const answerTimeout = 15 * time.Second
 // turnAsk is one call asking for a turn.
 type turnAsk struct {
 	lane *lane
-	sub  string
+	visitor
 	// wait is how long its MCP allows it to wait.
 	wait time.Duration
 	// again repeats the checks the call passed before it waited, on the project as it is now. It answers
-	// the call itself, and is false, when one of them refuses it.
+	// the call itself, and is false, when one of them refuses it. Nil means there are none.
 	again func() bool
 	// hookRan reports whether a hook that runs before the write has been called. Nil means there is none.
 	hookRan func() bool
+	// unread is true when the call's body may still be on its connection.
+	unread bool
+}
+
+// refuse answers a call that got no turn.
+func (k turnAsk) refuse(w http.ResponseWriter, r *http.Request, ref *laneRefusal) {
+	answer := func(w http.ResponseWriter) { writeLaneRefusal(w, k.lane, ref, k.hookRan != nil && k.hookRan()) }
+	if k.unread {
+		bodybudget.Refuse(w, r, answer)
+		return
+	}
+	answer(w)
 }
 
 // inTurn runs a call once it has its turn, or answers why it has none.
@@ -38,13 +51,13 @@ type turnAsk struct {
 // timeout, up to 10 minutes on some plans, and no shorter limit is set here: a turn given back sooner would
 // let one more call in on top of those it still works on. The other paths have a budget of their own.
 func (a *appMCP) inTurn(w http.ResponseWriter, r *http.Request, ask turnAsk, run func(http.ResponseWriter, *http.Request)) {
-	turn, refused := ask.lane.enter(r.Context(), ask.sub, a.projectCaps(r), ask.wait)
+	turn, refused := ask.lane.enter(r.Context(), ask.visitor, a.projectCaps(r), ask.wait)
 	if refused != nil {
-		writeLaneRefusal(w, ask.lane, refused, ask.hookRan != nil && ask.hookRan())
+		ask.refuse(w, r, refused)
 		return
 	}
 	defer turn.leave()
-	if turn.waited && !ask.again() {
+	if turn.waited && ask.again != nil && !ask.again() {
 		return
 	}
 	run(&timedAnswer{ResponseWriter: w, limit: ask.lane.maxAnswer}, r.WithContext(context.WithoutCancel(r.Context())))
@@ -143,25 +156,34 @@ func waitingDataOf(r *http.Request) *waitingData {
 	return d
 }
 
-// noteBeforeHook records that a before hook is being called for an app MCP write.
+// noteBeforeHook records that a before hook is being called for an app MCP write, or for one a function makes
+// for an app MCP call.
 func noteBeforeHook(r *http.Request) {
 	if d := waitingDataOf(r); d != nil {
 		d.hooked = true
 	}
+	if f := functionRunOf(r); f != nil {
+		f.hooked = true
+	}
 }
 
-// dataInTurn puts an app MCP call in the line for PostgREST. It sits inside the hooks and the response
-// cache, so a turn is held for as long as PostgREST works and no longer: not for a slow hook, and not for
-// an answer that was cached. Any other request goes straight through.
+// dataInTurn puts an app MCP call, and what a function asks for while it serves one, in the line for
+// PostgREST. It sits inside the hooks and the response cache, so a turn is held for as long as PostgREST
+// works and no longer: not for a slow hook, and not for an answer that was cached. Any other request goes
+// straight through.
 func dataInTurn(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if f := functionRunOf(r); f != nil {
+			f.inTurn(w, r, next)
+			return
+		}
 		d := waitingDataOf(r)
 		if d == nil {
 			next.ServeHTTP(w, r)
 			return
 		}
 		ask := turnAsk{
-			lane: d.app.line.rest, sub: d.caller.sub, wait: d.wait,
+			lane: d.app.line.rest, visitor: visitor{sub: d.caller.sub}, wait: d.wait,
 			again:   func() bool { return d.again(w) },
 			hookRan: func() bool { return d.hooked },
 		}

@@ -89,7 +89,7 @@ func respondBulk(w http.ResponseWriter, a *appMCP, caller appCaller, r *http.Req
 		}
 		return false
 	}
-	ask := turnAsk{lane: a.line.transactions, sub: caller.sub, wait: waitLeft(r), again: again}
+	ask := turnAsk{lane: a.line.transactions, visitor: visitor{sub: caller.sub}, wait: waitLeft(r), again: again}
 	a.inTurn(w, r, ask, func(w http.ResponseWriter, r *http.Request) { a.runBulk(w, caller, r, call) })
 }
 

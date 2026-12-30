@@ -197,7 +197,7 @@ func entries(body []byte) (n int64) {
 // Drop reads the request's body into to, which keeps what it wants of it, for as long as a body may take to
 // arrive. It reports whether the whole of it came, and was at most bytes long.
 func (b *Budget) Drop(w http.ResponseWriter, r *http.Request, to io.Writer, most int64) bool {
-	holdBack(r.Context())
+	HoldBack(r.Context())
 	_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(b.limits.arrival(most)))
 	n, err := io.Copy(to, io.LimitReader(r.Body, most+1))
 	return err == nil && n <= most
@@ -212,7 +212,7 @@ func (b *Budget) Drop(w http.ResponseWriter, r *http.Request, to io.Writer, most
 // The answer states its length, so it is whole as soon as it is sent. Without one it would end only after
 // the body is dropped, and a proxy that is still sending the body by then (Kong) passes it on cut short.
 func Refuse(w http.ResponseWriter, r *http.Request, refuse func(http.ResponseWriter)) {
-	holdBack(r.Context())
+	HoldBack(r.Context())
 	conn := http.NewResponseController(w)
 	answer := heldAnswer{ResponseWriter: w, status: http.StatusOK}
 	refuse(&answer)

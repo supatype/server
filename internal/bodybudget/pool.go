@@ -122,7 +122,7 @@ func (p *pool) take(ctx context.Context, h hold, until time.Time) *Refusal {
 	if atOnce || ref != nil {
 		return ref
 	}
-	holdBack(ctx)
+	HoldBack(ctx)
 	timer := time.NewTimer(time.Until(until))
 	defer timer.Stop()
 	select {

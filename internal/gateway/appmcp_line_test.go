@@ -199,14 +199,8 @@ func TestTheShortRoutesAndTheProjectsOwnTrafficNeverMeetTheLine(t *testing.T) {
 	for _, l := range []*lane{r.mcp.line.rest, r.mcp.line.functions, r.mcp.line.transactions} {
 		defer fill(t, l)()
 	}
-	app := signApp(t, appClaims())
-	// What a function tool is given to call the project's API with is a user token like any other.
-	user, err := r.mcp.mintToolToken(proxy.AppMCPTool{Name: "summarise_week", Backing: proxy.AppMCPToolBacking{Kind: proxy.ToolBackingFunction}},
-		appCaller{claims: appClaims()})
-	if err != nil {
-		t.Fatal(err)
-	}
-	asUser := func(body string) func(*http.Request) {
+	app, user, function := signApp(t, appClaims()), signUser(t, "user-1"), functionToken(t, "user-1", time.Now())
+	asUser := func(user, body string) func(*http.Request) {
 		return func(req *http.Request) { proven(user, testMCPKey, body)(req); req.Header.Del(mcpproof.Header) }
 	}
 	for _, c := range []struct {
@@ -217,10 +211,12 @@ func TestTheShortRoutesAndTheProjectsOwnTrafficNeverMeetTheLine(t *testing.T) {
 		{"models", "GET", "/app-mcp/models", proven(app, testMCPKey, "")},
 		{"origins", "GET", "/app-mcp/origins", proven("", testMCPKey, "")},
 		{"key", "POST", "/app-mcp/auth/key", proven("", testMCPKey, `{"key":"x"}`)},
-		{"the REST API", "GET", "/rest/v1/task", asUser("")},
-		{"a REST write", "POST", "/rest/v1/task", asUser(`{"title":"x"}`)},
-		{"a function", "POST", "/functions/v1/echo", asUser(`{}`)},
-		{"a user's own nested write", "POST", "/nested/v1/task", asUser(`{}`)},
+		{"the REST API", "GET", "/rest/v1/task", asUser(user, "")},
+		{"a REST write", "POST", "/rest/v1/task", asUser(user, `{"title":"x"}`)},
+		{"GraphQL", "POST", "/graphql/v1", asUser(user, `{"query":"{ a }"}`)},
+		{"a function", "POST", "/functions/v1/echo", asUser(user, `{}`)},
+		{"a function a function calls", "POST", "/functions/v1/echo", asUser(function, `{}`)},
+		{"a user's own nested write", "POST", "/nested/v1/task", asUser(user, `{}`)},
 	} {
 		start := time.Now()
 		rec := r.do(c.method, c.target, c.with)

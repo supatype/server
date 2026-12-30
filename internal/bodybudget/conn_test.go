@@ -55,9 +55,9 @@ func TestARefusedBodyIsDroppedThroughASmallBuffer(t *testing.T) {
 
 func TestTheConnectionUnderTLSIsTheOneHeldBack(t *testing.T) {
 	c := &bufferedConn{}
-	holdBack(KeepConn(context.Background(), tls.Server(c, &tls.Config{MinVersion: tls.VersionTLS12})))
+	HoldBack(KeepConn(context.Background(), tls.Server(c, &tls.Config{MinVersion: tls.VersionTLS12})))
 	require.EqualValues(t, unreadBuffer, c.size.Load())
-	holdBack(context.Background()) // a server without KeepConn has nothing to hold back
+	HoldBack(context.Background()) // a server without KeepConn has nothing to hold back
 }
 
 // A client that was told it may send more than the smaller buffer takes would send what was lost again only

@@ -463,7 +463,8 @@ type Config struct {
 	// with a small connection budget (Cloud Free) sets 2.
 	DataPoolMaxConns int `envconfig:"SUPATYPE_DATA_POOL_MAX_CONNS" default:"4"`
 
-	// AppMCPRestCalls is the most app MCP calls on PostgREST at once. Set it below PostgREST's own pool
+	// AppMCPRestCalls is the most app MCP calls on PostgREST at once, counting what their functions ask of the
+	// API with the token they are given. Set it below PostgREST's own pool
 	// (db-pool, 10 by default), so the project's normal API always has connections the app MCP cannot
 	// take. A deployment whose PostgREST has a pool of 1 (Cloud Free) sets 1.
 	AppMCPRestCalls int `envconfig:"SUPATYPE_APP_MCP_REST_CALLS" default:"8"`

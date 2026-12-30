@@ -61,7 +61,8 @@ type lane struct {
 	// limit, userLimit and userHeld are size, the running cap of one user and the running and waiting cap
 	// of one user, with the project's own caps applied.
 	limit, userLimit, userHeld int
-	running, waiting           int
+	// running is every call that has a turn. waiting is those in the line that take a place in it.
+	running, waiting int
 	// users holds only those with a call running or waiting, so memory follows the calls.
 	users map[string]*laneUser
 	// turns are the users with a call waiting, the next to be served first.
@@ -71,7 +72,18 @@ type lane struct {
 type laneUser struct {
 	sub     string
 	running int
+	// places is how many of the user's calls, running and waiting, count toward userHeld.
+	places  int
 	waiting []*laneWaiter
+}
+
+// visitor is who asks a lane for a turn.
+type visitor struct {
+	sub string
+	// ofFunction is a request made by a function that serves one of the user's calls. It waits its turn like
+	// any other, but takes no place in the line: the call it is part of was let in already, and one refused
+	// halfway leaves that call half done. It neither keeps a call out nor is pushed out by one.
+	ofFunction bool
 }
 
 // waiterState is what became of a call's place in the line.
@@ -88,9 +100,10 @@ const (
 // laneWaiter is one call's place. decided is closed when state is no longer inLine, whichever way it went:
 // only state, read under the lane's lock, says whether the call has a turn.
 type laneWaiter struct {
-	user    *laneUser
-	decided chan struct{}
-	state   waiterState
+	user       *laneUser
+	ofFunction bool
+	decided    chan struct{}
+	state      waiterState
 }
 
 // decideLocked settles w's state, once.
@@ -125,24 +138,25 @@ func lowered(n, ask int) int {
 
 // laneTurn is a call's turn. leave gives it back, once however often it is called.
 type laneTurn struct {
-	lane *lane
-	user *laneUser
-	once sync.Once
+	lane       *lane
+	user       *laneUser
+	ofFunction bool
+	once       sync.Once
 	// waited is true when the call did not get its turn at once.
 	waited bool
 }
 
-// enter takes a turn for sub, waiting for one if it must, for up to wait or the lane's own longest wait. A
+// enter takes a turn for v, waiting for one if it must, for up to wait or the lane's own longest wait. A
 // caller that goes away while it waits leaves the line at once, and one that has gone is given no turn.
-func (l *lane) enter(ctx context.Context, sub string, ask projectCaps, wait time.Duration) (*laneTurn, *laneRefusal) {
+func (l *lane) enter(ctx context.Context, v visitor, ask projectCaps, wait time.Duration) (*laneTurn, *laneRefusal) {
 	if ctx.Err() != nil {
 		return nil, &laneRefusal{reason: laneAbandoned}
 	}
-	w, atOnce, ref := l.join(sub, ask)
+	w, atOnce, ref := l.join(v, ask)
 	if ref != nil {
 		return nil, ref
 	}
-	turn := &laneTurn{lane: l, user: w.user, waited: !atOnce}
+	turn := &laneTurn{lane: l, user: w.user, ofFunction: v.ofFunction, waited: !atOnce}
 	if atOnce {
 		return turn, nil
 	}
@@ -191,43 +205,62 @@ func (l *lane) settle(w *laneWaiter, waited time.Duration) *laneRefusal {
 }
 
 // join puts the call in the line and gives out what turns are free. atOnce is true when one was its own.
-func (l *lane) join(sub string, ask projectCaps) (w *laneWaiter, atOnce bool, ref *laneRefusal) {
+func (l *lane) join(v visitor, ask projectCaps) (w *laneWaiter, atOnce bool, ref *laneRefusal) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.applyLocked(ask)
-	u := l.users[sub]
+	u := l.users[v.sub]
 	if u == nil {
-		u = &laneUser{sub: sub}
-		l.users[sub] = u
+		u = &laneUser{sub: v.sub}
+		l.users[v.sub] = u
 	}
-	if u.running+len(u.waiting) >= l.userHeld {
+	if !v.ofFunction && u.places >= l.userHeld {
 		return nil, false, &laneRefusal{reason: laneUserFull, limit: l.userHeld}
 	}
-	w = &laneWaiter{user: u, decided: make(chan struct{})}
-	if len(u.waiting) == 0 {
-		l.turns = append(l.turns, u)
-	}
-	u.waiting = append(u.waiting, w)
-	l.waiting++
+	w = &laneWaiter{user: u, ofFunction: v.ofFunction, decided: make(chan struct{})}
+	l.addLocked(w)
 	l.serveLocked()
-	if w.state == inLine && l.waiting > l.maxWaiting && !l.makeRoomLocked(u) {
+	if w.state == inLine && !w.ofFunction && l.waiting > l.maxWaiting && !l.makeRoomLocked(u) {
 		l.removeLocked(w)
 		return nil, false, &laneRefusal{reason: laneFull, limit: l.maxWaiting}
 	}
 	return w, w.state == hasTurn, nil
 }
 
+// addLocked puts w at the end of its user's calls.
+func (l *lane) addLocked(w *laneWaiter) {
+	u := w.user
+	if len(u.waiting) == 0 {
+		l.turns = append(l.turns, u)
+	}
+	u.waiting = append(u.waiting, w)
+	if !w.ofFunction {
+		u.places++
+		l.waiting++
+	}
+}
+
+// placesWaiting is the user's calls that wait and take a place in the line, the newest last.
+func (u *laneUser) placesWaiting() []*laneWaiter {
+	return slices.DeleteFunc(slices.Clone(u.waiting), func(w *laneWaiter) bool { return w.ofFunction })
+}
+
 // makeRoomLocked finds a place in a full line for the first call of a user who has nothing else in it: the
 // newest call of the user with the most waiting gives up its own.
 func (l *lane) makeRoomLocked(u *laneUser) bool {
-	if u.running > 0 || len(u.waiting) > 1 {
+	if u.places > 1 {
 		return false
 	}
-	most := slices.MaxFunc(l.turns, func(a, b *laneUser) int { return len(a.waiting) - len(b.waiting) })
-	if len(most.waiting) < 2 {
+	var most []*laneWaiter
+	for _, other := range l.turns {
+		if theirs := other.placesWaiting(); len(theirs) > len(most) {
+			most = theirs
+		}
+	}
+	if len(most) < 2 {
 		return false
 	}
-	last := most.waiting[len(most.waiting)-1]
+	last := most[len(most)-1]
 	l.removeLocked(last)
 	last.decideLocked(pushedOut)
 	return true
@@ -247,7 +280,9 @@ func (l *lane) serveLocked() {
 		if len(u.waiting) > 0 {
 			l.turns = append(l.turns, u)
 		}
-		l.waiting--
+		if !w.ofFunction {
+			l.waiting--
+		}
 		l.running++
 		u.running++
 		w.decideLocked(hasTurn)
@@ -257,7 +292,10 @@ func (l *lane) serveLocked() {
 func (l *lane) removeLocked(w *laneWaiter) {
 	u := w.user
 	u.waiting = slices.DeleteFunc(u.waiting, func(other *laneWaiter) bool { return other == w })
-	l.waiting--
+	if !w.ofFunction {
+		u.places--
+		l.waiting--
+	}
 	if len(u.waiting) == 0 {
 		l.turns = slices.DeleteFunc(l.turns, func(other *laneUser) bool { return other == u })
 	}
@@ -278,6 +316,9 @@ func (t *laneTurn) leave() {
 		defer l.mu.Unlock()
 		l.running--
 		t.user.running--
+		if !t.ofFunction {
+			t.user.places--
+		}
 		l.serveLocked()
 		l.forgetLocked(t.user)
 	})

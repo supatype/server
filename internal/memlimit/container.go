@@ -1,4 +1,4 @@
-// Package memlimit reads how much memory the server's container may use.
+// Package memlimit reads how much memory the server's container may use, and tells the Go runtime.
 package memlimit
 
 import (

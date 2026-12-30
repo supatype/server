@@ -128,6 +128,9 @@ type TenantConfig struct {
 	// FrameAncestors is merged into the route manifest when present (see proxy.RouteManifest).
 	FrameAncestors []string `json:"frame_ancestors,omitempty"`
 
+	// SiteCredit is merged into the route manifest when present (see proxy.RouteManifest).
+	SiteCredit *bool `json:"site_credit,omitempty"`
+
 	// Site is the live static site deployment (see proxy.SiteRef), merged into the manifest.
 	Site *proxy.SiteRef `json:"site,omitempty"`
 

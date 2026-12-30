@@ -587,6 +587,18 @@ func siteFrameAncestors(d *Deps) func() []string {
 	}
 }
 
+// siteCredit reads, per request, whether the site's pages carry the Supatype line. Only the app
+// listener asks, which only a managed server has, so a self-hosted site never carries it.
+func siteCredit(d *Deps) func() bool {
+	return func() bool {
+		if d.ManifestFor == nil {
+			return false
+		}
+		m := d.ManifestFor(nil)
+		return m != nil && m.SiteCredit != nil && *m.SiteCredit
+	}
+}
+
 func staticCacheOpts(cfg *config.Config, m *proxy.RouteManifest) static.CacheOpts {
 	html := cfg.StaticCacheHTML
 	hashed := cfg.StaticCacheHashedAssets

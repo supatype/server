@@ -8,7 +8,9 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"slices"
 	"strings"
+	"unicode"
 )
 
 // dangerousSchemes can lead to script execution or token leakage.
@@ -23,7 +25,21 @@ func Validate(uri string) error {
 	if err != nil {
 		return err
 	}
-	return validateParsed(parsed)
+	return validateParsed(uri, parsed)
+}
+
+// IsDangerousScheme reports whether a URL of this scheme can run script or read local content, so it
+// is never a place to send someone.
+func IsDangerousScheme(scheme string) bool {
+	return slices.ContainsFunc(dangerousSchemes, func(dangerous string) bool {
+		return strings.EqualFold(scheme, dangerous)
+	})
+}
+
+// isSeparator reports a character a redirect URI may not hold: a client's list is stored comma
+// separated, and whitespace and control characters have no place in an address.
+func isSeparator(r rune) bool {
+	return r == ',' || unicode.IsSpace(r) || unicode.IsControl(r)
 }
 
 // parse is the one place a redirect URI is parsed, so each rule parses it exactly once.
@@ -39,15 +55,13 @@ func parse(uri string) (*url.URL, error) {
 }
 
 // validateParsed is the general rule applied to a URI that has already been parsed.
-func validateParsed(parsed *url.URL) error {
+func validateParsed(uri string, parsed *url.URL) error {
 	if parsed.Scheme == "" || parsed.Host == "" {
 		return errors.New("must have scheme and host")
 	}
 
-	for _, dangerous := range dangerousSchemes {
-		if strings.EqualFold(parsed.Scheme, dangerous) {
-			return fmt.Errorf("scheme '%s' is not allowed for security reasons", parsed.Scheme)
-		}
+	if IsDangerousScheme(parsed.Scheme) {
+		return fmt.Errorf("scheme '%s' is not allowed for security reasons", parsed.Scheme)
 	}
 
 	// HTTP is only allowed for loopback; https and custom schemes (myapp://) are allowed.
@@ -62,6 +76,10 @@ func validateParsed(parsed *url.URL) error {
 		return errors.New("fragment not allowed in redirect URI")
 	}
 
+	if strings.IndexFunc(uri, isSeparator) >= 0 {
+		return errors.New("must not contain a comma, whitespace or control character")
+	}
+
 	return nil
 }
 
@@ -74,7 +92,7 @@ func ValidateSelfRegistered(uri string) error {
 	if err != nil {
 		return err
 	}
-	if err := validateParsed(parsed); err != nil {
+	if err := validateParsed(uri, parsed); err != nil {
 		return err
 	}
 	if !strings.EqualFold(parsed.Scheme, "https") && !strings.EqualFold(parsed.Scheme, "http") {

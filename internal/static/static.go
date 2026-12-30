@@ -8,6 +8,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -59,6 +60,8 @@ const (
 // when the client accepts that encoding. When no precompressed sidecar exists,
 // compressible text types may be gzip-compressed on the fly (small files only;
 // Range requests skip on-the-fly gzip and use plain ServeContent).
+//
+// Under Credit, every HTML page served here carries the Supatype line (see serveCredited).
 func Handler(dir string, spa bool, cache CacheOpts) http.Handler {
 	fs := http.FileServer(http.Dir(dir))
 
@@ -74,6 +77,8 @@ func Handler(dir string, spa bool, cache CacheOpts) http.Handler {
 
 		isDir, hasIndex := directoryIndex(dir, path)
 		switch {
+		case isDir && hasIndex && strings.HasSuffix(path, "/") &&
+			serveCredited(w, r, dir, filepath.FromSlash(strings.TrimPrefix(path, "/")+"index.html")):
 		case isDir && hasIndex:
 			fs.ServeHTTP(w, r)
 		case isDir:
@@ -128,6 +133,10 @@ func serveMiss(w http.ResponseWriter, r *http.Request, dir string, spa bool, cac
 		return
 	}
 	w.Header().Set("Cache-Control", cacheControlForSPAHTML(cache))
+	// http.ServeFile refuses a path with a ".." segment, so such a request is left to it.
+	if !slices.Contains(strings.Split(r.URL.Path, "/"), "..") && serveCredited(w, r, dir, "index.html") {
+		return
+	}
 	http.ServeFile(w, r, filepath.Join(dir, "index.html"))
 }
 
@@ -160,6 +169,9 @@ func serveNotFound(w http.ResponseWriter, r *http.Request, dir string) {
 	if !ok {
 		http.NotFound(w, r)
 		return
+	}
+	if creditOn(r) {
+		page = withCredit(page)
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Content-Length", strconv.Itoa(len(page)))
@@ -289,6 +301,9 @@ func headerHasToken(header, want string) bool {
 }
 
 func serveVariant(w http.ResponseWriter, r *http.Request, dir, diskPath, contentEncoding, logicalURLPath string) {
+	if rel, ok := staticRelPath(logicalURLPath); ok && serveCredited(w, r, dir, rel) {
+		return
+	}
 	root, err := os.OpenRoot(dir)
 	if err != nil {
 		http.Error(w, "not found", http.StatusNotFound)
@@ -298,7 +313,7 @@ func serveVariant(w http.ResponseWriter, r *http.Request, dir, diskPath, content
 		_ = root.Close()
 	}()
 
-	f, err := root.Open(diskPath)
+	f, st, err := openRegular(root, diskPath)
 	if err != nil {
 		http.Error(w, "not found", http.StatusNotFound)
 		return
@@ -306,12 +321,6 @@ func serveVariant(w http.ResponseWriter, r *http.Request, dir, diskPath, content
 	defer func() {
 		_ = f.Close()
 	}()
-
-	st, err := f.Stat()
-	if err != nil || !st.Mode().IsRegular() {
-		http.Error(w, "not found", http.StatusNotFound)
-		return
-	}
 
 	ext := filepath.Ext(logicalURLPath)
 	ctype := mime.TypeByExtension(ext)

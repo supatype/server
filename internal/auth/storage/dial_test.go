@@ -144,7 +144,8 @@ func TestConnLimits(t *testing.T) {
 
 	t.Run("ApplyConfig", func(t *testing.T) {
 		config := mustConfig(t)
-		config.DB.MaxPoolSize = 50
+		// Small, because the server's 100 connections are shared with every other test package running.
+		config.DB.MaxPoolSize = 10
 
 		db, err := DialContext(ctx, config)
 		require.NoError(t, err)
@@ -184,21 +185,21 @@ func TestConnLimits(t *testing.T) {
 			// after blocking calls we should have the max pool size if applying worked.
 			stats := db.sqldb.Stats()
 			require.Equal(t, config.DB.MaxPoolSize, stats.OpenConnections,
-				"expected a single open connection")
+				"expected the max pool size")
 			require.NoError(t, err)
 		}
 
 		// apply percentage based now
 		{
 			newConfig := mustConfig(t)
-			newConfig.DB.ConnPercentage = 30
+			newConfig.DB.ConnPercentage = 5
 
 			le := observability.GetLogEntryFromContext(ctx).Entry
 			err := db.ApplyConfig(ctx, newConfig, le)
 			require.NoError(t, err)
 		}
 
-		// stats should show 30 since we allocated 30% of conns of our 100 avail
+		// stats should show 5 since we allocated 5% of conns of our 100 avail
 		{
 			// open max pool size * 2
 			openConns(config.DB.MaxPoolSize * 2)
@@ -206,8 +207,8 @@ func TestConnLimits(t *testing.T) {
 			// after blocking calls we should have the max pool size if applying worked.
 			stats := db.sqldb.Stats()
 
-			require.Equal(t, 30, stats.OpenConnections,
-				"expected a single open connection")
+			require.Equal(t, 5, stats.OpenConnections,
+				"expected the percentage of the server's connections")
 			require.NoError(t, err)
 		}
 

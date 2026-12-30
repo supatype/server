@@ -87,7 +87,7 @@ func deploySchema[In any]() *jsonschema.Schema {
 
 // registerDeployTools adds the deploy tools to a server: the one for tokens that hold mcp:deploy.
 func registerDeployTools(s *sdk.Server, e tools) {
-	for _, t := range deployTools() {
+	for _, t := range deployTools(e.groups) {
 		tool := mcpserver.NewTool(t.name, t.title, t.description, t.hints)
 		tool.InputSchema = t.input
 		s.AddTool(tool, e.deployHandler(t))

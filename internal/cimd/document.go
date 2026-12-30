@@ -167,8 +167,8 @@ func checkJWKS(jwks json.RawMessage) error {
 	return nil
 }
 
-// checkRedirectURIs requires at least one redirect URI, each passing the self-registered client rule (redirecturi.ValidateSelfRegistered). A comma is refused
-// because the client table stores the list comma separated.
+// checkRedirectURIs requires at least one redirect URI, each passing the self-registered client rule (redirecturi.ValidateSelfRegistered). A "#" is
+// refused even with an empty fragment.
 func checkRedirectURIs(uris []string) ([]string, error) {
 	if len(uris) == 0 {
 		return nil, invalid("client metadata must list redirect_uris")
@@ -185,7 +185,7 @@ func checkRedirectURIs(uris []string) ([]string, error) {
 }
 
 func usableRedirectURI(s string) bool {
-	if len(s) > maxFieldLength || strings.ContainsAny(s, "#, \t\r\n") {
+	if len(s) > maxFieldLength || strings.Contains(s, "#") {
 		return false
 	}
 	return redirecturi.ValidateSelfRegistered(s) == nil

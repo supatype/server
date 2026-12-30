@@ -29,7 +29,7 @@ func isPlanBuild(c routeCase) bool {
 
 func requestOf(t *testing.T, c routeCase) deployRequest {
 	t.Helper()
-	for _, tool := range deployTools() {
+	for _, tool := range deployTools(deployGroups(true)) {
 		if tool.name != c.tool {
 			continue
 		}

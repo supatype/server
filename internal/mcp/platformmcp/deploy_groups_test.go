@@ -32,12 +32,16 @@ func TestMergeAdviceRefusesACodeDefinedTwice(t *testing.T) {
 	}
 }
 
-func TestDeployToolsAreListedGroupByGroup(t *testing.T) {
+func namesOf(tools []deployTool) []string {
 	var names []string
-	for _, tool := range deployTools() {
+	for _, tool := range tools {
 		names = append(names, tool.name)
 	}
-	want := []string{
+	return names
+}
+
+func TestDeployToolsAreListedGroupByGroup(t *testing.T) {
+	without := []string{
 		"get_schema_source", "list_migrations", "plan_schema_change", "apply_schema_plan", "rollback_schema",
 		"get_function_source", "list_function_versions", "deploy_functions", "rollback_functions",
 		"get_deploy_plan", "list_deploy_plans",
@@ -47,7 +51,15 @@ func TestDeployToolsAreListedGroupByGroup(t *testing.T) {
 		"get_project_settings", "update_project_setting",
 		"create_project", "allow_origins",
 	}
-	if !slices.Equal(names, want) {
+	if names := namesOf(deployTools(deployGroups(false))); !slices.Equal(names, without) {
+		t.Fatalf("without the builder the tools are listed as %v, want %v", names, without)
+	}
+	want := append(without,
+		"start_build", "list_files", "read_file", "search_files", "write_file", "edit_file", "start_check", "get_check", "get_preview_logs", "checkpoint", "plan_publish",
+		"set_schedules", "set_rebuild_target", "set_studio_settings",
+		"list_capabilities", "get_recipe", "search_docs", "request_capability",
+	)
+	if names := namesOf(deployTools(deployGroups(true))); !slices.Equal(names, want) {
 		t.Fatalf("the tools are listed as %v, want %v", names, want)
 	}
 }

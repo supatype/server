@@ -101,11 +101,13 @@ func (o *poller) poll(ctx context.Context) (bool, error) {
 		return false, err
 	}
 
-	o.prev, o.cur = o.cur, o.prev
-	if err := o.scan(ctx, o.cur); err != nil {
+	// Scanned into the spare state, which replaces the current one only when the
+	// scan succeeds: a failed one leaves the last good state to compare with.
+	if err := o.scan(ctx, o.prev); err != nil {
 		return false, err
 	}
-	o.cur.updatedAt = time.Now()
+	o.prev.updatedAt = time.Now()
+	o.prev, o.cur = o.cur, o.prev
 	m1, m2 := o.prev.files, o.cur.files
 
 	if o.prev.updatedAt.IsZero() {
@@ -122,7 +124,7 @@ func (o *poller) scan(
 	ctx context.Context,
 	ps *pollerState,
 ) error {
-	o.cur.reset()
+	ps.reset()
 
 	f, err := os.Open(o.dir)
 	if err != nil {

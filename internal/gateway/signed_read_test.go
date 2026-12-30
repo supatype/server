@@ -56,7 +56,9 @@ func signedToken(secret, object string, expires time.Time) string {
 // With no key the token is all there is to judge a signed read by, through the whole gateway.
 func TestASignedReadWithoutAKeyIsJudgedByItsTokenAlone(t *testing.T) {
 	dir := t.TempDir()
-	r := newRig(t, "managed", func(cfg *config.Config) { cfg.StorageProvider, cfg.StoragePath = "local", dir })
+	r := newRig(t, "managed", func(cfg *config.Config) {
+		cfg.StorageProvider, cfg.StoragePath, cfg.StorageAllowLocal = "local", dir, true
+	})
 	send := func(method, path, contentType, body string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(method, path, strings.NewReader(body))
 		withTenant(req)

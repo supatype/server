@@ -1,7 +1,6 @@
 // Package objstore implements the object storage HTTP API, backed by the
-// local filesystem. It is used by supatype-server in dev mode
-// (SUPATYPE_STORAGE_PROVIDER=local) so that storage works out of the box with
-// no MinIO or external service required.
+// local filesystem. Deprecated and unsupported; not mounted by default. Prefer
+// the storage service.
 //
 // The HTTP API surface is identical to the supatype/storage Node.js service,
 // so the @supatype/client SDK works without any changes.

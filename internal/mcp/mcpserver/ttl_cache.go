@@ -42,7 +42,9 @@ func (c *ttlCache[K, V]) get(k K) (V, bool) {
 	return e.value, true
 }
 
-// put keeps v for k until expires. An expiry that is not in the future keeps nothing.
+// put keeps v for k until expires. An expiry that is not in the future keeps nothing. Every put drops
+// what has expired: a key that names a token is never asked for again once the token is replaced, so its
+// entry would otherwise stay until the cache was full.
 func (c *ttlCache[K, V]) put(k K, v V, expires time.Time) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -50,9 +52,7 @@ func (c *ttlCache[K, V]) put(k K, v V, expires time.Time) {
 	if !now.Before(expires) {
 		return
 	}
-	if len(c.entries) >= c.limit {
-		c.evictLocked(now)
-	}
+	c.evictLocked(now)
 	c.entries[k] = ttlEntry[V]{value: v, expires: expires}
 }
 

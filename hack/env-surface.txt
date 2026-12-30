@@ -17,7 +17,7 @@
 # in it. Renaming SUPATYPE_* to SUPATYPE_* should rewrite this file wholesale and
 # change nothing else about what the service reads.
 #
-# total: 646 names
+# total: 648 names
 
 DATABASE_URL
     struct internal/conf.GlobalConfiguration
@@ -48,6 +48,8 @@ RP_ID
     struct internal/conf.GlobalConfiguration
 SECRETS
     struct internal/conf.GlobalConfiguration
+STORAGE_ALLOW_LOCAL
+    struct internal/config.Config
 STORAGE_PATH
     struct internal/config.Config
 STORAGE_PROVIDER
@@ -884,6 +886,8 @@ SUPATYPE_MAILER_URLPATHS_REAUTHENTICATION
 SUPATYPE_MAILER_URLPATHS_RECOVERY
     struct internal/conf.GlobalConfiguration
 SUPATYPE_MAILER_URLPATHS_SSO_LINKED_NOTIFICATION
+    struct internal/conf.GlobalConfiguration
+SUPATYPE_MAILER_WORDING_LOCKED
     struct internal/conf.GlobalConfiguration
 SUPATYPE_MANAGED_PROJECT_REF
     struct internal/config.Config

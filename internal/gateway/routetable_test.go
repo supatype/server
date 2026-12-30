@@ -51,11 +51,13 @@ func routeScenarios() []routeScenario {
 			name:   "full",
 			golden: "routes-full.txt",
 			cfg: &config.Config{
-				Mode:               "standalone",
-				PostgRESTURL:       "http://postgrest.invalid",
-				GraphQLURL:         "http://graphql.invalid",
-				StorageProvider:    "local",
-				StoragePath:        "/tmp/supatype-routes-test",
+				Mode:            "standalone",
+				PostgRESTURL:    "http://postgrest.invalid",
+				GraphQLURL:      "http://graphql.invalid",
+				StorageProvider: "local",
+				StoragePath:     "/tmp/supatype-routes-test",
+				// Opted in, so the golden records the local store's mount.
+				StorageAllowLocal:  true,
 				DenoFunctionsDir:   "functions",
 				FunctionsWorkerURL: "http://functions.invalid",
 				RealtimeURL:        "http://realtime.invalid",

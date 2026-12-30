@@ -30,6 +30,8 @@ type laneConfig struct {
 	maxWaiting int
 	// maxWait is how long a call waits before it is refused.
 	maxWait time.Duration
+	// maxAnswer is how long a client may take over an answer while the call holds its turn.
+	maxAnswer time.Duration
 }
 
 // projectCaps is what the project's own mcp_app.limits asks of a lane. Below 1 asks for nothing.
@@ -72,13 +74,29 @@ type laneUser struct {
 	waiting []*laneWaiter
 }
 
-// laneWaiter is one call's place. ready is closed when it is given a turn, or loses its place to a user
-// who had none: refused then says so.
+// waiterState is what became of a call's place in the line.
+type waiterState int
+
+const (
+	inLine waiterState = iota
+	// hasTurn is a call that runs, and gives its turn back.
+	hasTurn
+	// pushedOut is a call that lost its place to a user who had none. It has no turn.
+	pushedOut
+)
+
+// laneWaiter is one call's place. decided is closed when state is no longer inLine, whichever way it went:
+// only state, read under the lane's lock, says whether the call has a turn.
 type laneWaiter struct {
 	user    *laneUser
-	ready   chan struct{}
-	granted bool
-	refused *laneRefusal
+	decided chan struct{}
+	state   waiterState
+}
+
+// decideLocked settles w's state, once.
+func (w *laneWaiter) decideLocked(state waiterState) {
+	w.state = state
+	close(w.decided)
 }
 
 func newLane(cfg laneConfig) *lane {
@@ -120,17 +138,14 @@ func (l *lane) enter(ctx context.Context, sub string, ask projectCaps, wait time
 	if ctx.Err() != nil {
 		return nil, &laneRefusal{reason: laneAbandoned}
 	}
-	w, ref := l.join(sub, ask)
+	w, atOnce, ref := l.join(sub, ask)
 	if ref != nil {
 		return nil, ref
 	}
-	turn := &laneTurn{lane: l, user: w.user}
-	select {
-	case <-w.ready:
+	turn := &laneTurn{lane: l, user: w.user, waited: !atOnce}
+	if atOnce {
 		return turn, nil
-	default:
 	}
-	turn.waited = true
 	if ref := l.await(ctx, w, turn, min(wait, l.maxWait)); ref != nil {
 		return nil, ref
 	}
@@ -142,7 +157,7 @@ func (l *lane) await(ctx context.Context, w *laneWaiter, turn *laneTurn, wait ti
 	timer := time.NewTimer(wait)
 	defer timer.Stop()
 	select {
-	case <-w.ready:
+	case <-w.decided:
 	case <-timer.C:
 	case <-ctx.Done():
 	}
@@ -162,11 +177,11 @@ func (l *lane) await(ctx context.Context, w *laneWaiter, turn *laneTurn, wait ti
 func (l *lane) settle(w *laneWaiter, waited time.Duration) *laneRefusal {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	switch {
-	case w.granted:
+	switch w.state {
+	case hasTurn:
 		return nil
-	case w.refused != nil:
-		return w.refused
+	case pushedOut:
+		return &laneRefusal{reason: laneFull, limit: l.maxWaiting}
 	}
 	l.removeLocked(w)
 	if w.user.running >= l.userLimit {
@@ -175,8 +190,8 @@ func (l *lane) settle(w *laneWaiter, waited time.Duration) *laneRefusal {
 	return &laneRefusal{reason: laneExpired, limit: l.limit, waited: waited}
 }
 
-// join puts the call in the line and gives out what turns are free, which may be its own.
-func (l *lane) join(sub string, ask projectCaps) (*laneWaiter, *laneRefusal) {
+// join puts the call in the line and gives out what turns are free. atOnce is true when one was its own.
+func (l *lane) join(sub string, ask projectCaps) (w *laneWaiter, atOnce bool, ref *laneRefusal) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.applyLocked(ask)
@@ -186,20 +201,20 @@ func (l *lane) join(sub string, ask projectCaps) (*laneWaiter, *laneRefusal) {
 		l.users[sub] = u
 	}
 	if u.running+len(u.waiting) >= l.userHeld {
-		return nil, &laneRefusal{reason: laneUserFull, limit: l.userHeld}
+		return nil, false, &laneRefusal{reason: laneUserFull, limit: l.userHeld}
 	}
-	w := &laneWaiter{user: u, ready: make(chan struct{})}
+	w = &laneWaiter{user: u, decided: make(chan struct{})}
 	if len(u.waiting) == 0 {
 		l.turns = append(l.turns, u)
 	}
 	u.waiting = append(u.waiting, w)
 	l.waiting++
 	l.serveLocked()
-	if !w.granted && l.waiting > l.maxWaiting && !l.makeRoomLocked(u) {
+	if w.state == inLine && l.waiting > l.maxWaiting && !l.makeRoomLocked(u) {
 		l.removeLocked(w)
-		return nil, &laneRefusal{reason: laneFull, limit: l.maxWaiting}
+		return nil, false, &laneRefusal{reason: laneFull, limit: l.maxWaiting}
 	}
-	return w, nil
+	return w, w.state == hasTurn, nil
 }
 
 // makeRoomLocked finds a place in a full line for the first call of a user who has nothing else in it: the
@@ -214,8 +229,7 @@ func (l *lane) makeRoomLocked(u *laneUser) bool {
 	}
 	last := most.waiting[len(most.waiting)-1]
 	l.removeLocked(last)
-	last.refused = &laneRefusal{reason: laneFull, limit: l.maxWaiting}
-	close(last.ready)
+	last.decideLocked(pushedOut)
 	return true
 }
 
@@ -236,8 +250,7 @@ func (l *lane) serveLocked() {
 		l.waiting--
 		l.running++
 		u.running++
-		w.granted = true
-		close(w.ready)
+		w.decideLocked(hasTurn)
 	}
 }
 

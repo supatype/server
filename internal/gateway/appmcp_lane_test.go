@@ -6,6 +6,7 @@ import (
 	"math/rand/v2"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -76,6 +77,11 @@ func drainInOrder(held *laneTurn, served chan string, turns chan *laneTurn, n in
 	return order
 }
 
+// upTo is a random number under n.
+func upTo(n int) time.Duration {
+	return time.Duration(rand.IntN(n)) // #nosec G404 -- a test's timing, not security-sensitive
+}
+
 func TestTurnsGoRoundTheUsersAndEachUsersCallsStayInOrder(t *testing.T) {
 	l := testLane(1)
 	held := mustEnter(t, l, "x")
@@ -92,7 +98,7 @@ func TestWithinAUserTheFirstCallIsServedFirst(t *testing.T) {
 	held := mustEnter(t, l, "x")
 	var waiters []*laneWaiter
 	for range 4 {
-		w, ref := l.join("a", projectCaps{})
+		w, _, ref := l.join("a", projectCaps{})
 		if ref != nil {
 			t.Fatal(ref)
 		}
@@ -100,8 +106,8 @@ func TestWithinAUserTheFirstCallIsServedFirst(t *testing.T) {
 	}
 	for i, w := range waiters {
 		held.leave()
-		<-w.ready
-		if i+1 < len(waiters) && waiters[i+1].granted {
+		<-w.decided
+		if i+1 < len(waiters) && waiters[i+1].state != inLine {
 			t.Fatalf("call %d was served before its turn", i+1)
 		}
 		held = &laneTurn{lane: l, user: w.user}
@@ -129,14 +135,14 @@ func TestAUserHasThirtyCallsAtMostWhateverTheLanesSize(t *testing.T) {
 	for _, size := range []int{1, 3, 8, 16} {
 		l := testLane(size)
 		for i := range 30 {
-			if _, ref := l.join("a", projectCaps{}); ref != nil {
+			if _, _, ref := l.join("a", projectCaps{}); ref != nil {
 				t.Fatalf("size %d: call %d refused: %+v", size, i+1, ref)
 			}
 		}
-		if _, ref := l.join("a", projectCaps{}); ref == nil || *ref != (laneRefusal{reason: laneUserFull, limit: 30}) {
+		if _, _, ref := l.join("a", projectCaps{}); ref == nil || *ref != (laneRefusal{reason: laneUserFull, limit: 30}) {
 			t.Errorf("size %d: the 31st call = %+v, want user_full at 30", size, ref)
 		}
-		if _, ref := l.join("b", projectCaps{}); ref != nil {
+		if _, _, ref := l.join("b", projectCaps{}); ref != nil {
 			t.Errorf("size %d: another user was refused: %+v", size, ref)
 		}
 	}
@@ -146,7 +152,7 @@ func TestAProjectHoldsSoManyWaitingAndNoMore(t *testing.T) {
 	l := testLane(1, func(c *laneConfig) { c.maxWaiting = 3 })
 	mustEnter(t, l, "x")
 	queue(t, l, "a", "b", "c")
-	if _, ref := l.join("d", projectCaps{}); ref == nil || *ref != (laneRefusal{reason: laneFull, limit: 3}) {
+	if _, _, ref := l.join("d", projectCaps{}); ref == nil || *ref != (laneRefusal{reason: laneFull, limit: 3}) {
 		t.Errorf("the 4th waiting call = %+v, want project_full at 3", ref)
 	}
 	if _, waiting, users, turns := l.counts(); waiting != 3 || users != 4 || turns != 3 {
@@ -185,8 +191,8 @@ func TestATurnGivenToACallerThatHasGoneIsGivenBack(t *testing.T) {
 	l := testLane(1)
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	w, _ := l.join("a", projectCaps{})
-	if !w.granted {
+	w, atOnce, _ := l.join("a", projectCaps{})
+	if !atOnce {
 		t.Fatal("the lane was free")
 	}
 	if ref := l.await(ctx, w, &laneTurn{lane: l, user: w.user}, time.Minute); ref == nil || ref.reason != laneAbandoned {
@@ -236,7 +242,7 @@ func TestALaneKeepsItsCountUnderEveryKindOfExit(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			ctx, cancel := context.WithTimeout(context.Background(), time.Duration(rand.IntN(5000))*time.Microsecond)
+			ctx, cancel := context.WithTimeout(context.Background(), upTo(5000)*time.Microsecond)
 			defer cancel()
 			turn, _ := l.enter(ctx, fmt.Sprintf("u%d", i%7), projectCaps{}, time.Minute)
 			if turn == nil {
@@ -249,9 +255,49 @@ func TestALaneKeepsItsCountUnderEveryKindOfExit(t *testing.T) {
 			if running > 5 || user > 3 {
 				t.Errorf("%d running, %d for one user; want at most 5 and 3", running, user)
 			}
-			time.Sleep(time.Duration(rand.IntN(300)) * time.Microsecond)
+			time.Sleep(upTo(300) * time.Microsecond)
 		}()
 	}
 	wg.Wait()
+	assertEmpty(t, l)
+}
+
+// Users with nothing in a full line push out the newest calls of those with the most. A call that is pushed
+// out has no turn: it must not run, and must not give back a turn it never had.
+func TestACallPushedOutOfAFullLineNeverRuns(t *testing.T) {
+	const size, callers, calls = 8, 48, 400
+	l := testLane(size, func(c *laneConfig) { c.maxWaiting, c.maxWait = 12, 50*time.Millisecond })
+	var running, pushedOut atomic.Int64
+	var wg sync.WaitGroup
+	for i := range callers {
+		wg.Go(func() {
+			for n := range calls {
+				sub := fmt.Sprintf("heavy%d", i%3)
+				if i%2 == 0 {
+					sub = fmt.Sprintf("new%d-%d", i, n)
+				}
+				turn, ref := l.enter(context.Background(), sub, projectCaps{}, time.Minute)
+				if ref != nil {
+					if ref.reason == laneFull {
+						pushedOut.Add(1)
+					}
+					continue
+				}
+				if now := running.Add(1); now > size {
+					t.Errorf("%d calls run at once, want at most %d", now, size)
+				}
+				if counted, _, _, _ := l.counts(); counted < 1 || counted > size {
+					t.Errorf("the lane counts %d running, want 1 to %d", counted, size)
+				}
+				time.Sleep(upTo(50) * time.Microsecond)
+				running.Add(-1)
+				turn.leave()
+			}
+		})
+	}
+	wg.Wait()
+	if pushedOut.Load() == 0 {
+		t.Error("no call was refused for a full line, so this proves nothing")
+	}
 	assertEmpty(t, l)
 }

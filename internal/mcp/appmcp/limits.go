@@ -217,13 +217,21 @@ type admission struct {
 	uncount func()
 }
 
+// userKeyOf is what a user's calls are counted under.
+func userKeyOf(id mcpserver.Identity) string { return string(id.Project.Tenant) + "\x00" + id.Sub }
+
+// attempt counts one more call of the user, whatever becomes of it, and reports whether they may make it.
+func (l *callLimits) attempt(id mcpserver.Identity, now time.Time, caps Limits) bool {
+	return l.attempts.allow(userKeyOf(id), now, caps.PerUserPerMinute*attemptsPerCall)
+}
+
 // admit takes the slots a call needs, or says why the call is refused. The rate is counted last, so a call
 // refused for any reason costs the user nothing of their minute. The attempts are counted first, so a
 // client that ignores refusals does not go on for ever.
 func (l *callLimits) admit(c mcpserver.Caller, now time.Time, caps Limits) (admitted admission, refused string) {
-	userKey := string(c.Tenant) + "\x00" + c.Sub
-	if most := caps.PerUserPerMinute * attemptsPerCall; !l.attempts.allow(userKey, now, most) {
-		return admission{}, attemptsMessage(most)
+	userKey := userKeyOf(c.Identity)
+	if !l.attempt(c.Identity, now, caps) {
+		return admission{}, attemptsMessage(caps.PerUserPerMinute * attemptsPerCall)
 	}
 	giveUser, mine, ok := l.user.acquire(userKey, caps.PerUserInFlight)
 	if !ok {

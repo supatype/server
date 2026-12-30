@@ -1,10 +1,12 @@
 package gateway
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"time"
 
 	"github.com/supatype/server/internal/bodybudget"
 	"github.com/supatype/server/internal/mcpproof"
@@ -22,41 +24,62 @@ const (
 	bodyPart      = 8
 	// maxBodyBudget is the budget where the container has no limit, and the most anywhere.
 	maxBodyBudget = 64 << 20
+	// waitingPart is how much of the budget goes to each place in the line for it: 32 places for 4 MiB, which
+	// is one user's burst of 30. A body that waits unread takes up to 128 KiB of the container all the same,
+	// in the connection's receive buffer.
+	waitingPart = 128 << 10
+
+	// bodyGrace and bodyRate are how long a body may take to arrive: a second for 1 MiB. The only client that
+	// gets this far is the MCP, which is in the same cluster and has the whole body before it calls.
+	bodyGrace = 500 * time.Millisecond
+	bodyRate  = 2 << 20
 )
 
-// newAppBodies is the budget for a container limited to limit bytes. One user gets at most half of it.
+// newAppBodies is the budget for a container limited to limit bytes. One user gets at most half of it, and
+// what one body's values take once it is taken apart is bounded to as much again, for one such body at a
+// time: that is where most of the memory goes.
 func newAppBodies(limit int64, limited bool) *bodybudget.Budget {
 	size := memlimit.Part(limit, limited, restOfGateway, bodyPart, 2*maxAppBody, maxBodyBudget)
-	return bodybudget.New(bodybudget.Limits{Size: size, PerUser: size / 2, PerProject: size, Largest: maxAppBody})
+	return bodybudget.New(bodybudget.Limits{
+		Shares:  bodybudget.Shares{Size: size, PerProject: size, PerUser: size / 2},
+		Values:  bodybudget.Shares{PerUser: size / 2},
+		Largest: maxAppBody, MaxWaiting: int(size / waitingPart), Grace: bodyGrace, Rate: bodyRate,
+	})
 }
 
-// holdBody reads the body of an app MCP call into memory it has first been given room for, and returns what
-// gives the room back. It answers the call itself, and is false, when there is no room, or the token is
+// holdBody reads the body of an app MCP call into memory it has first been given room for, waiting for that
+// room as a call waits for its turn, and out of the same time. It returns the call with its body at hand and
+// what gives the room back. It answers the call itself, and is false, when there is no room, or the token is
 // not one the project signed: a stranger must not be able to take any.
-func (a *appMCP) holdBody(w http.ResponseWriter, r *http.Request) (release func(), ok bool) {
+func (a *appMCP) holdBody(w http.ResponseWriter, r *http.Request) (held *http.Request, release func(), ok bool) {
 	bearer := bearerToken(r)
 	if !a.carriesBody(r, bearer) {
-		return func() {}, true
+		return r, func() {}, true
 	}
-	sub, ref := a.signedFor(bearer)
+	token, ref := a.checkSigned(bearer)
 	if ref != nil {
 		writeAppRefusal(w, ref)
-		return nil, false
+		return nil, nil, false
 	}
 	if r.ContentLength > maxAppBody {
-		writeTooLarge(w, r)
-		return nil, false
+		bodybudget.Refuse(w, r, func(w http.ResponseWriter) { writeTooLarge(w, r) })
+		return nil, nil, false
 	}
-	share, refused := a.bodies.Take("", sub, r.ContentLength)
+	allowed, start := waitAllowed(r), time.Now()
+	share, refused := a.bodies.Take(r.Context(), bodybudget.Ask{User: token.sub, Length: r.ContentLength, Until: start.Add(allowed)})
 	if refused != nil {
-		bodybudget.Refuse(w, r, func() { writeBodyRefusal(w, refused) })
-		return nil, false
+		bodybudget.Refuse(w, r, func(w http.ResponseWriter) { writeBodyRefusal(w, refused) })
+		return nil, nil, false
 	}
-	if !readHeld(w, r, share) {
+	waited := time.Since(start)
+	r = r.WithContext(context.WithValue(r.Context(), signedBearerKey{}, token))
+	weighed, ok := readHeld(w, r, share)
+	if !ok {
 		share.Release()
-		return nil, false
+		return nil, nil, false
 	}
-	return share.Release, true
+	left := max(0, allowed-waited-weighed)
+	return r.WithContext(context.WithValue(r.Context(), waitLeftKey{}, left)), share.Release, true
 }
 
 // carriesBody reports whether r is an app MCP call with a proof to check over a body.
@@ -65,24 +88,25 @@ func (a *appMCP) carriesBody(r *http.Request, bearer string) bool {
 		isAppMCPRoute(r.Method, r.URL.Path) && mcpResourceOf(bearer, a.origins) == resourceApp
 }
 
-// readHeld reads the body whole and leaves it on r. It answers the call itself when it cannot, or when what
-// the body will take once it is taken apart does not fit.
-func readHeld(w http.ResponseWriter, r *http.Request, share *bodybudget.Share) bool {
+// readHeld reads the body whole and leaves it on r, and returns how long it waited for room for what the body
+// will take once it is taken apart. It answers the call itself when it cannot.
+func readHeld(w http.ResponseWriter, r *http.Request, share *bodybudget.Share) (waited time.Duration, ok bool) {
 	held, err := share.Read(w, r)
 	if errors.Is(err, bodybudget.ErrTooLarge) {
 		writeTooLarge(w, r)
-		return false
+		return 0, false
 	}
 	if err != nil {
 		writeAppRefusal(w, invalidBody())
-		return false
+		return 0, false
 	}
-	if refused := share.Weigh(held); refused != nil {
+	start := time.Now()
+	if refused := share.Weigh(r.Context(), held); refused != nil {
 		writeBodyRefusal(w, refused)
-		return false
+		return 0, false
 	}
 	r.Body = mcpproof.NewBody(held)
-	return true
+	return time.Since(start), true
 }
 
 // writeTooLarge refuses a body over the most any app MCP call may send, in the words of its route.

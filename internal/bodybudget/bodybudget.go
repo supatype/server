@@ -1,17 +1,23 @@
-// Package bodybudget bounds the memory a process spends on request bodies it holds. A share is taken
-// before a body is read, so a flood of large requests is refused while it is still in the network and not
+// Package bodybudget bounds the memory a process spends on request bodies it holds. Room is found before a
+// body is read, so a flood of large requests waits, or is refused, while it is still in the network and not
 // once it is on the heap.
 package bodybudget
 
 import (
+	"bytes"
+	"context"
 	"errors"
 	"io"
 	"net/http"
+	"strconv"
 	"sync"
 	"time"
 )
 
 const (
+	// tinyBody is a request that takes no part of the budget: it weighs no more than the buffers of the
+	// connection it comes on, and nothing others do may hold it up.
+	tinyBody = 8 << 10
 	// smallBody is a request that is never held up by large ones: most calls are far under it.
 	smallBody = 64 << 10
 	// smallPart is the part of the budget, one in so many, that large bodies may not use.
@@ -23,119 +29,96 @@ const (
 	dropTimeout = time.Second
 )
 
-// readTimeout is how long a body may take to arrive once its share is taken, so a client that sends slowly
-// cannot sit on it. A variable for the test.
-var readTimeout = 10 * time.Second
-
-// Limits are the sizes of a budget, in bytes.
+// Limits are the sizes of a budget.
 type Limits struct {
-	// Size is all of it.
-	Size int64
-	// PerUser is the most one user may hold, and PerProject the most one project's users may.
-	PerUser, PerProject int64
+	// Shares are for the bodies as they are sent.
+	Shares
+	// Values are for what the values of JSON bodies take on top, once taken apart. A body that would take
+	// more than a user's part counts as that part, so it is served, alone.
+	Values Shares
 	// Largest is the most one body may weigh, and what a body of unknown length is counted as.
 	Largest int64
+	// MaxWaiting is how many bodies of one size may wait for room. An unread one still takes up to 128 KiB
+	// of the container's memory in the connection's receive buffer.
+	MaxWaiting int
+	// MaxWaitingOfProject is how many of those one project's users may have. Zero is all of them.
+	MaxWaitingOfProject int
+	// Grace and Rate are how long a body may take to arrive once it has its room: Grace, and a second for
+	// every Rate bytes. A client that sends slowly, or nothing, cannot sit on its room.
+	Grace time.Duration
+	Rate  int64
 }
 
 // Budget hands out shares of its size.
 type Budget struct {
-	limits Limits
-
-	mu sync.Mutex
-	// held is what each user, each project and everybody together hold. Only those with a share are in it.
-	held map[holder]use
-}
-
-// holder is a user of a project, or the project itself when user is empty, or everybody.
-type holder struct {
-	project, user string
-	everybody     bool
-}
-
-var everybody = holder{everybody: true}
-
-// use is what a holder's shares weigh: all of them, and those of the bodies that are not small.
-type use struct{ all, large int64 }
-
-// fits reports whether n more bytes keep the holder within limit, of which large bodies may not use the last
-// part.
-func (u use) fits(n int64, large bool, limit int64) bool {
-	return u.all+n <= limit && (!large || u.large+n <= limit-limit/smallPart)
+	limits        Limits
+	bytes, values *pool
 }
 
 // New is an empty budget. A user or a project may always hold one body of the largest size.
 func New(l Limits) *Budget {
 	withSmall := l.Largest*smallPart/(smallPart-1) + 1
 	l.Size, l.PerProject, l.PerUser = max(l.Size, withSmall), max(l.PerProject, withSmall), max(l.PerUser, l.Largest)
-	return &Budget{limits: l, held: map[holder]use{}}
+	l.Values.PerProject = max(l.Values.PerProject, l.Values.PerUser)
+	l.Values.Size = max(l.Values.Size, l.Values.PerProject)
+	if l.MaxWaitingOfProject < 1 {
+		l.MaxWaitingOfProject = l.MaxWaiting
+	}
+	return &Budget{limits: l, bytes: newPool(l.Shares, l), values: newPool(l.Values, l)}
 }
 
 // Limits are the sizes in force.
 func (b *Budget) Limits() Limits { return b.limits }
 
-// Refusal says which limit a request ran into, and its size.
-type Refusal struct {
-	// OwnShare is true when the user's own share decided it.
-	OwnShare bool
-	Limit    int64
+// Ask is a request asking for room.
+type Ask struct {
+	Project, User string
+	// Length is the body's stated length, negative when it has none.
+	Length int64
+	// Until is when to stop waiting for room. The zero time asks for no wait.
+	Until time.Time
 }
 
 // Share is a request's part of the budget. Release gives it back, once however often it is called.
 type Share struct {
-	budget        *Budget
-	user, project holder
-	bytes         int64
-	large         bool
+	budget *Budget
+	ask    Ask
+	// bytes and values are what it holds of the two pools. Nothing is held of one with no bytes.
+	bytes, values hold
 	once          sync.Once
 }
 
-// Take reserves length bytes for a user of a project. A negative length is an unknown one.
-func (b *Budget) Take(project, user string, length int64) (*Share, *Refusal) {
-	if length < 0 {
-		length = b.limits.Largest
+// Take finds room for a body, waiting for it if it must.
+func (b *Budget) Take(ctx context.Context, ask Ask) (*Share, *Refusal) {
+	s := &Share{budget: b, ask: ask}
+	if ask.Length >= 0 && ask.Length <= tinyBody {
+		return s, nil
 	}
-	s := &Share{budget: b, user: holder{project: project, user: user}, project: holder{project: project}, bytes: length, large: length > smallBody}
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if ref := b.roomLocked(s, length); ref != nil {
+	n := ask.Length
+	if n < 0 {
+		n = b.limits.Largest
+	}
+	h := s.holdOf(n, n > smallBody)
+	if ref := b.bytes.take(ctx, h, ask.Until); ref != nil {
 		return nil, ref
 	}
-	b.addLocked(s, length)
+	s.bytes = h
 	return s, nil
 }
 
-// roomLocked is why n more bytes for s do not fit, or nil when they do.
-func (b *Budget) roomLocked(s *Share, n int64) *Refusal {
-	switch {
-	case b.held[s.user].all+n > b.limits.PerUser:
-		return &Refusal{OwnShare: true, Limit: b.limits.PerUser}
-	case !b.held[s.project].fits(n, s.large, b.limits.PerProject):
-		return &Refusal{Limit: b.limits.PerProject}
-	case !b.held[everybody].fits(n, s.large, b.limits.Size):
-		return &Refusal{Limit: b.limits.Size}
-	}
-	return nil
-}
-
-func (b *Budget) addLocked(s *Share, n int64) {
-	for _, h := range []holder{s.user, s.project, everybody} {
-		u := b.held[h]
-		u.all += n
-		if s.large {
-			u.large += n
-		}
-		if b.held[h] = u; u == (use{}) {
-			delete(b.held, h)
-		}
-	}
+func (s *Share) holdOf(n int64, large bool) hold {
+	return hold{user: holder{project: s.ask.Project, user: s.ask.User}, project: holder{project: s.ask.Project}, bytes: n, large: large}
 }
 
 // Release gives the share back.
 func (s *Share) Release() {
 	s.once.Do(func() {
-		s.budget.mu.Lock()
-		defer s.budget.mu.Unlock()
-		s.budget.addLocked(s, -s.bytes)
+		if s.values.bytes > 0 {
+			s.budget.values.give(s.values)
+		}
+		if s.bytes.bytes > 0 {
+			s.budget.bytes.give(s.bytes)
+		}
 	})
 }
 
@@ -146,52 +129,53 @@ var ErrTooLarge = errors.New("bodybudget: the body is too large")
 // on how long it may take to arrive. The HTTP server lifts it at the body's end, when it goes on to watch for a
 // client that hangs up. A connection that takes no deadline has none.
 func (s *Share) Read(w http.ResponseWriter, r *http.Request) ([]byte, error) {
-	_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(readTimeout))
 	defer func() { _ = r.Body.Close() }()
 	most := s.budget.limits.Largest
 	if r.ContentLength > most {
 		return nil, ErrTooLarge
 	}
+	_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(s.budget.limits.arrival(r.ContentLength)))
 	if r.ContentLength >= 0 {
 		body := make([]byte, r.ContentLength)
 		_, err := io.ReadFull(r.Body, body)
 		return body, err
 	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, most+1))
-	if int64(len(body)) > most {
+	n := int64(len(body))
+	if n > most {
 		return nil, ErrTooLarge
 	}
-	s.become(int64(len(body)))
+	was := s.bytes
+	s.bytes = s.holdOf(n, n > smallBody)
+	s.budget.bytes.shrink(was, s.bytes)
 	return body, err
 }
 
-// Weigh counts what a JSON body will take once it is taken apart: many small values take many times their
-// length. A body of more than a user's whole share is counted as that share, so it is served, alone.
-func (s *Share) Weigh(body []byte) *Refusal {
-	weight := min(int64(len(body))+entryWeight*entries(body), s.budget.limits.PerUser)
-	if weight <= smallBody {
-		return nil
+// arrival is how long a body of n bytes may take to arrive.
+func (l Limits) arrival(n int64) time.Duration {
+	if n < 0 {
+		n = l.Largest
 	}
-	return s.become(weight)
+	return l.Grace + time.Duration(float64(n)/float64(max(l.Rate, 1))*float64(time.Second))
 }
 
-// become makes the share n bytes. It fails, and changes nothing, when it would grow and there is no room.
-func (s *Share) become(n int64) *Refusal {
-	b := s.budget
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	was, wasLarge := s.bytes, s.large
-	b.addLocked(s, -was)
-	s.large = n > smallBody
-	ref := b.roomLocked(s, n)
-	if ref != nil && n > was {
-		n, s.large = was, wasLarge
-	} else {
-		ref = nil
+// Weigh finds room for what a JSON body will take once it is taken apart, over its own bytes: many small
+// values take many times their length. It waits as Take does, until the same time. Holding the bytes while it
+// waits is safe, because nobody who has room for values waits for bytes.
+func (s *Share) Weigh(ctx context.Context, body []byte) *Refusal {
+	if int64(len(body))*entryWeight <= smallBody {
+		return nil
 	}
-	s.bytes = n
-	b.addLocked(s, n)
-	return ref
+	n := min(entryWeight*entries(body), s.budget.limits.Values.PerUser)
+	if n <= smallBody {
+		return nil
+	}
+	h := s.holdOf(n, false)
+	if ref := s.budget.values.take(ctx, h, s.ask.Until); ref != nil {
+		return ref
+	}
+	s.values = h
+	return nil
 }
 
 // entries is how many values JSON text holds, give or take one for each object and array.
@@ -210,16 +194,44 @@ func entries(body []byte) (n int64) {
 	return n
 }
 
+// Drop reads the request's body into to, which keeps what it wants of it, for as long as a body may take to
+// arrive. It reports whether the whole of it came, and was at most bytes long.
+func (b *Budget) Drop(w http.ResponseWriter, r *http.Request, to io.Writer, most int64) bool {
+	holdBack(r.Context())
+	_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(b.limits.arrival(most)))
+	n, err := io.Copy(to, io.LimitReader(r.Body, most+1))
+	return err == nil && n <= most
+}
+
 // Refuse sends the answer refuse writes to a request whose body there is no room for, and then drops the
 // body as it arrives, until the client has seen the answer and closes. What nobody reads stays in the
 // connection's receive buffer, which counts as this container's memory, and the HTTP server keeps the
 // connection half a second longer: in a flood those buffers are more than the budget itself. Saying that the
 // connection closes also keeps the server from waiting for the body before it sends the answer.
-func Refuse(w http.ResponseWriter, r *http.Request, refuse func()) {
+//
+// The answer states its length, so it is whole as soon as it is sent. Without one it would end only after
+// the body is dropped, and a proxy that is still sending the body by then (Kong) passes it on cut short.
+func Refuse(w http.ResponseWriter, r *http.Request, refuse func(http.ResponseWriter)) {
+	holdBack(r.Context())
 	conn := http.NewResponseController(w)
+	answer := heldAnswer{ResponseWriter: w, status: http.StatusOK}
+	refuse(&answer)
 	w.Header().Set("Connection", "close")
-	refuse()
+	w.Header().Set("Content-Length", strconv.Itoa(answer.body.Len()))
+	w.WriteHeader(answer.status)
+	_, _ = w.Write(answer.body.Bytes()) // whoever has gone does not read it
 	_ = conn.Flush()
 	_ = conn.SetReadDeadline(time.Now().Add(dropTimeout))
 	_, _ = io.Copy(io.Discard, r.Body) // whatever ends it, the call has its answer
 }
+
+// heldAnswer keeps an answer until its length is known.
+type heldAnswer struct {
+	http.ResponseWriter
+	status int
+	body   bytes.Buffer
+}
+
+func (h *heldAnswer) WriteHeader(status int) { h.status = status }
+
+func (h *heldAnswer) Write(p []byte) (int, error) { return h.body.Write(p) }

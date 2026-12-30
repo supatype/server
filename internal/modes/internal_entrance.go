@@ -5,6 +5,8 @@ import (
 	"net"
 	"net/http"
 	"time"
+
+	"github.com/supatype/server/internal/bodybudget"
 )
 
 // TenantHeader names the tenant a request is for, and TenantSigHeader carries Kong's signature of it.
@@ -34,8 +36,8 @@ func NewInternalEntranceServer(addr, managedRef string, next http.Handler, base 
 		Handler:           asOwnTenant(managedRef, next),
 		ReadHeaderTimeout: 2 * time.Second,
 		BaseContext:       func(net.Listener) context.Context { return base },
-		ConnContext: func(ctx context.Context, _ net.Conn) context.Context {
-			return context.WithValue(ctx, internalEntranceKey{}, managedRef)
+		ConnContext: func(ctx context.Context, c net.Conn) context.Context {
+			return context.WithValue(bodybudget.KeepConn(ctx, c), internalEntranceKey{}, managedRef)
 		},
 	}
 }

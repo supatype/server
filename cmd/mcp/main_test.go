@@ -135,8 +135,8 @@ func TestAppCallsAreGivenTheWaitOnTopOfTheWork(t *testing.T) {
 	if got := waitingForATurn(mcpserver.HTTPUpstream{Timeout: time.Second}).Timeout; got != 6*time.Second {
 		t.Errorf("timeout = %v, want a set timeout and the 5s wait", got)
 	}
-	if shutdownGrace != 20*time.Second {
-		t.Errorf("shutdown grace = %v, want 20s", shutdownGrace)
+	if shutdownGrace != 25*time.Second {
+		t.Errorf("shutdown grace = %v, want 25s", shutdownGrace)
 	}
 }
 

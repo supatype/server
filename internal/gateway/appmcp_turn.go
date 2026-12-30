@@ -12,10 +12,10 @@ import (
 
 // How a call takes its turn in the line and what it may count on while it has it.
 
-// appWorkTimeout is the longest a call keeps its turn. It is past the point where any MCP still listens, so
-// it never cuts off work whose answer somebody waits for; the paths that have a shorter budget of their
-// own (functions, transactions) keep to it.
-const appWorkTimeout = 30 * time.Second
+// answerTimeout is how long a client may take over an answer, from its first byte. The client is the MCP,
+// which reads answers whole and keeps no call for longer than this, so one that is slower has stopped
+// reading and must not keep a turn others wait for.
+const answerTimeout = 15 * time.Second
 
 // turnAsk is one call asking for a turn.
 type turnAsk struct {
@@ -34,8 +34,10 @@ type turnAsk struct {
 //
 // A call may be given up while it waits. Once it has its turn it is not tied to its client any more:
 // PostgREST and a function go on when their client leaves, so the turn is held until they are done, and a
-// write that is committed still gets its after hook.
-func (a *appMCP) inTurn(w http.ResponseWriter, r *http.Request, ask turnAsk, run func(*http.Request)) {
+// write that is committed still gets its after hook. PostgREST may take as long as the project's statement
+// timeout, up to 10 minutes on some plans, and no shorter limit is set here: a turn given back sooner would
+// let one more call in on top of those it still works on. The other paths have a budget of their own.
+func (a *appMCP) inTurn(w http.ResponseWriter, r *http.Request, ask turnAsk, run func(http.ResponseWriter, *http.Request)) {
 	turn, refused := ask.lane.enter(r.Context(), ask.sub, a.projectCaps(r), ask.wait)
 	if refused != nil {
 		writeLaneRefusal(w, ask.lane, refused, ask.hookRan != nil && ask.hookRan())
@@ -45,9 +47,36 @@ func (a *appMCP) inTurn(w http.ResponseWriter, r *http.Request, ask turnAsk, run
 	if turn.waited && !ask.again() {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), appWorkTimeout)
-	defer cancel()
-	run(r.WithContext(ctx))
+	run(&timedAnswer{ResponseWriter: w, limit: ask.lane.maxAnswer}, r.WithContext(context.WithoutCancel(r.Context())))
+}
+
+// timedAnswer gives the client so long to take an answer, from when it starts. A client that stops reading
+// would otherwise hold the call in a write, and its turn with it, for ever. The HTTP server takes the limit off
+// again before the connection's next request.
+type timedAnswer struct {
+	http.ResponseWriter
+	limit   time.Duration
+	started bool
+}
+
+// Unwrap lets http.ResponseController reach the writer underneath.
+func (t *timedAnswer) Unwrap() http.ResponseWriter { return t.ResponseWriter }
+
+func (t *timedAnswer) start() {
+	if !t.started {
+		t.started = true
+		_ = http.NewResponseController(t.ResponseWriter).SetWriteDeadline(time.Now().Add(t.limit))
+	}
+}
+
+func (t *timedAnswer) WriteHeader(status int) {
+	t.start()
+	t.ResponseWriter.WriteHeader(status)
+}
+
+func (t *timedAnswer) Write(p []byte) (int, error) {
+	t.start()
+	return t.ResponseWriter.Write(p)
 }
 
 // waitAllowed is how long r's MCP says it may wait (proxy.AppMCPLineWaitHeader). The lane holds it to its
@@ -60,25 +89,40 @@ func waitAllowed(r *http.Request) time.Duration {
 	return time.Duration(min(seconds, int(proxy.AppMCPLineWait/time.Second))) * time.Second
 }
 
-// stillAdmitted is what every route checks first, asked again: the app MCP is on, and the token and its
-// session are good. It answers the refusal itself.
-func (a *appMCP) stillAdmitted(w http.ResponseWriter, r *http.Request) bool {
+type waitLeftKey struct{}
+
+// waitLeft is what is left of the wait r is allowed: all of it, less what its body waited for room (holdBody).
+func waitLeft(r *http.Request) time.Duration {
+	if left, ok := r.Context().Value(waitLeftKey{}).(time.Duration); ok {
+		return left
+	}
+	return waitAllowed(r)
+}
+
+// notAdmitted is what every route checks first, asked again: the app MCP is on, and the token and its
+// session are good. It is nil when they are.
+func (a *appMCP) notAdmitted(r *http.Request) *appRefusal {
 	if _, on := a.app(r); !on {
-		writeAppOff(w)
-		return false
+		return appOff()
 	}
-	if _, ref := a.authenticate(r, bearerToken(r)); ref != nil {
+	_, ref := a.authenticate(r, bearerToken(r))
+	return ref
+}
+
+// stillAdmitted is notAdmitted, answering the refusal itself.
+func (a *appMCP) stillAdmitted(w http.ResponseWriter, r *http.Request) bool {
+	ref := a.notAdmitted(r)
+	if ref != nil {
 		writeAppRefusal(w, ref)
-		return false
 	}
-	return true
+	return ref == nil
 }
 
 // changedWhileWaiting refuses a call that was made ready for a project that has since been pushed again.
-func changedWhileWaiting(w http.ResponseWriter) {
+func changedWhileWaiting() *appRefusal {
 	ref := notExposed(http.StatusConflict, "")
 	ref.message = "what the app exposes changed while this call waited, so look at the tools again and send it again"
-	writeAppRefusal(w, ref)
+	return ref
 }
 
 // waitingData is a data call on its way through the hooks to PostgREST, where it takes its turn.
@@ -121,27 +165,35 @@ func dataInTurn(next http.Handler) http.Handler {
 			again:   func() bool { return d.again(w) },
 			hookRan: func() bool { return d.hooked },
 		}
-		d.app.inTurn(w, r, ask, func(r *http.Request) { next.ServeHTTP(&upstreamAnswer{ResponseWriter: w}, r) })
+		d.app.inTurn(w, r, ask, func(w http.ResponseWriter, r *http.Request) {
+			next.ServeHTTP(&upstreamAnswer{ResponseWriter: w}, r)
+		})
 	})
 }
 
-// again judges the call as serveData did. What is sent on was made from the first judgement, so a push that
-// changed which fields it reads refuses it.
+// again judges the call once more, and answers the refusal, saying so when the before hook had run.
 func (d *waitingData) again(w http.ResponseWriter) bool {
-	if !d.app.stillAdmitted(w, d.from) {
-		return false
+	ref := d.refusedNow()
+	if ref == nil {
+		return true
+	}
+	ref.hookRan = d.hooked
+	writeAppRefusal(w, ref)
+	return false
+}
+
+// refusedNow judges the call as serveData did. What is sent on was made from the first judgement, so a push
+// that changed which fields it reads refuses it.
+func (d *waitingData) refusedNow() *appRefusal {
+	if ref := d.app.notAdmitted(d.from); ref != nil {
+		return ref
 	}
 	app, _ := d.app.app(d.from)
 	call, ref := checkAppData(d.from, app, d.app.restSchema(d.from), d.caller.scopes)
-	if ref != nil {
-		writeAppRefusal(w, ref)
-		return false
+	if ref == nil && call.addSelect != d.call.addSelect {
+		return changedWhileWaiting()
 	}
-	if call.addSelect != d.call.addSelect {
-		changedWhileWaiting(w)
-		return false
-	}
-	return true
+	return ref
 }
 
 // upstreamAnswer passes an upstream's answer on to a client that may have gone. It takes off the mark only

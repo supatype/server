@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
+	"time"
 
 	"github.com/sirupsen/logrus"
 	"github.com/supatype/server/internal/bodybudget"
@@ -25,6 +26,7 @@ const (
 
 	reasonUserBodies = "user_bodies"
 	reasonBodies     = "bodies"
+	reasonBodiesFull = "bodies_waiting"
 )
 
 // noTurn is the body of the gateway's own refusal. Error is stable, Limit is the number that decided it, and
@@ -49,13 +51,12 @@ func (n noTurn) write(w http.ResponseWriter, retry int) {
 // writeLaneRefusal answers a call that got no turn. Its own work has not run.
 func writeLaneRefusal(w http.ResponseWriter, l *lane, ref *laneRefusal, hookRan bool) {
 	if ref.reason == laneAbandoned {
-		// The caller has gone, so this is for the access log.
-		utilities.WriteJSON(w, statusClientClosed, map[string]string{"error": laneAbandoned})
+		writeAbandoned(w)
 		return
 	}
 	body := noTurn{Reason: ref.reason, Lane: l.name, Limit: int64(ref.limit), Message: laneMessage(ref), BeforeHookRan: hookRan}
 	if hookRan {
-		body.Message += ". The write was not made, but the app's before hook for it had already run, and it will run again if the call is sent again"
+		body.Message += ". " + hookRanText
 	}
 	retry := retryAfterBusy
 	if ref.reason == laneUserFull || ref.reason == laneUserBusy {
@@ -64,30 +65,43 @@ func writeLaneRefusal(w http.ResponseWriter, l *lane, ref *laneRefusal, hookRan 
 	body.write(w, retry)
 }
 
+// writeAbandoned is for the access log: the caller has gone.
+func writeAbandoned(w http.ResponseWriter) {
+	utilities.WriteJSON(w, statusClientClosed, map[string]string{"error": laneAbandoned})
+}
+
 func laneMessage(ref *laneRefusal) string {
+	waited := ref.waited.Round(100 * time.Millisecond)
 	switch ref.reason {
 	case laneUserFull:
 		return fmt.Sprintf("this user already has %d calls running or waiting, the most one user may have at once: let some finish first", ref.limit)
 	case laneUserBusy:
-		return fmt.Sprintf("this user's own calls were running for the whole %s this call waited, and one user may run at most %d of this kind at once", ref.waited, ref.limit)
+		return fmt.Sprintf("this user's own calls were running for the whole %s this call waited, and one user may run at most %d of this kind at once", waited, ref.limit)
 	case laneFull:
 		return fmt.Sprintf("%d calls are already waiting in this project, the most it holds", ref.limit)
 	}
-	return fmt.Sprintf("the project was busy for the whole %s this call waited: it runs at most %d calls of this kind at once", ref.waited, ref.limit)
+	return fmt.Sprintf("the project was busy for the whole %s this call waited: it runs at most %d calls of this kind at once", waited, ref.limit)
 }
 
-// writeBodyRefusal answers a call whose body there is no room for. It has not been read.
+// writeBodyRefusal answers a call there was no room for: its body, or what that body takes once it is taken
+// apart. The call has not run.
 func writeBodyRefusal(w http.ResponseWriter, ref *bodybudget.Refusal) {
+	body, retry := noTurn{Reason: reasonBodies, Limit: ref.Limit}, retryAfterBusy
 	kib := ref.Limit >> 10
-	if ref.OwnShare {
-		noTurn{Reason: reasonUserBodies, Limit: ref.Limit,
-			Message: fmt.Sprintf("this user's calls already hold as much data as one user may send at once (%d KiB): let some finish first, or send less in each", kib),
-		}.write(w, retryAfterOwnCalls)
+	switch ref.Reason {
+	case bodybudget.Abandoned:
+		writeAbandoned(w)
 		return
+	case bodybudget.OwnShare:
+		body.Reason, retry = reasonUserBodies, retryAfterOwnCalls
+		body.Message = fmt.Sprintf("this user's calls already hold as much data as one user may send at once (%d KiB): let some finish first, or send less in each", kib)
+	case bodybudget.LineFull:
+		body.Reason = reasonBodiesFull
+		body.Message = fmt.Sprintf("%d calls with as much data as this one are already waiting to be read, the most the project holds: send less in one call, or try again shortly", ref.Limit)
+	default:
+		body.Message = fmt.Sprintf("the project's calls already hold as much data as it takes in at once (%d KiB): send less in one call, or try again shortly", kib)
 	}
-	noTurn{Reason: reasonBodies, Limit: ref.Limit,
-		Message: fmt.Sprintf("the project's calls already hold as much data as it takes in at once (%d KiB): send less in one call, or try again shortly", kib),
-	}.write(w, retryAfterBusy)
+	body.write(w, retry)
 }
 
 // projectCaps is the project's own mcp_app.limits, as they apply to a lane.

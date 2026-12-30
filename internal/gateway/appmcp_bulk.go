@@ -89,8 +89,8 @@ func respondBulk(w http.ResponseWriter, a *appMCP, caller appCaller, r *http.Req
 		}
 		return false
 	}
-	ask := turnAsk{lane: a.line.transactions, sub: caller.sub, wait: waitAllowed(r), again: again}
-	a.inTurn(w, r, ask, func(r *http.Request) { a.runBulk(w, caller, r, call) })
+	ask := turnAsk{lane: a.line.transactions, sub: caller.sub, wait: waitLeft(r), again: again}
+	a.inTurn(w, r, ask, func(w http.ResponseWriter, r *http.Request) { a.runBulk(w, caller, r, call) })
 }
 
 // readBulk reads and judges the call. It answers the refusal itself.

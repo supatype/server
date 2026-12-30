@@ -37,6 +37,8 @@ type appRefusal struct {
 	scope string
 	// message is a sentence for the caller, when there is one worth saying.
 	message string
+	// hookRan is true when the hook that runs before the write had run.
+	hookRan bool
 }
 
 // requireWrite is the refusal a token without the write scope gets, nil when it has it.

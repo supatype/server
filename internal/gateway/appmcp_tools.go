@@ -74,12 +74,12 @@ func respondTool(w http.ResponseWriter, a *appMCP, c appCaller, r *http.Request)
 			return false
 		}
 		if a.toolLane(call.tool) != lane {
-			changedWhileWaiting(w)
+			writeAppRefusal(w, changedWhileWaiting())
 			return false
 		}
 		return true
 	}
-	a.inTurn(w, r, turnAsk{lane: lane, sub: c.sub, wait: waitAllowed(r), again: again}, func(r *http.Request) {
+	a.inTurn(w, r, turnAsk{lane: lane, sub: c.sub, wait: waitLeft(r), again: again}, func(w http.ResponseWriter, r *http.Request) {
 		call.req = r
 		a.runTool(w, call)
 	})
@@ -247,10 +247,17 @@ func writeFunctionAnswer(w http.ResponseWriter, resp *http.Response, call toolCa
 	_, _ = w.Write(answer)
 }
 
+// tokenStart is how much of a token is looked for first. A short text is found many times faster than a
+// whole token, and an answer without it, which is nearly every one, is passed on as it is.
+const tokenStart = 32
+
 // redactAnswer takes the token out of an answer. When the read stopped short of the answer's end it
 // may hold the start of a token, which is taken off too.
 func redactAnswer(raw []byte, token string, short bool) []byte {
-	out := bytes.ReplaceAll(raw, []byte(token), []byte(redacted))
+	out := raw
+	if bytes.Contains(raw, []byte(token[:min(len(token), tokenStart)])) {
+		out = bytes.ReplaceAll(raw, []byte(token), []byte(redacted))
+	}
 	if !short {
 		return out
 	}
@@ -425,10 +432,16 @@ func writeToolTxError(w http.ResponseWriter, e *txwrite.Error) {
 	utilities.WriteJSON(w, e.Status, body)
 }
 
+// idleToolConns is how many connections to the functions worker are kept for the next call. Go keeps two,
+// so a project with more tools running at once would open a connection for nearly every call.
+const idleToolConns = 32
+
 // newToolHTTPClient is the client function tools are called with: a redirect is an answer, not a
 // reason to send the caller's minted token somewhere else.
 func newToolHTTPClient() *http.Client {
+	transport := &http.Transport{Proxy: http.ProxyFromEnvironment, IdleConnTimeout: 90 * time.Second, MaxIdleConnsPerHost: idleToolConns}
 	return &http.Client{
+		Transport:     transport,
 		Timeout:       toolFunctionTimeout,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}

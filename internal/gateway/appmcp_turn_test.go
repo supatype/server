@@ -237,7 +237,7 @@ func TestAUserWithNothingInFlightFindsAPlaceInAFullLine(t *testing.T) {
 		n   int
 	}{{"a", 23}, {"b", 30}, {"c", 23}, {"d", 24}} {
 		for range u.n {
-			w, ref := l.join(u.sub, projectCaps{})
+			w, _, ref := l.join(u.sub, projectCaps{})
 			if ref != nil {
 				t.Fatalf("%s refused: %+v", u.sub, ref)
 			}
@@ -246,21 +246,21 @@ func TestAUserWithNothingInFlightFindsAPlaceInAFullLine(t *testing.T) {
 			}
 		}
 	}
-	if _, ref := l.join("e", projectCaps{}); ref != nil {
+	if _, _, ref := l.join("e", projectCaps{}); ref != nil {
 		t.Fatalf("a user with nothing in flight was refused: %+v", ref)
 	}
 	select {
-	case <-last.ready:
+	case <-last.decided:
 	default:
 		t.Error("the newest call of the user with the most should have made room")
 	}
-	if last.granted {
+	if last.state == hasTurn {
 		t.Error("it made room by running")
 	}
 	if waiting := l.waitingNow(); waiting != 100 {
 		t.Errorf("%d waiting, want 100", waiting)
 	}
-	if _, ref := l.join("e", projectCaps{}); ref == nil || ref.reason != laneFull {
+	if _, _, ref := l.join("e", projectCaps{}); ref == nil || ref.reason != laneFull {
 		t.Errorf("a second call of the new user = %+v, want project_full", ref)
 	}
 	held.leave()
@@ -425,7 +425,7 @@ func TestACallMadeToGiveUpItsPlaceIsToldTheLineIsFull(t *testing.T) {
 		}()
 		eventually(t, "it waits", func() bool { return l.waitingNow() == i+1 })
 	}
-	if _, ref := l.join("b", projectCaps{}); ref != nil {
+	if _, _, ref := l.join("b", projectCaps{}); ref != nil {
 		t.Fatalf("a new user was refused: %+v", ref)
 	}
 	if ref := <-refused; ref == nil || ref.reason != laneFull || ref.limit != 2 {

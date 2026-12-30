@@ -47,7 +47,8 @@ type Deps struct {
 	// Line bounds the calls open to a gateway that keeps a line. Zero is DefaultLineCaps.
 	Line LineCaps
 	// LineWait is how long the timeout of Data allows a call to wait for its turn at the gateway, on top of
-	// the work. The gateway is told, and keeps a call no longer than that. Zero says nothing.
+	// the work. A request that waits here for room waits out of the same time. The gateway is told what is
+	// left, and keeps a call no longer than that. Zero says nothing, and lets no request wait.
 	LineWait time.Duration
 	// Bodies is the memory requests may take. Nil is DefaultBodies for this container.
 	Bodies *bodybudget.Budget
@@ -88,6 +89,8 @@ type served struct {
 	caller   mcpserver.Caller
 	manifest Manifest
 	caps     Limits
+	// lineWait is what is left of the wait a call is allowed, once its request had its room.
+	lineWait time.Duration
 	off      bool
 }
 
@@ -108,7 +111,7 @@ func Handler(d Deps) (http.Handler, error) {
 	if d.Bodies == nil {
 		d.Bodies = DefaultBodies(memlimit.Container())
 	}
-	gw := gatewayClient{verify: d.Verify, data: d.Data, lineWait: d.LineWait}
+	gw := gatewayClient{verify: d.Verify, data: d.Data}
 	e := &endpoint{
 		d: d, gw: gw, keys: newKeyExchanger(d.Verify, d.Clock), modelsTTL: d.ModelsTTL,
 		verifier:  mcpserver.NewCachingVerifier(gw, d.VerifyTTL, d.Clock),
@@ -269,11 +272,12 @@ func (e *endpoint) admitted(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, id.Project, err)
 		return
 	}
-	release, ok := e.holdBody(w, r, id)
+	left, release, ok := e.holdBody(w, r, id, s.caps)
 	if !ok {
 		return
 	}
 	defer release()
+	s.lineWait = left
 	e.mcp.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), servedKey{}, s)))
 }
 
@@ -318,7 +322,7 @@ func (e *endpoint) serverFor(r *http.Request) *sdk.Server {
 		return newOffServer()
 	}
 	ts := e.tools
-	ts.caps, ts.client = s.caps, r.Context()
+	ts.caps, ts.client, ts.gw.lineWait = s.caps, r.Context(), s.lineWait
 	return newServer(ts, s.caller, s.manifest)
 }
 

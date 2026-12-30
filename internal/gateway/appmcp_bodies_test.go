@@ -41,75 +41,134 @@ func taskOf(n int) []byte {
 	return []byte(`{"title":"` + strings.Repeat("x", n-len(around)) + `"}`)
 }
 
-// assertNoBodies fails when the room of any call was not given back.
-func (r *lineRig) assertNoBodies(t *testing.T) {
+// small gives the rig the body budget of a container of 64 MiB: 4 MiB, 3 of them for large bodies.
+func (r *lineRig) small() *bodybudget.Budget {
+	r.mcp.bodies = newAppBodies(64<<20, true)
+	return r.mcp.bodies
+}
+
+// takeRoom takes 1 MiB for each user, and returns what gives it back.
+func takeRoom(t *testing.T, b *bodybudget.Budget, users ...string) (free func()) {
 	t.Helper()
-	b := r.mcp.bodies
 	var shares []*bodybudget.Share
-	for _, user := range []string{"x", "y"} {
-		s, ref := b.Take("", user, b.Limits().PerUser/4)
+	for _, user := range users {
+		s, ref := b.Take(t.Context(), bodybudget.Ask{User: user, Length: 1 << 20})
 		if ref != nil {
-			t.Fatalf("room was not given back: %+v", ref)
+			t.Fatalf("no room for %s: %+v", user, ref)
 		}
 		shares = append(shares, s)
 	}
-	for _, s := range shares {
-		s.Release()
+	return func() {
+		for _, s := range shares {
+			s.Release()
+		}
+	}
+}
+
+// createIn is create, by a caller that waits so many seconds at most.
+func (r *lineRig) createIn(t *testing.T, seconds, token string, body []byte) (*httptest.ResponseRecorder, time.Duration) {
+	t.Helper()
+	start := time.Now()
+	rec := r.do(http.MethodPost, "/rest/v1/task?select=id", func(req *http.Request) {
+		proven(token, testMCPKey, string(body))(req)
+		req.Header.Set("X-Supatype-App-Line-Wait", seconds)
+	})
+	return rec, time.Since(start)
+}
+
+func TestABodyWaitsForRoomAndIsThenServed(t *testing.T) {
+	r := newLineRig(t, lineManifest())
+	free := takeRoom(t, r.small(), "a", "b", "c")
+	time.AfterFunc(300*time.Millisecond, free)
+	rec, took := r.createIn(t, "5", signApp(t, appClaims()), taskOf(1<<20))
+	if rec.Code >= 400 || took < 250*time.Millisecond {
+		t.Errorf("%d after %v: %.200s", rec.Code, took, rec.Body)
+	}
+	takeRoom(t, r.mcp.bodies, "x", "y", "z")
+}
+
+// The wait for room and the wait for a turn come out of the same time.
+func TestABodyAndItsCallWaitForOneTimeAndNotTwo(t *testing.T) {
+	r := newLineRig(t, lineManifest())
+	free := takeRoom(t, r.small(), "a", "b", "c")
+	time.AfterFunc(1200*time.Millisecond, free)
+	defer fill(t, r.mcp.line.rest)()
+	rec, took := r.createIn(t, "2", signApp(t, appClaims()), taskOf(1<<20))
+	if body := bodyOf(rec.Body.Bytes()); body["reason"] != "wait_expired" || took < 1900*time.Millisecond || took > 2700*time.Millisecond {
+		t.Errorf("%v after %v, want a refusal by the line after 2s in all", body, took)
 	}
 }
 
 func TestACallThereIsNoRoomForIsRefused(t *testing.T) {
 	r := newLineRig(t, lineManifest())
-	r.mcp.bodies = newAppBodies(64<<20, true)
-	share := r.mcp.bodies.Limits().PerUser
+	r.small()
 	tok := signApp(t, appClaims(withClaim("sub", "big")))
-	own, _ := r.mcp.bodies.Take("", "big", share)
-	rec := r.create(t, tok, strings.NewReader("{}"), 2)
+	free := takeRoom(t, r.mcp.bodies, "big", "big")
+	rec, took := r.createIn(t, "1", tok, taskOf(1<<20))
 	body := bodyOf(rec.Body.Bytes())
-	if rec.Code != http.StatusTooManyRequests || body["reason"] != "user_bodies" || body["limit"] != float64(share) ||
-		rec.Header().Get("Retry-After") != "1" || rec.Header().Get("X-Supatype-App-Line-Refused") == "" {
-		t.Errorf("over the user's share: %d %v %v", rec.Code, rec.Header(), body)
+	if rec.Code != http.StatusTooManyRequests || body["reason"] != "user_bodies" || body["limit"] != float64(2<<20) ||
+		rec.Header().Get("Retry-After") != "1" || rec.Header().Get("X-Supatype-App-Line-Refused") == "" || took < 900*time.Millisecond {
+		t.Errorf("over the user's share: %d %v %v after %v", rec.Code, rec.Header(), body, took)
 	}
-	own.Release()
-	for _, user := range []string{"a", "b", "c"} {
-		s, _ := r.mcp.bodies.Take("", user, 1<<20)
-		defer s.Release()
-	}
-	rec = r.create(t, tok, strings.NewReader("{}"), -1)
+	free()
+	takeRoom(t, r.mcp.bodies, "a", "b", "c")
+	rec, _ = r.createIn(t, "1", tok, taskOf(1<<20))
 	if body := bodyOf(rec.Body.Bytes()); rec.Code != http.StatusTooManyRequests || body["reason"] != "bodies" || rec.Header().Get("Retry-After") != "5" {
-		t.Errorf("over the project's, of no stated length: %d %v", rec.Code, body)
+		t.Errorf("over the project's: %d %v", rec.Code, body)
 	}
-	if rec := r.create(t, tok, bytes.NewReader(taskOf(60<<10)), 60<<10); rec.Code >= 400 {
-		t.Errorf("a small call beside large ones: %d %s", rec.Code, rec.Body)
+	if rec, took := r.createIn(t, "5", tok, taskOf(60<<10)); rec.Code >= 400 || took > time.Second {
+		t.Errorf("a small call beside large ones: %d after %v %s", rec.Code, took, rec.Body)
 	}
 }
 
-// A body that is small on the wire and large once it is taken apart is refused when that does not fit.
-func TestADenseBodyThereIsNoRoomForIsRefused(t *testing.T) {
+// A body that is small on the wire and large once it is taken apart waits for room for that.
+func TestADenseBodyWaitsForRoomForItsValues(t *testing.T) {
 	r := newLineRig(t, lineManifest())
-	r.mcp.bodies = newAppBodies(64<<20, true)
-	for _, user := range []string{"a", "b"} {
-		s, _ := r.mcp.bodies.Take("", user, 1<<20)
-		defer s.Release()
-	}
+	r.small()
 	dense := []byte("[" + strings.Repeat("{},", 30<<10) + "{}]")
+	other, ref := r.mcp.bodies.Take(t.Context(), bodybudget.Ask{User: "a", Length: int64(len(dense))})
+	if ref == nil {
+		ref = other.Weigh(t.Context(), dense)
+	}
+	if ref != nil {
+		t.Fatal(ref)
+	}
 	tok := signApp(t, appClaims())
-	rec := r.create(t, tok, bytes.NewReader(dense), int64(len(dense)))
+	rec, _ := r.createIn(t, "1", tok, dense)
 	if body := bodyOf(rec.Body.Bytes()); rec.Code != http.StatusTooManyRequests || body["reason"] != "bodies" {
 		t.Errorf("answer %d %v", rec.Code, body)
 	}
 	if n := r.ran(); n != 0 {
 		t.Errorf("%d things ran", n)
 	}
-	text := taskOf(len(dense))
-	if rec := r.create(t, tok, bytes.NewReader(text), int64(len(text))); rec.Code >= 400 {
+	if rec, _ := r.createIn(t, "1", tok, taskOf(len(dense))); rec.Code >= 400 {
 		t.Errorf("one text of the same length: %d %s", rec.Code, rec.Body)
+	}
+	other.Release()
+	if rec, _ := r.createIn(t, "1", tok, dense); rec.Code == http.StatusTooManyRequests {
+		t.Errorf("with room again: %d %s", rec.Code, rec.Body)
+	}
+}
+
+func TestWhatACallIsToldWhenItsBodyIsNotTakenIn(t *testing.T) {
+	for reason, want := range map[bodybudget.Reason]struct {
+		status int
+		text   string
+	}{
+		bodybudget.LineFull:  {http.StatusTooManyRequests, "32 calls with as much data"},
+		bodybudget.Abandoned: {statusClientClosed, "abandoned"},
+	} {
+		rec := httptest.NewRecorder()
+		writeBodyRefusal(rec, &bodybudget.Refusal{Reason: reason, Limit: 32})
+		if rec.Code != want.status || !strings.Contains(rec.Body.String(), want.text) {
+			t.Errorf("reason %d: %d %s", reason, rec.Code, rec.Body)
+		}
 	}
 }
 
 func TestTheRoomOfACallIsGivenBackHoweverItEnds(t *testing.T) {
 	r := newLineRig(t, lineManifest())
-	r.mcp.bodies = newAppBodies(64<<20, true)
+	r.small()
 	tok := signApp(t, appClaims())
 	big := taskOf(maxAppBody)
 	for range 5 {
@@ -124,11 +183,11 @@ func TestTheRoomOfACallIsGivenBackHoweverItEnds(t *testing.T) {
 		if rec := r.create(t, tok, bytes.NewReader(taskOf(maxAppBody+1)), -1); rec.Code != http.StatusBadRequest {
 			t.Errorf("too large and not stated: %d %s", rec.Code, rec.Body)
 		}
-		if rec := r.create(t, tok, unread{t}, maxAppBody+1); rec.Code != http.StatusBadRequest {
+		if rec := r.create(t, tok, strings.NewReader(""), maxAppBody+1); rec.Code != http.StatusBadRequest {
 			t.Errorf("too large: %d %s", rec.Code, rec.Body)
 		}
 	}
-	r.assertNoBodies(t)
+	takeRoom(t, r.mcp.bodies, "x", "y", "z")
 }
 
 // Only a caller with a token the project signed, still in force, may take any room. A token another service
@@ -150,7 +209,7 @@ func TestAToolsArgumentsOverTheMostAreRefusedInItsOwnWords(t *testing.T) {
 	r := newLineRig(t, lineManifest())
 	rec := r.do(http.MethodPost, "/app-mcp/tools/summarise_week", func(req *http.Request) {
 		proven(signApp(t, appClaims()), testMCPKey, "")(req)
-		req.Body, req.ContentLength = io.NopCloser(unread{t}), maxAppBody+1
+		req.Body, req.ContentLength = io.NopCloser(strings.NewReader("")), maxAppBody+1
 	})
 	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "the arguments are over") {
 		t.Errorf("answer %d %s", rec.Code, rec.Body)

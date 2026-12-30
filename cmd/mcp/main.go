@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/sirupsen/logrus"
+	"github.com/supatype/server/internal/bodybudget"
 	"github.com/supatype/server/internal/config"
 	"github.com/supatype/server/internal/mcp/appmcp"
 	"github.com/supatype/server/internal/mcp/mcpserver"
@@ -32,10 +33,10 @@ func main() {
 	}
 }
 
-// shutdownGrace lets the longest app MCP call finish, its wait for a turn included, so a rollout does not
-// cut off a write the agent is still waiting to hear about. The usage post comes after it, so a pod needs
-// 30 seconds to stop, and a preStop wait on top of that.
-const shutdownGrace = mcpserver.DefaultUpstreamTimeout + proxy.AppMCPLineWait
+// shutdownGrace lets the longest app MCP call finish, its request's arrival and its wait included, so a
+// rollout does not cut off a write the agent is still waiting to hear about. The usage post comes after it,
+// so a pod needs 35 seconds to stop, and a preStop wait on top of that.
+const shutdownGrace = appmcp.BodyTime + proxy.AppMCPLineWait + mcpserver.DefaultUpstreamTimeout
 
 // service is what build assembles: the handler, where it listens, and the usage reporter of a
 // deployment that meters calls (nil for one that does not).
@@ -50,7 +51,7 @@ func run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	srv := &http.Server{Addr: svc.addr, Handler: svc.handler, ReadHeaderTimeout: 5 * time.Second}
+	srv := &http.Server{Addr: svc.addr, Handler: svc.handler, ReadHeaderTimeout: 5 * time.Second, ConnContext: bodybudget.KeepConn}
 	errc := make(chan error, 1)
 	go func() { errc <- srv.ListenAndServe() }()
 	if svc.usage != nil {

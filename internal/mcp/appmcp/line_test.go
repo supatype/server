@@ -273,6 +273,20 @@ func TestARefusalAfterABeforeHookIsWordedAsOne(t *testing.T) {
 	}
 }
 
+func TestAStepUpAfterABeforeHookSaysTheHookRan(t *testing.T) {
+	step := http.Header{"Www-Authenticate": {`Bearer error="insufficient_scope"`}}
+	for body, want := range map[string]bool{`{"error":"insufficient_scope","before_hook_ran":true,"message":"the hook had run"}`: true, `{"error":"insufficient_scope"}`: false} {
+		got := refusal(mcpserver.UpstreamResponse{Status: 403, Header: step, Body: []byte(body)}, "a-token").Msg
+		if !strings.Contains(got, "mcp:write") || strings.Contains(got, "the hook had run") != want {
+			t.Errorf("%s: %q", body, got)
+		}
+	}
+	got := refusal(mcpserver.UpstreamResponse{Status: 401, Body: []byte(`{"error":"invalid_token","before_hook_ran":true,"message":"the hook had run"}`)}, "a-token").Msg
+	if !strings.Contains(got, "sign in again: the hook had run") {
+		t.Errorf("another refusal: %q", got)
+	}
+}
+
 // Three users at their own cap must leave room for the first call of others.
 func TestAProjectKeepsRoomForUsersWithNothingInFlight(t *testing.T) {
 	l, caps := newCallLimits(), newLimitPolicy(Limits{PerUserInFlight: 2, PerUserPerMinute: 1000, PerProjectInFlight: 64}, Limits{}, LineCaps{}, nil).forManifest(testTenant, parseLined(t))

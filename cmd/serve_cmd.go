@@ -14,10 +14,12 @@ import (
 	"github.com/pkg/errors"
 	"github.com/sirupsen/logrus"
 	"github.com/spf13/cobra"
+	"github.com/supatype/server/internal/bodybudget"
 	"github.com/supatype/server/internal/conf"
 	"github.com/supatype/server/internal/config"
 	"github.com/supatype/server/internal/gateway"
 	"github.com/supatype/server/internal/modes"
+	"github.com/supatype/server/internal/observability"
 	"github.com/supatype/server/internal/utilities"
 )
 
@@ -46,6 +48,9 @@ func serve(ctx context.Context) {
 	authCfg, err := conf.LoadGlobalFromEnv()
 	if err != nil {
 		logrus.WithError(err).Fatal("unable to load authCfg")
+	}
+	if err := observability.ConfigureProfiler(ctx, &authCfg.Profiler); err != nil {
+		logrus.WithError(err).Error("unable to configure profiler")
 	}
 	srvCfg, err := config.Load()
 	if err != nil {
@@ -104,6 +109,7 @@ func serve(ctx context.Context) {
 		BaseContext: func(net.Listener) context.Context {
 			return baseCtx
 		},
+		ConnContext: bodybudget.KeepConn,
 	}
 	log := logrus.WithField("component", "api")
 	internalSrv := startInternalEntrance(srvCfg, handler, baseCtx, &wg)

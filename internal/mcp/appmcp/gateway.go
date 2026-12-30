@@ -200,8 +200,11 @@ type restCall struct {
 	fn     string
 }
 
+// headerSlack keeps a call that had its room at once from being a second short: the header has whole seconds.
+const headerSlack = 50 * time.Millisecond
+
 func (g gatewayClient) send(ctx context.Context, c mcpserver.Caller, method, path string, body []byte, h http.Header) (mcpserver.UpstreamResponse, error) {
-	if seconds := int(g.lineWait / time.Second); seconds > 0 {
+	if seconds := int((g.lineWait + headerSlack) / time.Second); seconds > 0 {
 		if h = h.Clone(); h == nil {
 			h = http.Header{}
 		}
@@ -248,50 +251,71 @@ var refusalText = map[string]string{
 	"hook_invalid":          "a hook for this table answered with something that could not be applied, so nothing was written",
 }
 
+// gatewayRefusal is the body of a refusal, as far as this service reads it.
+type gatewayRefusal struct {
+	Error      string `json:"error"`
+	Column     string `json:"column"`
+	Path       string `json:"path"`
+	Key        string `json:"key"`
+	Max        int    `json:"max"`
+	Constraint string `json:"constraint"`
+	Message    string `json:"message"`
+	HookRan    bool   `json:"before_hook_ran"`
+}
+
+// text is the refusal in words, and false for a code this service does not know.
+func (e gatewayRefusal) text() (string, bool) {
+	if text, ok := toolRefusal(e.Error, e.Path, e.Message); ok {
+		return fmt.Sprintf("%s [%s]", text, e.Error), true
+	}
+	text, ok := refusalText[e.Error]
+	if !ok {
+		return "", false
+	}
+	if e.Column != "" {
+		text += fmt.Sprintf(" (field %q)", e.Column)
+	}
+	if e.Key != "" {
+		text += fmt.Sprintf(" (record %q)", e.Key)
+	}
+	if e.Path != "" {
+		text += fmt.Sprintf(" at %s", e.Path)
+	}
+	if e.Max > 0 {
+		text += fmt.Sprintf(" (at most %d)", e.Max)
+	}
+	if e.Constraint != "" {
+		text += fmt.Sprintf(" (constraint %q)", e.Constraint)
+	}
+	if e.Message != "" {
+		text += ": " + e.Message
+	}
+	return fmt.Sprintf("%s [%s]", text, e.Error), true
+}
+
+// scopeText is what a call that needs the write scope is told.
+func (e gatewayRefusal) scopeText() string {
+	text := "this connection can only read: writing needs the mcp:write scope, so sign in again and approve write access"
+	if e.HookRan {
+		text += ". " + e.Message
+	}
+	return text
+}
+
 // refusal says what the gateway did not allow.
 func refusal(resp mcpserver.UpstreamResponse, token string) *gatewayError {
-	if resp.Status == http.StatusForbidden && strings.Contains(resp.Header.Get("WWW-Authenticate"), "insufficient_scope") {
-		return &gatewayError{Status: resp.Status, Msg: "this connection can only read: writing needs the mcp:write scope, so sign in again and approve write access"}
-	}
 	if resp.Header.Get(proxy.AppMCPLineRefusedHeader) != "" {
 		return &gatewayError{Status: resp.Status, Msg: mcpserver.Redact(noTurnText(resp), token), NoTurn: true}
 	}
-	var e struct {
-		Error      string `json:"error"`
-		Column     string `json:"column"`
-		Path       string `json:"path"`
-		Key        string `json:"key"`
-		Max        int    `json:"max"`
-		Constraint string `json:"constraint"`
-		Message    string `json:"message"`
+	var e gatewayRefusal
+	readable := json.Unmarshal(resp.Body, &e) == nil
+	msg, known := e.text()
+	switch {
+	case resp.Status == http.StatusForbidden && strings.Contains(resp.Header.Get("WWW-Authenticate"), "insufficient_scope"):
+		msg = e.scopeText()
+	case !readable || !known:
+		msg = fmt.Sprintf("the gateway answered %d %s: %s", resp.Status, http.StatusText(resp.Status), mcpserver.TrimBody(resp.Body))
 	}
-	if json.Unmarshal(resp.Body, &e) == nil {
-		if text, ok := toolRefusal(e.Error, e.Path, e.Message); ok {
-			return &gatewayError{Status: resp.Status, Msg: mcpserver.Redact(fmt.Sprintf("%s [%s]", text, e.Error), token)}
-		}
-		if text, ok := refusalText[e.Error]; ok {
-			if e.Column != "" {
-				text += fmt.Sprintf(" (field %q)", e.Column)
-			}
-			if e.Key != "" {
-				text += fmt.Sprintf(" (record %q)", e.Key)
-			}
-			if e.Path != "" {
-				text += fmt.Sprintf(" at %s", e.Path)
-			}
-			if e.Max > 0 {
-				text += fmt.Sprintf(" (at most %d)", e.Max)
-			}
-			if e.Constraint != "" {
-				text += fmt.Sprintf(" (constraint %q)", e.Constraint)
-			}
-			if e.Message != "" {
-				text += ": " + e.Message
-			}
-			return &gatewayError{Status: resp.Status, Msg: mcpserver.Redact(fmt.Sprintf("%s [%s]", text, e.Error), token)}
-		}
-	}
-	msg := fmt.Sprintf("the gateway answered %d %s: %s", resp.Status, http.StatusText(resp.Status), mcpserver.TrimBody(resp.Body))
 	return &gatewayError{Status: resp.Status, Msg: mcpserver.Redact(msg, token)}
 }
 

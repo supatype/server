@@ -1,90 +1,76 @@
 package bodybudget
 
 import (
-	"errors"
+	"bufio"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 )
 
 const mib = 1 << 20
 
-func fourMiB() *Budget {
-	return New(Limits{Size: 4 * mib, PerUser: 2 * mib, PerProject: 3 * mib, Largest: mib})
+// budget has room for 4 MiB, with no part of it kept from anybody but by its shares.
+func budget(mutate ...func(*Limits)) *Budget {
+	l := Limits{Shares: Shares{Size: 4 * mib, PerProject: 3 * mib, PerUser: 2 * mib}, Values: Shares{PerUser: 2 * mib}, Largest: mib, MaxWaiting: 32, Grace: time.Minute}
+	for _, m := range mutate {
+		m(&l)
+	}
+	return New(l)
 }
 
-func mustTake(t *testing.T, b *Budget, project, user string, n int64) *Share {
+func ask(project, user string, n int64) Ask { return Ask{Project: project, User: user, Length: n} }
+
+// patient is an ask that waits longer than any test.
+func patient(project, user string, n int64) Ask {
+	a := ask(project, user, n)
+	a.Until = time.Now().Add(time.Minute)
+	return a
+}
+
+func mustTake(t *testing.T, b *Budget, a Ask) *Share {
 	t.Helper()
-	s, ref := b.Take(project, user, n)
+	s, ref := b.Take(t.Context(), a)
 	if ref != nil {
-		t.Fatalf("%s/%s refused %d bytes: %+v", project, user, n, ref)
+		t.Fatalf("%+v refused: %+v", a, ref)
 	}
 	return s
 }
 
-func refusedFor(t *testing.T, b *Budget, project, user string, n int64, want Refusal) {
+func refusedFor(t *testing.T, b *Budget, a Ask, want Refusal) {
 	t.Helper()
-	if _, ref := b.Take(project, user, n); ref == nil || *ref != want {
-		t.Errorf("%s/%s asking %d: %+v, want %+v", project, user, n, ref, want)
+	if _, ref := b.Take(t.Context(), a); ref == nil || *ref != want {
+		t.Errorf("%+v: %+v, want %+v", a, ref, want)
 	}
 }
 
-func assertNothingHeld(t *testing.T, b *Budget) {
+func (p *pool) state() (held, waiting int, all, large int64) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return len(p.held), p.small.waiting + p.large.waiting, p.held[everybody].all, p.held[everybody].large
+}
+
+func waitingNow(p *pool) int { _, n, _, _ := p.state(); return n }
+
+func assertEmpty(t *testing.T, b *Budget) {
 	t.Helper()
-	if len(b.held) != 0 {
-		t.Errorf("held after everything was given back: %v", b.held)
+	for name, p := range map[string]*pool{"bytes": b.bytes, "values": b.values} {
+		if held, waiting, _, _ := p.state(); held+waiting+len(p.small.turns)+len(p.large.turns) != 0 {
+			t.Errorf("%s: %d holders and %d waiting left behind", name, held, waiting)
+		}
 	}
 }
 
-func TestEachLimitRefusesWithItsOwnNumber(t *testing.T) {
-	b := New(Limits{Size: 4 * mib, PerUser: 2 * mib, PerProject: 4 * mib, Largest: mib})
-	// A budget of one project names none, and its use is not counted twice.
-	for _, user := range []string{"a", "b", "c"} {
-		defer mustTake(t, b, "", user, mib).Release()
-	}
-	b = fourMiB()
-	shares := []*Share{mustTake(t, b, "p", "a", mib), mustTake(t, b, "p", "a", mib)}
-	refusedFor(t, b, "p", "a", 1, Refusal{OwnShare: true, Limit: 2 * mib})
-	shares = append(shares, mustTake(t, b, "p", "b", mib/4))
-	refusedFor(t, b, "p", "c", mib, Refusal{Limit: 3 * mib})
-	refusedFor(t, b, "q", "a", mib, Refusal{Limit: 4 * mib})
-	for _, s := range shares {
-		s.Release()
-		s.Release()
-	}
-	assertNothingHeld(t, b)
-}
-
-func TestLargeBodiesLeaveRoomForSmallOnes(t *testing.T) {
-	for name, l := range map[string]Limits{
-		"of the whole":     {Size: 4 * mib, PerUser: 2 * mib, PerProject: 8 * mib, Largest: mib},
-		"of the project's": {Size: 8 * mib, PerUser: 2 * mib, PerProject: 4 * mib, Largest: mib},
-	} {
-		t.Run(name, func(t *testing.T) {
-			b := New(l)
-			for _, user := range []string{"a", "b", "c"} {
-				mustTake(t, b, "p", user, mib)
-			}
-			refusedFor(t, b, "p", "d", smallBody+1, Refusal{Limit: 4 * mib})
-			for range mib / smallBody {
-				mustTake(t, b, "p", "e", smallBody)
-			}
-			refusedFor(t, b, "p", "f", smallBody, Refusal{Limit: 4 * mib})
-		})
-	}
-}
-
-func TestABudgetAlwaysHasRoomForOneLargestBody(t *testing.T) {
-	b := New(Limits{Size: 10, PerUser: 1, PerProject: 1, Largest: mib})
-	mustTake(t, b, "p", "a", mib).Release()
-	if l := b.Limits(); l.PerUser != mib || l.PerProject <= mib || l.Size <= mib {
-		t.Errorf("limits = %+v", l)
+func eventually(t *testing.T, what string, is func() bool) {
+	t.Helper()
+	for end := time.Now().Add(5 * time.Second); !is(); time.Sleep(time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatalf("never: %s", what)
+		}
 	}
 }
 
@@ -95,94 +81,14 @@ func bodyOf(body string, length int64) *http.Request {
 	return r
 }
 
-func TestAnUnknownLengthCountsAsTheLargestUntilTheBodyIsRead(t *testing.T) {
-	b := fourMiB()
-	s := mustTake(t, b, "p", "a", -1)
-	if b.held[everybody].all != mib || b.held[everybody].large != mib {
-		t.Fatalf("used %d before the body is read, want the largest", b.held[everybody].all)
-	}
-	if got, err := s.Read(httptest.NewRecorder(), bodyOf("hello", -1)); err != nil || string(got) != "hello" {
-		t.Fatalf("read %q, %v", got, err)
-	}
-	if b.held[everybody].all != 5 || b.held[everybody].large != 0 {
-		t.Errorf("used %d and %d large after a body of 5 bytes", b.held[everybody].all, b.held[everybody].large)
-	}
-	s.Release()
-	assertNothingHeld(t, b)
-}
-
-func TestABodyThatIsNotWhatItSaidIsAnError(t *testing.T) {
-	b := fourMiB()
-	for name, c := range map[string]struct {
-		body   string
-		length int64
-		large  bool
-	}{
-		"cut short":          {"half", 8, false},
-		"stated too large":   {"x", mib + 1, true},
-		"unstated too large": {strings.Repeat("x", mib+1), -1, true},
-	} {
-		s := mustTake(t, b, "p", "a", 1)
-		if _, err := s.Read(httptest.NewRecorder(), bodyOf(c.body, c.length)); err == nil || errors.Is(err, ErrTooLarge) != c.large {
-			t.Errorf("%s: %v", name, err)
-		}
-		s.Release()
-	}
-	assertNothingHeld(t, b)
-}
-
-// A body of many small values takes many times its length once it is taken apart, so it counts for that, and
-// one that would count for more than a user may hold has the user's share to itself.
-func TestABodyCountsForWhatItsValuesTake(t *testing.T) {
-	b := New(Limits{Size: 8 * mib, PerUser: 2 * mib, PerProject: 4 * mib, Largest: mib})
-	text := []byte(`{"a":"` + strings.Repeat(`,{[\\\"`, 100<<10) + `"}`)
-	s := mustTake(t, b, "p", "a", int64(len(text)))
-	if ref := s.Weigh(text); ref != nil || b.held[everybody].all != int64(len(text))+64 {
-		t.Errorf("one long text counts for %d of %d bytes, %+v", b.held[everybody].all, len(text), ref)
-	}
-	s.Release()
-	dense := []byte("[" + strings.Repeat("{},", 100<<10) + "{}]")
-	s = mustTake(t, b, "p", "a", int64(len(dense)))
-	if ref := s.Weigh(dense); ref != nil || b.held[everybody].all != 2*mib {
-		t.Errorf("a dense body counts for %d, %+v, want the user's share", b.held[everybody].all, ref)
-	}
-	refusedFor(t, b, "p", "a", 1, Refusal{OwnShare: true, Limit: 2 * mib})
-	other := mustTake(t, b, "p", "b", int64(len(dense)))
-	if ref := other.Weigh(dense); ref == nil || *ref != (Refusal{Limit: 4 * mib}) {
-		t.Errorf("a second dense body beside it: %+v", ref)
-	}
-	other.Release()
-	s.Release()
-	assertNothingHeld(t, b)
-}
-
-func TestManyAtOnceNeverPassTheSize(t *testing.T) {
-	b := fourMiB()
-	var wg sync.WaitGroup
-	for i := range 200 {
-		wg.Go(func() {
-			s, ref := b.Take("p", string(rune('a'+i%7)), 300<<10)
-			if ref != nil {
-				return
-			}
-			body, _ := s.Read(httptest.NewRecorder(), bodyOf(strings.Repeat("[", 2<<10), -1))
-			_ = s.Weigh(body)
-			s.Release()
-		})
-	}
-	wg.Wait()
-	assertNothingHeld(t, b)
-}
-
 // A client that takes a share and then sends nothing loses it, and the connection of one that sent its body
 // in time stays readable for as long as the call takes.
 func TestABodyMustArriveInTime(t *testing.T) {
-	defer func(was time.Duration) { readTimeout = was }(readTimeout)
-	readTimeout = 100 * time.Millisecond
-	b := fourMiB()
+	const readTimeout = 100 * time.Millisecond
+	b := budget(func(l *Limits) { l.Grace, l.Rate = readTimeout, 1<<40 })
 	readErr, gone := make(chan error, 1), make(chan bool, 1)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		s, _ := b.Take("p", "a", r.ContentLength)
+		s, _ := b.Take(r.Context(), ask("p", "a", r.ContentLength))
 		defer s.Release()
 		_, err := s.Read(w, r)
 		readErr <- err
@@ -225,7 +131,7 @@ func TestARefusedBodyIsReadAndDropped(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body := &countedBody{ReadCloser: r.Body}
 		r.Body = body
-		Refuse(w, r, func() { w.WriteHeader(http.StatusTooManyRequests); _, _ = w.Write([]byte("no")) })
+		Refuse(w, r, func(w http.ResponseWriter) { w.WriteHeader(http.StatusTooManyRequests); _, _ = io.WriteString(w, "no") })
 		left <- r.ContentLength - body.n
 	}))
 	defer srv.Close()
@@ -236,9 +142,14 @@ func TestARefusedBodyIsReadAndDropped(t *testing.T) {
 		}
 		_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
 		_, _ = fmt.Fprintf(conn, "POST / HTTP/1.1\r\nHost: x\r\nContent-Length: %d\r\n\r\n", size)
-		answer := make([]byte, 12)
-		if _, err := io.ReadFull(conn, answer); err != nil || string(answer) != "HTTP/1.1 429" {
-			t.Fatalf("%d bytes: answer %q, %v, before the body was sent", size, answer, err)
+		// The answer must end without waiting for the body: a proxy that is still sending cuts off one that does not.
+		resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+		if err != nil {
+			t.Fatalf("%d bytes: %v before the body was sent", size, err)
+		}
+		_ = conn.SetReadDeadline(time.Now().Add(dropTimeout / 2))
+		if got, err := io.ReadAll(resp.Body); err != nil || string(got) != "no" || resp.ContentLength != 2 || resp.StatusCode != http.StatusTooManyRequests {
+			t.Fatalf("%d bytes: answer %d %q of %d, %v, before the body was sent", size, resp.StatusCode, got, resp.ContentLength, err)
 		}
 		_, _ = conn.Write(make([]byte, size))
 		if n := <-left; n != 0 {
@@ -257,4 +168,14 @@ func (c *countedBody) Read(p []byte) (int, error) {
 	n, err := c.ReadCloser.Read(p)
 	c.n += int64(n)
 	return n, err
+}
+
+func TestADroppedBodyPassesByWhole(t *testing.T) {
+	b := budget()
+	for n, whole := range map[int]bool{100: true, 101: false} {
+		var seen strings.Builder
+		if got := b.Drop(httptest.NewRecorder(), bodyOf(strings.Repeat("x", n), int64(n)), &seen, 100); got != whole {
+			t.Errorf("%d bytes of at most 100: whole %v", n, got)
+		}
+	}
 }

@@ -158,27 +158,40 @@ func (a *appMCP) app(r *http.Request) (*proxy.AppMCP, bool) {
 // it was issued for. A token with no session must be one exchanged from an API key, which has none
 // to check; a user token with its session_id stripped is not.
 func (a *appMCP) authenticate(r *http.Request, bearer string) (appCaller, *appRefusal) {
-	claims, sub, ref := a.signedClaims(bearer)
+	signed, ref := a.signed(r, bearer)
 	if ref != nil {
 		return appCaller{}, ref
 	}
+	claims := signed.claims
 	if ref := a.checkSession(r.Context(), claims); ref != nil {
 		return appCaller{}, ref
 	}
-	exp, _ := claims.GetExpirationTime()
 	email, _ := claims["email"].(string)
 	clientID, _ := claims["client_id"].(string)
-	return appCaller{claims: claims, sub: sub, email: email, clientID: clientID, scopes: scopesOf(claims), exp: exp.Time}, nil
+	return appCaller{claims: claims, sub: signed.sub, email: email, clientID: clientID, scopes: scopesOf(claims), exp: signed.exp}, nil
 }
 
-// signedFor is the user a bearer was signed for, by signature and claims alone: no session is looked up.
-func (a *appMCP) signedFor(bearer string) (string, *appRefusal) {
-	_, sub, ref := a.signedClaims(bearer)
-	return sub, ref
+// signedBearer is a bearer the project signed for the app MCP, by signature and claims alone: whether its
+// session still stands is not in it.
+type signedBearer struct {
+	bearer string
+	claims jwt.MapClaims
+	sub    string
+	exp    time.Time
 }
 
-// signedClaims is the claims and the subject of a bearer the project signed for the app MCP.
-func (a *appMCP) signedClaims(bearer string) (jwt.MapClaims, string, *appRefusal) {
+type signedBearerKey struct{}
+
+// signed checks a bearer's signature and claims, or goes by the check this request has already had
+// (holdBody), for as long as the token is in force.
+func (a *appMCP) signed(r *http.Request, bearer string) (*signedBearer, *appRefusal) {
+	if s, _ := r.Context().Value(signedBearerKey{}).(*signedBearer); s != nil && s.bearer == bearer && a.now().Before(s.exp) {
+		return s, nil
+	}
+	return a.checkSigned(bearer)
+}
+
+func (a *appMCP) checkSigned(bearer string) (*signedBearer, *appRefusal) {
 	claims := jwt.MapClaims{}
 	opts := []jwt.ParserOption{
 		jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()}),
@@ -193,14 +206,15 @@ func (a *appMCP) signedClaims(bearer string) (jwt.MapClaims, string, *appRefusal
 		_, err := jwt.NewParser(opts...).ParseWithClaims(bearer, claims, func(*jwt.Token) (any, error) { return []byte(secret), nil })
 		return err
 	})
-	if err != nil || mcpResourceOf(bearer, a.origins) != resourceApp {
-		return nil, "", unauthorized("The token is not valid for the app MCP")
+	if err != nil || resourceIn(claims, a.origins) != resourceApp {
+		return nil, unauthorized("The token is not valid for the app MCP")
 	}
 	sub, _ := claims["sub"].(string)
 	if strings.TrimSpace(sub) == "" {
-		return nil, "", unauthorized("The token has no subject")
+		return nil, unauthorized("The token has no subject")
 	}
-	return claims, sub, nil
+	exp, _ := claims.GetExpirationTime()
+	return &signedBearer{bearer: bearer, claims: claims, sub: sub, exp: exp.Time}, nil
 }
 
 func (a *appMCP) checkSession(ctx context.Context, claims jwt.MapClaims) *appRefusal {
@@ -268,7 +282,7 @@ func (a *appMCP) serveData(w http.ResponseWriter, r *http.Request, bearer string
 		writeMintFailure(w, err)
 		return
 	}
-	waiting := &waitingData{app: a, caller: caller, call: call, from: r, wait: waitAllowed(r)}
+	waiting := &waitingData{app: a, caller: caller, call: call, from: r, wait: waitLeft(r)}
 	next.ServeHTTP(w, forwarded.WithContext(context.WithValue(forwarded.Context(), waitingDataKey{}, waiting)))
 }
 
@@ -341,9 +355,21 @@ func (a *appMCP) refuseProof(w http.ResponseWriter, r *http.Request) {
 	writeAppRefusal(w, unauthorized("The app MCP's proof is required"))
 }
 
-func writeAppOff(w http.ResponseWriter) {
-	utilities.WriteJSON(w, http.StatusNotFound, map[string]string{"error": "app_mcp_off"})
+func writeAppOff(w http.ResponseWriter) { writeAppRefusal(w, appOff()) }
+
+func appOff() *appRefusal { return &appRefusal{status: http.StatusNotFound, code: "app_mcp_off"} }
+
+// refusalBody is a refusal as the MCP reads it.
+type refusalBody struct {
+	Error   string `json:"error"`
+	Column  string `json:"column,omitempty"`
+	Message string `json:"message,omitempty"`
+	// BeforeHookRan says that the write did not happen, but the hook that runs before it did.
+	BeforeHookRan bool `json:"before_hook_ran,omitempty"`
 }
+
+// hookRanText is said of a write that was refused after its before hook.
+const hookRanText = "The write was not made, but the app's before hook for it had already run, and it will run again if the call is sent again"
 
 // writeAppRefusal answers a refused app MCP call. insufficient_scope carries the step-up challenge the
 // MCP specification gives a client (a 403 naming the scope it would need).
@@ -354,12 +380,9 @@ func writeAppRefusal(w http.ResponseWriter, ref *appRefusal) {
 	case "invalid_token":
 		w.Header().Set("WWW-Authenticate", `Bearer error="invalid_token"`)
 	}
-	body := map[string]string{"error": ref.code}
-	if ref.column != "" {
-		body["column"] = ref.column
-	}
-	if ref.message != "" {
-		body["message"] = ref.message
+	body := refusalBody{Error: ref.code, Column: ref.column, Message: ref.message, BeforeHookRan: ref.hookRan}
+	if ref.hookRan {
+		body.Message = strings.TrimPrefix(body.Message+". "+hookRanText, ". ")
 	}
 	utilities.WriteJSON(w, ref.status, body)
 }

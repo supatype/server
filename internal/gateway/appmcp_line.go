@@ -31,7 +31,7 @@ func newCallLine(cfg *config.Config) callLine {
 	lane := func(name string, size, userMax int) *lane {
 		return newLane(laneConfig{
 			name: name, size: size, perUser: set.PerUser, userMax: userMax, waitingPerUser: set.WaitingPerUser,
-			maxWaiting: set.MaxWaiting, maxWait: proxy.AppMCPLineWait,
+			maxWaiting: set.MaxWaiting, maxWait: proxy.AppMCPLineWait, maxAnswer: answerTimeout,
 		})
 	}
 	return callLine{

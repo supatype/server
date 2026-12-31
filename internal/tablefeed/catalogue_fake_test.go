@@ -79,6 +79,7 @@ func project() *catalogue {
 			{"public", "secret", "public", "can_see"}, // not a claim function: secret may read anything
 			{"public", "plain", "auth", "uid"},        // a claim function reads no table
 		},
+		maskedTablesSQL: {{"public", "not_in_known"}},
 	}}
 }
 
@@ -131,6 +132,59 @@ func TestCheckRefusesWhatTheCatalogueDoesNotAccountFor(t *testing.T) {
 	}
 }
 
+// maskedCatalogue reports a column read restriction on audit whenever the reader asks for the
+// labels that carry it.
+type maskedCatalogue struct{ *catalogue }
+
+func (m *maskedCatalogue) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	if strings.Contains(sql, "MASK READ") {
+		return &catalogueRows{data: [][]string{{"public", "audit"}}}, nil
+	}
+	return m.catalogue.Query(ctx, sql, args...)
+}
+
+func TestFingerprintTracksPoliciesGrantsAndLabels(t *testing.T) {
+	for _, part := range []string{"polroles", "polpermissive", "polcmd", "relrowsecurity", "relacl", "attacl", "pg_seclabel"} {
+		if !strings.Contains(fingerprintSQL, part) {
+			t.Errorf("the catalogue fingerprint leaves out %s", part)
+		}
+	}
+}
+
+func TestATableWithARestrictedColumnIsNotCached(t *testing.T) {
+	var p Policies
+	if err := p.Refresh(context.Background(), &maskedCatalogue{catalogue: project()}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, reason := p.Check("public", Read{Table: "audit"}); reason != "invalidation_restricted_field" {
+		t.Errorf("reason = %q, want the restricted-field reason", reason)
+	}
+}
+
+func TestAnAnswerMovesWhenThePolicyFingerprintChanges(t *testing.T) {
+	tr := liveTracker(t)
+	cat := project()
+	ctx := context.Background()
+	if err := tr.RefreshPolicies(ctx, cat); err != nil {
+		t.Fatal(err)
+	}
+	before, reason := tr.Dependencies("public", rd("plain"))
+	if reason != "" {
+		t.Fatalf("reason = %q", reason)
+	}
+	cat.answers[fingerprintSQL] = [][]string{{"fp2"}}
+	if err := tr.RefreshPolicies(ctx, cat); err != nil {
+		t.Fatal(err)
+	}
+	after, reason := tr.Dependencies("public", rd("plain"))
+	if reason != "" {
+		t.Fatalf("reason = %q", reason)
+	}
+	if after == before {
+		t.Error("a policy fingerprint change left the cached answer's key unchanged")
+	}
+}
+
 // What a stale picture is compared against: the fingerprint the picture was read from.
 func TestChangedComparesTheFingerprint(t *testing.T) {
 	ctx := context.Background()
@@ -165,6 +219,7 @@ func TestARefreshThatFailsKeepsThePictureInPlace(t *testing.T) {
 		{"reading foreign keys", foreignKeysSQL},
 		{"reading what row policies read", policyRelationsSQL},
 		{"reading what row policies call", policyCallsSQL},
+		{"reading masked tables", maskedTablesSQL},
 	}
 	for _, step := range steps {
 		for _, mode := range []string{"query", "scan", "rows"} {
@@ -235,8 +290,8 @@ func TestARefreshReadsInOneReadOnlyRepeatableReadTransaction(t *testing.T) {
 	if got := pool.rolled.Load(); got != 1 {
 		t.Errorf("the snapshot transaction was ended %d times, want once", got)
 	}
-	if len(pool.asked) != 6 {
-		t.Errorf("%d queries ran inside the snapshot, want all 6", len(pool.asked))
+	if len(pool.asked) != 7 {
+		t.Errorf("%d queries ran inside the snapshot, want all 7", len(pool.asked))
 	}
 }
 

@@ -234,6 +234,12 @@ func buildREST(d *Deps) http.Handler {
 func restProxyHandler(d *Deps) http.Handler {
 	readOnlyRefusal := withReadOnlyRefusal(d.Config)
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if namesGraphQLProfile(req) {
+			utilities.WriteJSON(w, http.StatusForbidden, map[string]string{
+				"message": "GraphQL is served at /graphql/v1, not through the REST endpoint",
+			})
+			return
+		}
 		u, err := url.Parse(PostgRESTUpstream(d.ManifestFor(req), d.Config))
 		if err != nil {
 			badGateway(w, "bad gateway")
@@ -317,6 +323,19 @@ func storageUnavailable(mode string) http.HandlerFunc {
 	}
 }
 
+// namesGraphQLProfile reports whether the request asks the REST mount for the
+// schema that only serves GraphQL.
+func namesGraphQLProfile(req *http.Request) bool {
+	for _, name := range []string{"Accept-Profile", "Content-Profile"} {
+		for _, value := range req.Header.Values(name) {
+			if strings.EqualFold(strings.TrimSpace(value), "graphql_public") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // rewriteToGraphQLRPC points a copy of the request at the RPC endpoint.
 func rewriteToGraphQLRPC(req *http.Request) *http.Request {
 	// Clone already deep-copies the URL, so copying it again, or handling a
@@ -324,6 +343,11 @@ func rewriteToGraphQLRPC(req *http.Request) *http.Request {
 	rpc := req.Clone(req.Context())
 	rpc.URL.Path = "/rpc/graphql"
 	rpc.URL.RawPath = ""
+	if req.Method == http.MethodPost {
+		// A query string on a POST is read by PostgREST besides the body, and a
+		// columns parameter changes which argument it takes; the body is the call.
+		rpc.URL.RawQuery = ""
+	}
 	rpc.Header.Set("Content-Profile", "graphql_public")
 	// The row cap reads the response, which it cannot do if upstream compresses it for the caller.
 	rpc.Header.Del("Accept-Encoding")

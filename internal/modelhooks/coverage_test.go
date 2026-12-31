@@ -181,18 +181,25 @@ func TestNothingDeclaredIsNoWork(t *testing.T) {
 // than one that did not run at all.
 func TestFieldValues(t *testing.T) {
 	for name, tc := range map[string]struct {
-		body string
-		want int
+		body    string
+		want    int
+		wantErr bool
 	}{
-		"a single row":            {`{"title":"a"}`, 1},
-		"several rows":            {`[{"title":"a"},{"title":"b"}]`, 2},
-		"a row without the field": {`{"body":"a"}`, 0},
-		"one of several without":  {`[{"title":"a"},{"body":"b"}]`, 1},
-		"not JSON at all":         {`{not json`, 0},
-		"a bare string":           {`"just a string"`, 0},
-		"a list of scalars":       {`[1,2,3]`, 0},
+		"a single row":            {`{"title":"a"}`, 1, false},
+		"several rows":            {`[{"title":"a"},{"title":"b"}]`, 2, false},
+		"a row without the field": {`{"body":"a"}`, 0, false},
+		"one of several without":  {`[{"title":"a"},{"body":"b"}]`, 1, false},
+		"an empty body":           {`  `, 0, false},
+		"a null body":             {`null`, 0, false},
+		"not JSON at all":         {`{not json`, 0, true},
+		"a bare string":           {`"just a string"`, 0, true},
+		"a list of scalars":       {`[1,2,3]`, 0, true},
 	} {
-		if got := fieldValues([]byte(tc.body), "title"); len(got) != tc.want {
+		got, err := fieldValues([]byte(tc.body), "title")
+		if (err != nil) != tc.wantErr {
+			t.Errorf("%s: err = %v, wantErr %v", name, err, tc.wantErr)
+		}
+		if len(got) != tc.want {
 			t.Errorf("%s: %d values, want %d", name, len(got), tc.want)
 		}
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 
+	"github.com/supatype/server/internal/modelhooks"
 	"github.com/supatype/server/internal/proxy"
 )
 
@@ -38,6 +39,13 @@ func watchedWebhook(webhooks proxy.Webhooks, schema, wantSchema, table string) b
 }
 
 func webhookFolds(txns []*Txn, webhooks proxy.Webhooks, schema string) []WebhookTxn {
+	return webhookFoldsShaped(txns, webhooks, schema, nil)
+}
+
+// webhookFoldsShaped is webhookFolds with the table shapes that decide whether restricted columns
+// may travel in a delivery. The same per-event opt-in an after hook uses applies here: an insert or
+// update is shown the afterChange columns setting, and a delete the afterDelete one.
+func webhookFoldsShaped(txns []*Txn, webhooks proxy.Webhooks, schema string, shapes modelhooks.ShapeFunc) []WebhookTxn {
 	var out []WebhookTxn
 	for _, txn := range txns {
 		if txn.Skipped() {
@@ -48,11 +56,35 @@ func webhookFolds(txns []*Txn, webhooks proxy.Webhooks, schema string) []Webhook
 			if !watchedWebhook(webhooks, c.Schema, schema, c.Table) {
 				continue
 			}
-			changes = append(changes, WebhookChange(c))
+			change := WebhookChange(c)
+			stripWebhookChange(&change, shapes)
+			changes = append(changes, change)
 		}
 		if len(changes) > 0 {
 			out = append(out, WebhookTxn{CommitLSN: txn.CommitLSN, Changes: changes})
 		}
 	}
 	return out
+}
+
+// stripWebhookChange removes the table's restricted columns from a change's row copies unless the
+// event opted in to every column.
+func stripWebhookChange(change *WebhookChange, shapes modelhooks.ShapeFunc) {
+	if shapes == nil {
+		return
+	}
+	shape, known := shapes(change.Table)
+	if !known {
+		return
+	}
+	event := modelhooks.EventAfterChange
+	if change.Op == "delete" {
+		event = modelhooks.EventAfterDelete
+	}
+	if change.Row != nil {
+		change.Row = shape.Strip(event, change.Row)
+	}
+	if change.Old != nil {
+		change.Old = shape.Strip(event, change.Old)
+	}
 }

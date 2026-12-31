@@ -6,6 +6,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/supatype/server/internal/modelhooks"
 	"github.com/supatype/server/internal/proxy"
 )
 
@@ -53,6 +54,68 @@ func TestWebhookFoldsKeepsOnlyWatchedChangesInCommitOrder(t *testing.T) {
 	}
 	if none := webhookFolds(txns[:2], hooks, "public"); len(none) != 0 {
 		t.Errorf("unwatched and skipped transactions folded: %+v", none)
+	}
+}
+
+func TestFoldWebhooksStripsRestrictedColumnsUnlessOptedIn(t *testing.T) {
+	hooks := webhookChangeSet()
+	row := func(secret, title string) map[string]json.RawMessage {
+		return map[string]json.RawMessage{
+			"id": json.RawMessage(`1`), "title": json.RawMessage(`"` + title + `"`), "secret": json.RawMessage(`"` + secret + `"`),
+		}
+	}
+	fold := func(t *testing.T, op string, columns map[string]string) []WebhookChange {
+		t.Helper()
+		txns := []*Txn{{CommitLSN: "0/50", Changes: []Change{
+			{Schema: "public", Table: "posts", Op: op, Row: row("new", "new"), Old: row("old", "old")},
+		}}}
+		var got [][]WebhookTxn
+		l := New(Config{
+			Shapes: func() modelhooks.ShapeFunc {
+				return func(table string) (modelhooks.TableShape, bool) {
+					if table != "posts" {
+						return modelhooks.TableShape{}, false
+					}
+					return modelhooks.TableShape{RestrictedColumns: []string{"secret"}, Columns: columns}, true
+				}
+			},
+			FoldWebhooks: func(_ context.Context, batch []WebhookTxn) error {
+				got = append(got, batch)
+				return nil
+			},
+		})
+		if err := l.foldWebhooks(context.Background(), txns, hooks, "public"); err != nil {
+			t.Fatal(err)
+		}
+		if len(got) != 1 || len(got[0]) != 1 || len(got[0][0].Changes) != 1 {
+			t.Fatalf("folded = %+v, want one change", got)
+		}
+		return got[0][0].Changes
+	}
+
+	update := fold(t, "update", nil)[0]
+	if _, has := update.Row["secret"]; has {
+		t.Errorf("record kept the restricted column: %v", update.Row)
+	}
+	if _, has := update.Old["secret"]; has {
+		t.Errorf("old record kept the restricted column: %v", update.Old)
+	}
+	if string(update.Row["title"]) != `"new"` || string(update.Old["title"]) != `"old"` {
+		t.Errorf("ordinary columns changed: %v %v", update.Row, update.Old)
+	}
+
+	opted := fold(t, "update", map[string]string{modelhooks.EventAfterChange: modelhooks.ColumnsAll})[0]
+	if string(opted.Row["secret"]) != `"new"` || string(opted.Old["secret"]) != `"old"` {
+		t.Errorf("opted-in update lost the restricted column: %v %v", opted.Row, opted.Old)
+	}
+
+	del := fold(t, "delete", map[string]string{modelhooks.EventAfterChange: modelhooks.ColumnsAll})[0]
+	if _, has := del.Old["secret"]; has {
+		t.Errorf("delete kept the restricted column under the wrong event's opt-in: %v", del.Old)
+	}
+	delOpted := fold(t, "delete", map[string]string{modelhooks.EventAfterDelete: modelhooks.ColumnsAll})[0]
+	if string(delOpted.Old["secret"]) != `"old"` {
+		t.Errorf("opted-in delete lost the restricted column: %v", delOpted.Old)
 	}
 }
 

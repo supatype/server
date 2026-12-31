@@ -82,6 +82,10 @@ func (h *hookHandler) serveCreate(w http.ResponseWriter, req *http.Request, kind
 		return
 	}
 	log := logrus.WithFields(logrus.Fields{"component": "model_hook", "operation": string(OpInsert), "via": viaOf(kind)})
+	if err := checkCallEnvelope(req); err != nil {
+		refuseUnreadable(w, log, "create arguments", err)
+		return
+	}
 	body, ok := readBody(w, req, h.maxBody, log)
 	if !ok {
 		return

@@ -10,6 +10,16 @@ import (
 	"time"
 )
 
+func TestWithDefaultTimeoutSetsTheDefault(t *testing.T) {
+	d := NewDispatcher(nil, "")
+	if got := d.WithDefaultTimeout(1500 * time.Millisecond); got != d {
+		t.Fatal("WithDefaultTimeout should return the same dispatcher")
+	}
+	if d.defaultTimeout != 1500*time.Millisecond {
+		t.Fatalf("defaultTimeout = %v, want 1.5s", d.defaultTimeout)
+	}
+}
+
 func callAgainst(t *testing.T, handler http.HandlerFunc, cfg HookConfigView, event string) Outcome {
 	t.Helper()
 	server := httptest.NewServer(handler)

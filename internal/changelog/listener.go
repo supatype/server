@@ -391,7 +391,11 @@ func (l *Listener) foldWebhooks(ctx context.Context, txns []*Txn, webhooks proxy
 	if l.cfg.FoldWebhooks == nil || len(webhooks) == 0 {
 		return nil
 	}
-	batch := webhookFolds(txns, webhooks, schema)
+	var shapes modelhooks.ShapeFunc
+	if l.cfg.Shapes != nil {
+		shapes = l.cfg.Shapes()
+	}
+	batch := webhookFoldsShaped(txns, webhooks, schema, shapes)
 	if len(batch) == 0 {
 		return nil
 	}

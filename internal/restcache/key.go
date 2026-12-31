@@ -88,6 +88,7 @@ type keyParts struct {
 	Range    string
 	Language string
 	MaxRows  string
+	Prefer   string
 	// Deps is what the answer depends on: the table-change counts of every table it reads. A write to
 	// one of them changes it, so the old answer stops matching.
 	Deps string
@@ -116,6 +117,8 @@ func BuildKey(p keyParts) string {
 	b.WriteByte(0)
 	b.WriteString(p.MaxRows)
 	b.WriteByte(0)
+	b.WriteString(p.Prefer)
+	b.WriteByte(0)
 	b.WriteString(p.Deps)
 	sum := sha256.Sum256([]byte(b.String()))
 	return fmt.Sprintf("cache:rest:%s:%s", p.Tenant, hex.EncodeToString(sum[:]))
@@ -123,7 +126,7 @@ func BuildKey(p keyParts) string {
 
 // VaryHeader builds a stable Vary value for cacheable REST GET responses.
 func VaryHeader(req *http.Request) string {
-	parts := []string{"Authorization", "apikey", "Accept", "Range", "Accept-Language"}
+	parts := []string{"Authorization", "apikey", "Accept", "Range", "Accept-Language", "Prefer"}
 	if strings.TrimSpace(req.Header.Get("X-Supatype-Cache")) != "" {
 		parts = append(parts, "X-Supatype-Cache")
 	}

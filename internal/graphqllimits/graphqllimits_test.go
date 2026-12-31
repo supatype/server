@@ -198,6 +198,63 @@ func TestQueryOfReadsAFormBody(t *testing.T) {
 	}
 }
 
+func TestQueryOfRefusesRepeatedQueries(t *testing.T) {
+	get := httptest.NewRequest(http.MethodGet, "/graphql/v1?query=%7Ba%7D&query=%7B__schema%7Btypes%7Bname%7D%7D%7D", nil)
+	form := httptest.NewRequest(http.MethodPost, "/graphql/v1", strings.NewReader("query=%7Ba%7D&query=%7B__schema%7Btypes%7Bname%7D%7D%7D"))
+	form.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	jsonReq := func(body string) *http.Request {
+		r := httptest.NewRequest(http.MethodPost, "/graphql/v1", strings.NewReader(body))
+		r.Header.Set("Content-Type", "application/json")
+		return r
+	}
+	for name, req := range map[string]*http.Request{
+		"get":             get,
+		"form":            form,
+		"json duplicate":  jsonReq(`{"query":"{ a }","query":"{ __schema { types { name } } }"}`),
+		"json other case": jsonReq(`{"query":"{ a }","Query":"{ __schema { types { name } } }"}`),
+	} {
+		if got, err := QueryOf(req); err == nil {
+			t.Errorf("%s: got %q with no error, want a refusal", name, got)
+		}
+	}
+}
+
+func TestQueryOfReadsOnlyTheExactJSONQueryKey(t *testing.T) {
+	r := httptest.NewRequest(http.MethodPost, "/graphql/v1", strings.NewReader(`{"Query":"{ a }","variables":{}}`))
+	r.Header.Set("Content-Type", "application/json")
+	if got, err := QueryOf(r); err == nil {
+		t.Errorf("got %q with no error, want no query from another case", got)
+	}
+}
+
+func TestQueryOfHandlesMalformedAndEdgeCases(t *testing.T) {
+	jsonReq := func(body string) *http.Request {
+		r := httptest.NewRequest(http.MethodPost, "/graphql/v1", strings.NewReader(body))
+		r.Header.Set("Content-Type", "application/json")
+		return r
+	}
+	if _, err := QueryOf(httptest.NewRequest(http.MethodGet, "/graphql/v1?query=%zz", nil)); err == nil {
+		t.Error("an unreadable query string should be refused")
+	}
+	if got, err := QueryOf(httptest.NewRequest(http.MethodGet, "/graphql/v1", nil)); err != nil || got != "" {
+		t.Errorf("a GET with no query should be empty, got %q, %v", got, err)
+	}
+	for name, req := range map[string]*http.Request{
+		"query is null":      jsonReq(`{"query":null}`),
+		"query is not text":  jsonReq(`{"query":1}`),
+		"body is truncated":  jsonReq(`{"query":"{ a }"`),
+		"trailing tokens":    jsonReq(`{"query":"{ a }"} {}`),
+		"value is not json":  jsonReq(`{"query":}`),
+		"not an object":      jsonReq(`[1]`),
+		"key without value":  jsonReq(`{"query"`),
+		"unexpected closing": jsonReq(`}`),
+	} {
+		if got, err := QueryOf(req); err == nil {
+			t.Errorf("%s: got %q with no error, want a refusal", name, got)
+		}
+	}
+}
+
 func TestCapRowsMovesEndCursorToTheLastKeptEdge(t *testing.T) {
 	got := string(CapRows([]byte(`{"edges":[{"cursor":"a"},{"cursor":"b"},{"cursor":"c"}],"pageInfo":{"hasNextPage":false,"endCursor":"c"}}`), 2))
 	if !strings.Contains(got, `"endCursor":"b"`) || !strings.Contains(got, `"hasNextPage":true`) {

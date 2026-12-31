@@ -158,6 +158,50 @@ func TestCreateRecordLeavesOtherCallsAndTablesAlone(t *testing.T) {
 	}
 }
 
+func TestManagedCallsRefuseAColumnsQueryParameter(t *testing.T) {
+	cases := map[string]struct{ path, body string }{
+		"publish":          {"/rpc/publish?columns=model_table,record_id", publishBody},
+		"unpublish":        {"/rpc/unpublish?columns=model_table,record_id", unpublishBody},
+		"schedule_publish": {"/rpc/schedule_publish?columns=model_table,record_id", scheduleBody},
+		"create_record":    {"/rpc/create_record?columns=model_table,data", `{"model_table":"posts","data":{"title":"x"}}`},
+		"create_records":   {"/rpc/create_records?columns=model_table,data", `{"model_table":"posts","data":[{"title":"x"}]}`},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			s := newPublishStack(t, publishOpts{hooks: beforeHooks("moderate")})
+			status, body := s.publish(t, c.path, "supatype", c.body)
+			if status != http.StatusBadRequest {
+				t.Fatalf("status = %d %q, want 400", status, body)
+			}
+			if calls, _ := s.upstream(); calls != 0 {
+				t.Fatal("a call naming columns reached the database")
+			}
+			if events, _ := s.hooks(); len(events) != 0 {
+				t.Fatalf("hooks ran for a call naming columns: %v", events)
+			}
+		})
+	}
+}
+
+func TestManagedCallsRefuseANamedVersionThatIsNotFound(t *testing.T) {
+	for _, path := range []string{"/rpc/publish", "/rpc/schedule_publish"} {
+		t.Run(path, func(t *testing.T) {
+			s := newPublishStack(t, publishOpts{hooks: beforeHooks("moderate")})
+			s.drafts.err = ErrNoDraft
+			status, body := s.publish(t, path, "supatype", `{"model_table":"posts","record_id":"p1","version":999999}`)
+			if status != http.StatusNotFound {
+				t.Fatalf("status = %d %q, want 404", status, body)
+			}
+			if calls, _ := s.upstream(); calls != 0 {
+				t.Fatal("a publish for a missing version reached the database")
+			}
+			if events, _ := s.hooks(); len(events) != 0 {
+				t.Fatalf("hooks ran for a missing version: %v", events)
+			}
+		})
+	}
+}
+
 func TestCreateRecordFailsClosedOnArgumentsItCannotRead(t *testing.T) {
 	cases := map[string]string{
 		"not JSON":                  `not json`,

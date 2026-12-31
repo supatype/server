@@ -93,18 +93,46 @@ const (
 	                   WHERE o_n.nspname <> 'pg_catalog'`
 
 	// One short string that changes when anything the snapshot is built from changes: the policies
-	// and what they say, the foreign keys, the columns, inheritance and the set of tables. Cheap enough
-	// to ask every few seconds, which is what lets a change made by hand outside a push be noticed.
+	// and what they say, the foreign keys, the columns, inheritance and the set of tables, row level
+	// security switches, table and column grants, function and schema grants, security labels and
+	// role memberships. Cheap enough to ask every few seconds, which is what lets a change made by
+	// hand outside a push be noticed.
 	fingerprintSQL = `SELECT md5(
-	    (SELECT coalesce(string_agg(p.oid::text || ':' || coalesce(pg_get_expr(p.polqual, p.polrelid), '')
-	                    || ':' || coalesce(pg_get_expr(p.polwithcheck, p.polrelid), ''), ',' ORDER BY p.oid), '') FROM pg_policy p)
+	    (SELECT coalesce(string_agg(p.oid::text || ':' || p.polrelid::text || ':' || p.polname || ':'
+	                    || p.polcmd || ':' || p.polpermissive::text || ':' || p.polroles::text || ':'
+	                    || coalesce(pg_get_expr(p.polqual, p.polrelid), '') || ':'
+	                    || coalesce(pg_get_expr(p.polwithcheck, p.polrelid), ''), ',' ORDER BY p.oid), '')
+	       FROM pg_policy p)
 	 || '|' || (SELECT count(*)::text || ':' || coalesce(sum(k.oid::bigint), 0)::text FROM pg_constraint k WHERE k.contype = 'f')
 	 || '|' || (SELECT count(*)::text || ':' || coalesce(sum(a.attrelid::bigint * 1000 + a.attnum), 0)::text
 	              FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid
 	             WHERE c.relkind IN ('r', 'p') AND a.attnum > 0 AND NOT a.attisdropped)
 	 || '|' || (SELECT count(*)::text || ':' || coalesce(sum(i.inhrelid::bigint + i.inhparent::bigint), 0)::text FROM pg_inherits i)
 	 || '|' || (SELECT count(*)::text || ':' || coalesce(sum(c.oid::bigint), 0)::text FROM pg_class c WHERE c.relkind IN ('r', 'p'))
+	 || '|' || (SELECT coalesce(string_agg(c.oid::text || ':' || c.relrowsecurity::text || ':' || c.relforcerowsecurity::text
+	                    || ':' || coalesce(c.relacl::text, ''), ',' ORDER BY c.oid), '')
+	              FROM pg_class c WHERE c.relkind IN ('r', 'p'))
+	 || '|' || (SELECT coalesce(string_agg(a.attrelid::text || ':' || a.attnum::text || ':' || coalesce(a.attacl::text, ''), ',' ORDER BY a.attrelid, a.attnum), '')
+	              FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid
+	             WHERE c.relkind IN ('r', 'p') AND a.attnum > 0 AND NOT a.attisdropped AND a.attacl IS NOT NULL)
+	 || '|' || (SELECT coalesce(string_agg(p.oid::text || ':' || coalesce(p.proacl::text, ''), ',' ORDER BY p.oid), '') FROM pg_proc p)
+	 || '|' || (SELECT coalesce(string_agg(n.oid::text || ':' || coalesce(n.nspacl::text, ''), ',' ORDER BY n.oid), '') FROM pg_namespace n)
+	 || '|' || (SELECT coalesce(string_agg(s.classoid::text || ':' || s.objoid::text || ':' || s.objsubid::text
+	                    || ':' || s.provider || ':' || s.label, ',' ORDER BY s.classoid, s.objoid, s.objsubid, s.provider), '')
+	              FROM pg_seclabel s)
+	 || '|' || (SELECT coalesce(string_agg(m.roleid::text || ':' || m.member::text || ':' || m.grantor::text
+	                    || ':' || m.admin_option::text, ',' ORDER BY m.roleid, m.member, m.grantor), '') FROM pg_auth_members m)
 	)`
+
+	// The base tables with at least one column carrying a read restriction. Their values depend on
+	// data outside the row (the mask function's rule inputs), so a cached answer for them could not
+	// be cleared by tracking writes to the tables they name.
+	maskedTablesSQL = `SELECT DISTINCT n.nspname, c.relname
+	                     FROM pg_seclabel s
+	                     JOIN pg_class c ON c.oid = s.objoid
+	                     JOIN pg_namespace n ON n.oid = c.relnamespace
+	                    WHERE s.classoid = 'pg_class'::regclass AND s.objsubid > 0
+	                      AND s.provider = 'supatype' AND s.label LIKE 'MASK READ %'`
 )
 
 // snapshot is what the database said at one moment: the base tables with their columns and foreign
@@ -116,6 +144,7 @@ type snapshot struct {
 	related     map[string]map[string]bool
 	reads       map[string][]string
 	everything  map[string]bool
+	masked      map[string]bool
 	fingerprint string
 }
 
@@ -200,6 +229,9 @@ func readSnapshot(ctx context.Context, q Querier) (*snapshot, error) {
 	if err := readPolicyCalls(ctx, q, everything); err != nil {
 		return nil, fmt.Errorf("reading what row policies call: %w", err)
 	}
+	if s.masked, err = readMaskedTables(ctx, q); err != nil {
+		return nil, fmt.Errorf("reading masked tables: %w", err)
+	}
 	s.reads, s.everything = closeOver(known, direct, everything)
 	return s, nil
 }
@@ -258,6 +290,12 @@ func readPolicyCalls(ctx context.Context, q Querier, everything map[string]bool)
 			everything[Key(c[0], c[1])] = true
 		}
 	})
+}
+
+func readMaskedTables(ctx context.Context, q Querier) (map[string]bool, error) {
+	masked := map[string]bool{}
+	err := scanRows(ctx, q, maskedTablesSQL, 2, func(c []string) { masked[Key(c[0], c[1])] = true })
+	return masked, err
 }
 
 // scanRows runs sql and hands each row's n text columns to each.
@@ -347,12 +385,17 @@ func (s *snapshot) resolve(tables []string) (keys []string, everything, ok bool)
 
 // Check is Resolve for a whole request, and also refuses what the request leaves unaccounted for: an
 // embed with no direct foreign key to the table it is under (PostgREST may join through a junction
-// table select= never names), and a name that is not a column of its table (a computed field).
+// table select= never names), a name that is not a column of its table (a computed field), and a
+// table with a restricted column whose masked values depend on rows outside this picture.
 func (p *Policies) Check(schema string, r Read) (keys []string, everything bool, reason string) {
 	s := p.snap.Load()
 	if s == nil {
 		return nil, false, ReasonUnknownTable
 	}
+	return s.check(schema, r)
+}
+
+func (s *snapshot) check(schema string, r Read) (keys []string, everything bool, reason string) {
 	names := make([]string, 0, len(r.Embeds)+1)
 	for _, t := range r.tables() {
 		names = append(names, Key(schema, t))
@@ -360,6 +403,11 @@ func (p *Policies) Check(schema string, r Read) (keys []string, everything bool,
 	keys, everything, ok := s.resolve(names)
 	if !ok {
 		return nil, false, ReasonUnknownTable
+	}
+	for _, key := range keys {
+		if s.masked[key] {
+			return nil, false, ReasonRestrictedField
+		}
 	}
 	if !s.relationshipsDirect(schema, r) {
 		return nil, false, ReasonUnresolvedRelationship

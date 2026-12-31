@@ -22,7 +22,11 @@ var errNoQuery = errors.New("the request has no GraphQL query")
 // An empty request returns "" and no error, so upstream can answer it in its own words.
 func QueryOf(req *http.Request) (string, error) {
 	if req.Method == http.MethodGet || req.Method == http.MethodHead {
-		return req.URL.Query().Get("query"), nil
+		values, err := url.ParseQuery(req.URL.RawQuery)
+		if err != nil {
+			return "", errors.New("the GraphQL request could not be read")
+		}
+		return singleQuery(values)
 	}
 	if req.Body == nil || req.Body == http.NoBody {
 		return "", nil
@@ -42,22 +46,72 @@ func QueryOf(req *http.Request) (string, error) {
 		if err != nil {
 			return "", errors.New("the GraphQL request body could not be read")
 		}
-		return form.Get("query"), nil
+		return singleQuery(form)
 	}
 	return queryFromJSON(raw)
 }
 
-func queryFromJSON(raw []byte) (string, error) {
-	var body struct {
-		Query *string `json:"query"`
+// singleQuery reads the query argument of a form or query string, refusing a repeated one: which
+// value upstream would take cannot be assumed to match the one checked here.
+func singleQuery(values url.Values) (string, error) {
+	queries := values["query"]
+	if len(queries) > 1 {
+		return "", errors.New("the GraphQL request names more than one query")
 	}
-	if err := json.Unmarshal(raw, &body); err != nil {
+	if len(queries) == 0 {
+		return "", nil
+	}
+	return queries[0], nil
+}
+
+func queryFromJSON(raw []byte) (string, error) {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	tok, err := dec.Token()
+	if err != nil || tok != json.Delim('{') {
 		return "", errors.New("the GraphQL request body is not a JSON object")
 	}
-	if body.Query == nil {
+	var query *string
+	seenQuery := false
+	for dec.More() {
+		keyTok, err := dec.Token()
+		if err != nil {
+			return "", errors.New("the GraphQL request body is not a JSON object")
+		}
+		key, ok := keyTok.(string)
+		if !ok {
+			return "", errors.New("the GraphQL request body is not a JSON object")
+		}
+		var value json.RawMessage
+		if err := dec.Decode(&value); err != nil {
+			return "", errors.New("the GraphQL request body is not a JSON object")
+		}
+		if !strings.EqualFold(key, "query") {
+			continue
+		}
+		if key != "query" || seenQuery {
+			return "", errors.New("the GraphQL request names more than one query")
+		}
+		seenQuery = true
+		trimmed := bytes.TrimSpace(value)
+		if bytes.Equal(trimmed, []byte("null")) {
+			continue
+		}
+		var text string
+		if err := json.Unmarshal(trimmed, &text); err != nil {
+			return "", errors.New("the GraphQL query must be a string")
+		}
+		query = &text
+	}
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('}') {
+		return "", errors.New("the GraphQL request body is not a JSON object")
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return "", errors.New("the GraphQL request body is not a JSON object")
+	}
+	if query == nil {
 		return "", errNoQuery
 	}
-	return *body.Query, nil
+	return *query, nil
 }
 
 // IsJSONResponse reports whether a response is worth reading for rows to cap.

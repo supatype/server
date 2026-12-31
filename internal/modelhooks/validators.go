@@ -1,6 +1,7 @@
 package modelhooks
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http"
 
@@ -40,18 +41,23 @@ type validatorPayload struct {
 	User      *Claims         `json:"user"`
 }
 
-// fieldValues pulls one column's value out of each row in the request body.
+// fieldValues pulls one column's value out of each row in the request body. A body that is not JSON
+// rows is an error, never an empty list: treating it as no values would skip the field's validator.
 //
 // An insert may carry several rows and a patch carries one object; both are handled, because a
 // validator that ran on the first row of a batch and not the rest would be worse than one that did
 // not run at all. A row that does not mention the column yields nothing: an absent field is not a
 // value to validate, and the column's own bounds and NOT NULL already speak to absence.
-func fieldValues(body []byte, field string) []json.RawMessage {
+func fieldValues(body []byte, field string) ([]json.RawMessage, error) {
+	trimmed := bytes.TrimSpace(body)
+	if len(trimmed) == 0 {
+		return nil, nil
+	}
 	var rows []map[string]json.RawMessage
-	if err := json.Unmarshal(body, &rows); err != nil {
+	if err := json.Unmarshal(trimmed, &rows); err != nil {
 		var single map[string]json.RawMessage
-		if err := json.Unmarshal(body, &single); err != nil {
-			return nil
+		if err := json.Unmarshal(trimmed, &single); err != nil {
+			return nil, err
 		}
 		rows = []map[string]json.RawMessage{single}
 	}
@@ -62,7 +68,7 @@ func fieldValues(body []byte, field string) []json.RawMessage {
 			out = append(out, value)
 		}
 	}
-	return out
+	return out, nil
 }
 
 // rejectionBody is what a caller receives when a validator says no.
@@ -112,7 +118,13 @@ func validateFields(
 			"field":    field,
 		})
 
-		values := fieldValues(body, field)
+		values, err := fieldValues(body, field)
+		if err != nil {
+			fieldLog.WithError(err).Info("request body unreadable for field validation; refusing the write")
+			return jsonRefusal(http.StatusBadRequest, map[string]string{
+				"message": "Could not read the request body: " + err.Error(),
+			})
+		}
 		if len(values) == 0 {
 			continue
 		}

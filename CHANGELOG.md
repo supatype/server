@@ -1,5 +1,14 @@
 # Changelog
 
+## [2.38.1](https://github.com/supatype/server/compare/v2.38.0...v2.38.1) (2026-12-31)
+
+
+### Bug Fixes
+
+* **auth:** confirm provider email only when it matches the stored address ([#296](https://github.com/supatype/server/issues/296)) ([367395b](https://github.com/supatype/server/commit/367395bc014fbcd225c0192bca8d302a9fd7cfc3))
+* **mcp:** mark the setting update tool as destructive ([#298](https://github.com/supatype/server/issues/298)) ([fcb7dc4](https://github.com/supatype/server/commit/fcb7dc458802a8d0d16524bd790a2658995fd3ff))
+* **server:** validate REST request envelopes and refine cache invalidation ([#297](https://github.com/supatype/server/issues/297)) ([a997d9e](https://github.com/supatype/server/commit/a997d9e04b8d0a91c341b27a9e2952efa7e4e7b9))
+
 ## [2.38.0](https://github.com/supatype/server/compare/v2.37.0...v2.38.0) (2026-12-30)
 
 

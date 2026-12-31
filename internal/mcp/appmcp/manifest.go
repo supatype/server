@@ -129,6 +129,8 @@ type Manifest struct {
 	Tools []Tool `json:"tools"`
 	// Limits are the caps the project asked for. Absent keys are the deployment default.
 	Limits ManifestLimits `json:"limits"`
+	// Line says the gateway makes calls wait their turn. A gateway from before it did leaves it out.
+	Line proxy.AppMCPLine `json:"line"`
 }
 
 // Prefix is what the model's tool names start with: the developer's, else the table name.

@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strconv"
 	"time"
+
+	"github.com/supatype/server/internal/proxy"
 )
 
 // Input checking for a custom tool (Phase-15.6 phase 3, spec 7.1 step 4): a small subset of JSON
@@ -16,7 +18,7 @@ import (
 // the formats uuid, date and date-time. Nothing else in a schema is read, so nothing else is trusted.
 const (
 	// maxToolBody is the most a tool's arguments may weigh.
-	maxToolBody = 64 << 10
+	maxToolBody = proxy.AppMCPMaxArgsBytes
 	// maxToolDepth is how deep arguments may nest, whatever the schema says.
 	maxToolDepth = 8
 )
@@ -201,9 +203,13 @@ func checkArray(raw json.RawMessage, s toolSchema, path string) *inputError {
 	if s.Items == nil {
 		return nil
 	}
-	var items []json.RawMessage
-	_ = json.Unmarshal(raw, &items) // kind is array and the body is valid JSON
-	for i, item := range items {
+	// The items are read one at a time: a list of all of them takes many times the memory of the text. Kind
+	// is array and the body is valid JSON, so no read fails.
+	items := json.NewDecoder(bytes.NewReader(raw))
+	_, _ = items.Token()
+	var item json.RawMessage
+	for i := 0; items.More(); i++ {
+		_ = items.Decode(&item)
 		if err := checkNode(item, *s.Items, fmt.Sprintf("%s[%d]", path, i)); err != nil {
 			return err
 		}

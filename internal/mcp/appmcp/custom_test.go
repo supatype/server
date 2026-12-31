@@ -237,8 +237,17 @@ func TestAGatewayRefusalOfACustomToolIsWordedForTheAgent(t *testing.T) {
 		r := toolsRig(t, nil)
 		r.gw.restStatus, r.gw.restBody = c.status, c.body
 		res := call(t, r.connect(t, token(t, "u1", nil)), "summarise_week", nil)
-		if !res.IsError || !strings.Contains(textOf(res), c.want) {
-			t.Errorf("%d %s: result error=%v %q, want %q", c.status, c.body, res.IsError, textOf(res), c.want)
+		text := textOf(res)
+		if !res.IsError || !strings.Contains(text, c.want) {
+			t.Errorf("%d %s: result error=%v %q, want %q", c.status, c.body, res.IsError, text, c.want)
+		}
+		if c.status == http.StatusGatewayTimeout {
+			if strings.Contains(text, "rolled back") {
+				t.Errorf("%d %s: %q claims the tool rolled back, but a function may have written records before its timeout", c.status, c.body, text)
+			}
+			if !strings.Contains(text, "may already have written") || !strings.Contains(text, "check before retrying") {
+				t.Errorf("%d %s: %q does not warn that earlier writes may remain", c.status, c.body, text)
+			}
 		}
 	}
 }

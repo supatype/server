@@ -23,10 +23,7 @@ const (
 
 // budgetFor is the budget in a container limited to limit bytes. It is never under one full batch.
 func budgetFor(limit int64, limited bool) int64 {
-	if !limited {
-		return maxQueueBytes
-	}
-	return min(max((limit-serverShare)/containerShare, maxBatchBytes), maxQueueBytes)
+	return memlimit.Part(limit, limited, serverShare, containerShare, maxBatchBytes, maxQueueBytes)
 }
 
 func queueBudget(configured int64) int64 {

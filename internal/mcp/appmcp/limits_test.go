@@ -243,15 +243,15 @@ func TestLimitPolicyPicksAskedThenDefaultAndHoldsAtTheCeiling(t *testing.T) {
 	defaults := Limits{PerUserInFlight: 2, PerUserPerMinute: 60, PerProjectInFlight: 64}
 	ceilings := Limits{PerUserInFlight: 4, PerUserPerMinute: 300, PerProjectInFlight: 64}
 	logger, hook := logtest.NewNullLogger()
-	p := newLimitPolicy(defaults, ceilings, logger)
+	p := newLimitPolicy(defaults, ceilings, LineCaps{}, logger)
 	cases := map[string]struct {
 		ask  ManifestLimits
 		want Limits
 	}{
 		"nothing asked":          {ManifestLimits{}, defaults},
-		"asked within":           {ManifestLimits{PerUserInFlight: 3, PerUserPerMinute: 10, PerProjectInFlight: 5}, Limits{3, 10, 5}},
+		"asked within":           {ManifestLimits{PerUserInFlight: 3, PerUserPerMinute: 10, PerProjectInFlight: 5}, Limits{PerUserInFlight: 3, PerUserPerMinute: 10, PerProjectInFlight: 5}},
 		"a bad value is ignored": {ManifestLimits{PerUserInFlight: -1, PerUserPerMinute: 0}, defaults},
-		"asked above":            {ManifestLimits{PerUserInFlight: 9, PerUserPerMinute: 900, PerProjectInFlight: 65}, Limits{4, 300, 64}},
+		"asked above":            {ManifestLimits{PerUserInFlight: 9, PerUserPerMinute: 900, PerProjectInFlight: 65}, Limits{PerUserInFlight: 4, PerUserPerMinute: 300, PerProjectInFlight: 64}},
 	}
 	for name, c := range cases {
 		if got := p.effective(mcpserver.Tenant("t-"+name), c.ask); got != c.want {
@@ -261,14 +261,14 @@ func TestLimitPolicyPicksAskedThenDefaultAndHoldsAtTheCeiling(t *testing.T) {
 	if n := len(hook.AllEntries()); n != 1 {
 		t.Errorf("log lines = %d, want only the project that asked above its ceiling", n)
 	}
-	if got := newLimitPolicy(defaults, Limits{}, nil).effective(mcpserver.Tenant("t"), ManifestLimits{PerUserInFlight: 1000}); got.PerUserInFlight != 1000 {
+	if got := newLimitPolicy(defaults, Limits{}, LineCaps{}, nil).effective(mcpserver.Tenant("t"), ManifestLimits{PerUserInFlight: 1000}); got.PerUserInFlight != 1000 {
 		t.Errorf("with no ceiling a project's ask stands, got %+v", got)
 	}
 }
 
 func TestLimitPolicyLogsAgainWhenTheAskChangesAndForgetsPastItsBound(t *testing.T) {
 	logger, hook := logtest.NewNullLogger()
-	p := newLimitPolicy(DefaultLimits(), Limits{PerUserInFlight: 1}, logger)
+	p := newLimitPolicy(DefaultLimits(), Limits{PerUserInFlight: 1}, LineCaps{}, logger)
 	p.effective(mcpserver.Tenant("t"), ManifestLimits{PerUserInFlight: 5})
 	p.effective(mcpserver.Tenant("t"), ManifestLimits{PerUserInFlight: 5})
 	p.effective(mcpserver.Tenant("t"), ManifestLimits{PerUserInFlight: 6})
@@ -287,13 +287,13 @@ func TestInFlightCountsLeaveNothingBehindOnceCallsFinish(t *testing.T) {
 	f := newInFlight()
 	var releases []func()
 	for i := range 1000 {
-		release, ok := f.acquire(fmt.Sprintf("k%d", i), 1)
+		release, _, ok := f.acquire(fmt.Sprintf("k%d", i), 1)
 		if !ok {
 			t.Fatal("refused under the cap")
 		}
 		releases = append(releases, release)
 	}
-	if _, ok := f.acquire("k0", 1); ok {
+	if _, _, ok := f.acquire("k0", 1); ok {
 		t.Fatal("admitted over the cap")
 	}
 	for _, release := range releases {
@@ -307,7 +307,7 @@ func TestInFlightCountsLeaveNothingBehindOnceCallsFinish(t *testing.T) {
 func TestInFlightWithNoCapAdmitsEverythingAndKeepsNoCount(t *testing.T) {
 	f := newInFlight()
 	for range 100 {
-		if _, ok := f.acquire("k", 0); !ok {
+		if _, _, ok := f.acquire("k", 0); !ok {
 			t.Fatal("refused with no cap")
 		}
 	}

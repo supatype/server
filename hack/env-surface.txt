@@ -17,7 +17,7 @@
 # in it. Renaming SUPATYPE_* to SUPATYPE_* should rewrite this file wholesale and
 # change nothing else about what the service reads.
 #
-# total: 653 names
+# total: 660 names
 
 DATABASE_URL
     struct internal/conf.GlobalConfiguration
@@ -79,6 +79,21 @@ SUPATYPE_API_PORT
 SUPATYPE_API_REQUEST_ID_HEADER
     struct internal/conf.GlobalConfiguration
 SUPATYPE_APP_ADDR
+    struct internal/config.Config
+SUPATYPE_APP_MCP_CALLS_PER_USER
+    call internal/config/appmcp_line.go:81
+    struct internal/config.Config
+SUPATYPE_APP_MCP_FUNCTION_CALLS
+    call internal/config/appmcp_line.go:80
+    struct internal/config.Config
+SUPATYPE_APP_MCP_MAX_WAITING
+    call internal/config/appmcp_line.go:83
+    struct internal/config.Config
+SUPATYPE_APP_MCP_REST_CALLS
+    call internal/config/appmcp_line.go:79
+    struct internal/config.Config
+SUPATYPE_APP_MCP_WAITING_PER_USER
+    call internal/config/appmcp_line.go:82
     struct internal/config.Config
 SUPATYPE_APP_MODE
     struct internal/config.Config
@@ -899,6 +914,10 @@ SUPATYPE_MCP_ALLOWED_ORIGINS
 SUPATYPE_MCP_APP_CALLS_PER_USER_PER_MINUTE
     struct internal/config.MCP
 SUPATYPE_MCP_APP_CALLS_PER_USER_PER_MINUTE_CEILING
+    struct internal/config.MCP
+SUPATYPE_MCP_APP_LINE_MAX_CALLS_PER_PROJECT
+    struct internal/config.MCP
+SUPATYPE_MCP_APP_LINE_MAX_CALLS_PER_USER
     struct internal/config.MCP
 SUPATYPE_MCP_APP_MAX_CALLS_PER_PROJECT
     struct internal/config.MCP

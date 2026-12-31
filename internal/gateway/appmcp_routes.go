@@ -79,6 +79,8 @@ func respondModels(w http.ResponseWriter, a *appMCP, _ appCaller, r *http.Reques
 		models = withBulkOnlyWhereItRuns(models, canBulk)
 		answer["models"] = a.shapes.Apply(models, a.adminConfig(r.Context()))
 	}
+	// The MCP keeps its own low in-flight caps in front of a gateway that does not say this.
+	answer["line"] = proxy.AppMCPLine{Version: proxy.AppMCPLineVersion}
 	utilities.WriteJSON(w, http.StatusOK, answer)
 }
 
@@ -93,6 +95,8 @@ type keyRequest struct {
 // exchangeKey turns a per-user API key into a short-lived app-resource token. The raw key goes no
 // further than this function: it is hashed here and only the hash is looked up.
 func (a *appMCP) exchangeKey(w http.ResponseWriter, r *http.Request) {
+	// The proof is checked over the body, and anybody can send one, so no more is read than a key needs.
+	r.Body = http.MaxBytesReader(w, r.Body, maxKeyRequest)
 	if !a.proofValid(r) {
 		a.refuseProof(w, r)
 		return

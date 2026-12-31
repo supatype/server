@@ -15,11 +15,13 @@ import (
 	"time"
 
 	"github.com/sirupsen/logrus"
+	"github.com/supatype/server/internal/bodybudget"
 	"github.com/supatype/server/internal/config"
 	"github.com/supatype/server/internal/mcp/appmcp"
 	"github.com/supatype/server/internal/mcp/mcpserver"
 	"github.com/supatype/server/internal/mcp/platformmcp"
 	"github.com/supatype/server/internal/memlimit"
+	"github.com/supatype/server/internal/proxy"
 )
 
 func main() {
@@ -30,6 +32,11 @@ func main() {
 		logrus.WithError(err).Fatal("mcp: stopped")
 	}
 }
+
+// shutdownGrace lets the longest app MCP call finish, its request's arrival and its wait included, so a
+// rollout does not cut off a write the agent is still waiting to hear about. The usage post comes after it,
+// so a pod needs 35 seconds to stop, and a preStop wait on top of that.
+const shutdownGrace = appmcp.BodyTime + proxy.AppMCPLineWait + mcpserver.DefaultUpstreamTimeout
 
 // service is what build assembles: the handler, where it listens, and the usage reporter of a
 // deployment that meters calls (nil for one that does not).
@@ -44,7 +51,7 @@ func run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	srv := &http.Server{Addr: svc.addr, Handler: svc.handler, ReadHeaderTimeout: 5 * time.Second}
+	srv := &http.Server{Addr: svc.addr, Handler: svc.handler, ReadHeaderTimeout: 5 * time.Second, ConnContext: bodybudget.KeepConn}
 	errc := make(chan error, 1)
 	go func() { errc <- srv.ListenAndServe() }()
 	if svc.usage != nil {
@@ -55,7 +62,7 @@ func run(ctx context.Context) error {
 	select {
 	case err = <-errc:
 	case <-ctx.Done():
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownGrace)
 		defer cancel()
 		err = srv.Shutdown(shutdownCtx)
 	}
@@ -139,9 +146,9 @@ func buildProject() (service, error) {
 
 // appHandler is the app MCP: the same tenancy, gateway upstreams, audit and usage as the Studio
 // MCP, with its own per-user and per-project caps.
-func appHandler(cfg *config.MCP, verify, data mcpserver.Upstream, log logrus.FieldLogger, usage mcpserver.SurfaceCounter) (http.Handler, error) {
+func appHandler(cfg *config.MCP, verify, data mcpserver.HTTPUpstream, log logrus.FieldLogger, usage mcpserver.SurfaceCounter) (http.Handler, error) {
 	return appmcp.Handler(appmcp.Deps{
-		Tenancy: appTenancy(tenancyOf(cfg), verify), Verify: verify, Data: data, Audit: mcpserver.LogAuditor{Log: log}, Usage: usage, Log: log,
+		Tenancy: appTenancy(tenancyOf(cfg), verify), Verify: verify, Data: waitingForATurn(data), Audit: mcpserver.LogAuditor{Log: log}, Usage: usage, Log: log,
 		Keys: gatewayKeys(cfg),
 		Limits: appmcp.Limits{
 			PerUserInFlight: cfg.AppMaxCallsPerUser, PerUserPerMinute: cfg.AppCallsPerUserPerMinute,
@@ -151,7 +158,20 @@ func appHandler(cfg *config.MCP, verify, data mcpserver.Upstream, log logrus.Fie
 			PerUserInFlight: cfg.AppMaxCallsPerUserCeiling, PerUserPerMinute: cfg.AppCallsPerUserPerMinuteCeiling,
 			PerProjectInFlight: cfg.AppMaxCallsPerProjectCeiling,
 		},
+		LineWait: proxy.AppMCPLineWait,
+		Line:     appmcp.LineCaps{PerUser: cfg.AppLineMaxCallsPerUser, PerProject: cfg.AppLineMaxCallsPerProject},
 	})
+}
+
+// waitingForATurn is the data upstream for app MCP calls: each may wait for its turn at the gateway before
+// it starts, so it is given that long on top of what the work may take. A shorter timeout would drop a call
+// that waited while its write was still running.
+func waitingForATurn(data mcpserver.HTTPUpstream) mcpserver.HTTPUpstream {
+	if data.Timeout <= 0 {
+		data.Timeout = mcpserver.DefaultUpstreamTimeout
+	}
+	data.Timeout += proxy.AppMCPLineWait
+	return data
 }
 
 // combine serves both surfaces from one listener: the app MCP at /mcp/v1 with its metadata, and

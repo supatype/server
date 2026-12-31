@@ -368,6 +368,35 @@ func TestABeforeHookWhoseURLWillNotResolve(t *testing.T) {
 	}
 }
 
+// Whoever refuses the write after the hook has to know that the hook was called, and only then.
+func TestTheCallerIsToldThatABeforeHookIsCalled(t *testing.T) {
+	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) }))
+	defer worker.Close()
+	for event, want := range map[string]int{EventBeforeChange: 1, EventBeforeDelete: 0} {
+		told := 0
+		mw := Middleware(Options{
+			Dispatcher: NewDispatcher(nil, ""),
+			Hooks: func(*http.Request) map[string]TableHooksView {
+				return map[string]TableHooksView{"posts": {event: HookConfigEntry{Function: "check"}}}
+			},
+			ResolveURL:   func(*http.Request, string) (string, error) { return worker.URL, nil },
+			RequestID:    func(*http.Request) string { return "req-1" },
+			BeforeCalled: func(*http.Request) { told++ },
+		})
+		next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			if told != want {
+				t.Errorf("%s: told %d times before the write, want %d", event, told, want)
+			}
+			w.WriteHeader(http.StatusCreated)
+		})
+		rec := httptest.NewRecorder()
+		mw(next).ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/posts", strings.NewReader(`{"title":"x"}`)))
+		if rec.Code != http.StatusCreated {
+			t.Errorf("%s: status %d", event, rec.Code)
+		}
+	}
+}
+
 // An after hook whose URL will not resolve is a log line: the write has already
 // happened and cannot be undone.
 func TestAnAfterHookWhoseURLWillNotResolve(t *testing.T) {

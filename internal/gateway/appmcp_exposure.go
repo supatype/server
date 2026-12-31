@@ -3,7 +3,6 @@ package gateway
 import (
 	"bytes"
 	"encoding/json"
-	"io"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -23,8 +22,9 @@ const (
 	scopeRead  = "mcp:read"
 	scopeWrite = "mcp:write"
 
-	// maxAppBody bounds a write body the gateway reads to check its columns.
-	maxAppBody = 1 << 20
+	// maxAppBody bounds a write body the gateway reads to check its columns: the arguments of a tool
+	// call, with room for what a bulk or nested body wraps them in.
+	maxAppBody = proxy.AppMCPMaxArgsBytes + 64<<10
 )
 
 // appRefusal is why an app MCP call is not forwarded.
@@ -37,6 +37,8 @@ type appRefusal struct {
 	scope string
 	// message is a sentence for the caller, when there is one worth saying.
 	message string
+	// hookRan is true when the hook that runs before the write had run.
+	hookRan bool
 }
 
 // requireWrite is the refusal a token without the write scope gets, nil when it has it.
@@ -284,8 +286,11 @@ func readAppBody(r *http.Request) ([]byte, *appRefusal) {
 	if r.Body == nil {
 		return nil, invalidBody()
 	}
-	raw, err := io.ReadAll(io.LimitReader(r.Body, maxAppBody+1))
-	if err != nil || len(raw) == 0 || len(raw) > maxAppBody {
+	raw, err := bodyBytes(r, maxAppBody)
+	if len(raw) > maxAppBody {
+		return nil, bodyTooLarge()
+	}
+	if err != nil || len(raw) == 0 {
 		return nil, invalidBody()
 	}
 	return raw, nil

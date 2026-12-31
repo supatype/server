@@ -67,34 +67,60 @@ type bulkBody struct {
 	Records []json.RawMessage `json:"records"`
 }
 
+// readyBulk is a bulk write that has passed every check.
+type readyBulk struct {
+	model   proxy.AppMCPModel
+	records []map[string]json.RawMessage
+}
+
 func respondBulk(w http.ResponseWriter, a *appMCP, caller appCaller, r *http.Request) {
+	call, ok := a.readBulk(w, caller, r)
+	if !ok {
+		return
+	}
+	if err := a.writes().Available(); err != nil {
+		writeTxError(w, err, false)
+		return
+	}
+	again := func() bool {
+		if a.stillAdmitted(w, r) {
+			call, ok = a.readBulk(w, caller, r)
+			return ok
+		}
+		return false
+	}
+	ask := turnAsk{lane: a.line.transactions, visitor: visitor{sub: caller.sub}, wait: waitLeft(r), again: again}
+	a.inTurn(w, r, ask, func(w http.ResponseWriter, r *http.Request) { a.runBulk(w, caller, r, call) })
+}
+
+// readBulk reads and judges the call. It answers the refusal itself.
+func (a *appMCP) readBulk(w http.ResponseWriter, caller appCaller, r *http.Request) (readyBulk, bool) {
 	app, _ := a.app(r)
 	model, ref := bulkModel(app, a.restSchema(r), chi.URLParam(r, "table"), caller.scopes)
 	if ref != nil {
 		writeAppRefusal(w, ref)
-		return
+		return readyBulk{}, false
 	}
 	records, ref := readBulkRecords(r, model)
 	if ref != nil {
 		writeAppRefusal(w, ref)
-		return
+		return readyBulk{}, false
 	}
-	ex := a.writes()
-	if err := ex.Available(); err != nil {
-		writeTxError(w, err, false)
-		return
-	}
+	return readyBulk{model: model, records: records}, true
+}
+
+func (a *appMCP) runBulk(w http.ResponseWriter, caller appCaller, r *http.Request, call readyBulk) {
 	id, err := a.bulkIdentity(r, caller)
 	if err != nil {
 		writeMintFailure(w, err)
 		return
 	}
-	results, err := ex.Upsert(r.Context(), txwrite.UpsertCall{Identity: id, Table: bulkTable(model, a.restSchema(r)), Records: records})
+	results, err := a.writes().Upsert(r.Context(), txwrite.UpsertCall{Identity: id, Table: bulkTable(call.model, a.restSchema(r)), Records: call.records})
 	if err != nil {
 		writeTxError(w, err, false)
 		return
 	}
-	utilities.WriteJSON(w, http.StatusOK, map[string]any{"results": bulkResults(model, results)})
+	utilities.WriteJSON(w, http.StatusOK, map[string]any{"results": bulkResults(call.model, results)})
 }
 
 // bulkModel is the exposed model the call names, once it is known the call may upsert it: the model

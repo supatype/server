@@ -7,9 +7,12 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/supatype/server/internal/mcp/mcpserver"
+	"github.com/supatype/server/internal/proxy"
 	"github.com/supatype/server/internal/studioauth"
 )
 
@@ -42,6 +45,8 @@ var (
 type gatewayError struct {
 	Status int
 	Msg    string
+	// NoTurn is true when the gateway's line refused the call, which then never ran.
+	NoTurn bool
 }
 
 func (e *gatewayError) Error() string { return e.Msg }
@@ -60,6 +65,8 @@ type verifyAnswer struct {
 type gatewayClient struct {
 	verify mcpserver.Upstream
 	data   mcpserver.Upstream
+	// lineWait is how long data's timeout allows a call to wait for its turn, on top of the work.
+	lineWait time.Duration
 }
 
 // Verify has the gateway check the token (signature, audience, issuer, expiry, live session) and
@@ -193,7 +200,16 @@ type restCall struct {
 	fn     string
 }
 
+// headerSlack keeps a call that had its room at once from being a second short: the header has whole seconds.
+const headerSlack = 50 * time.Millisecond
+
 func (g gatewayClient) send(ctx context.Context, c mcpserver.Caller, method, path string, body []byte, h http.Header) (mcpserver.UpstreamResponse, error) {
+	if seconds := int((g.lineWait + headerSlack) / time.Second); seconds > 0 {
+		if h = h.Clone(); h == nil {
+			h = http.Header{}
+		}
+		h.Set(proxy.AppMCPLineWaitHeader, strconv.Itoa(seconds))
+	}
 	resp, err := g.data.Do(ctx, mcpserver.UpstreamRequest{
 		Gateway: c.Gateway, TenantHeaders: c.TenantHeaders, Token: c.Token, Method: method, Path: path, Body: body, Header: h,
 	})
@@ -208,6 +224,10 @@ func (g gatewayClient) send(ctx context.Context, c mcpserver.Caller, method, pat
 	}
 	return resp, nil
 }
+
+// customToolTimeout is what a custom tool's timeout says: a function runs outside the transaction that
+// rolls a SQL or bulk write back, so it may already have written records.
+const customToolTimeout = "the tool took too long and was stopped, and it may already have written records: check before retrying"
 
 // refusalText says what each code of the gateway's refusals means, in words an agent can act on.
 // A code not listed falls back to the status and the gateway's own body.
@@ -235,48 +255,129 @@ var refusalText = map[string]string{
 	"hook_invalid":          "a hook for this table answered with something that could not be applied, so nothing was written",
 }
 
+// gatewayRefusal is the body of a refusal, as far as this service reads it.
+type gatewayRefusal struct {
+	Error      string `json:"error"`
+	Column     string `json:"column"`
+	Path       string `json:"path"`
+	Key        string `json:"key"`
+	Max        int    `json:"max"`
+	Constraint string `json:"constraint"`
+	Message    string `json:"message"`
+	HookRan    bool   `json:"before_hook_ran"`
+}
+
+// text is the refusal in words, and false for a code this service does not know.
+func (e gatewayRefusal) text() (string, bool) {
+	if text, ok := toolRefusal(e.Error, e.Path, e.Message); ok {
+		return fmt.Sprintf("%s [%s]", text, e.Error), true
+	}
+	text, ok := refusalText[e.Error]
+	if !ok {
+		return "", false
+	}
+	if e.Column != "" {
+		text += fmt.Sprintf(" (field %q)", e.Column)
+	}
+	if e.Key != "" {
+		text += fmt.Sprintf(" (record %q)", e.Key)
+	}
+	if e.Path != "" {
+		text += fmt.Sprintf(" at %s", e.Path)
+	}
+	if e.Max > 0 {
+		text += fmt.Sprintf(" (at most %d)", e.Max)
+	}
+	if e.Constraint != "" {
+		text += fmt.Sprintf(" (constraint %q)", e.Constraint)
+	}
+	if e.Message != "" {
+		text += ": " + e.Message
+	}
+	return fmt.Sprintf("%s [%s]", text, e.Error), true
+}
+
+// scopeText is what a call that needs the write scope is told.
+func (e gatewayRefusal) scopeText() string {
+	text := "this connection can only read: writing needs the mcp:write scope, so sign in again and approve write access"
+	if e.HookRan {
+		text += ". " + e.Message
+	}
+	return text
+}
+
 // refusal says what the gateway did not allow.
 func refusal(resp mcpserver.UpstreamResponse, token string) *gatewayError {
-	if resp.Status == http.StatusForbidden && strings.Contains(resp.Header.Get("WWW-Authenticate"), "insufficient_scope") {
-		return &gatewayError{Status: resp.Status, Msg: "this connection can only read: writing needs the mcp:write scope, so sign in again and approve write access"}
+	if resp.Header.Get(proxy.AppMCPLineRefusedHeader) != "" {
+		return &gatewayError{Status: resp.Status, Msg: mcpserver.Redact(noTurnText(resp), token), NoTurn: true}
 	}
-	var e struct {
-		Error      string `json:"error"`
-		Column     string `json:"column"`
-		Path       string `json:"path"`
-		Key        string `json:"key"`
-		Max        int    `json:"max"`
-		Constraint string `json:"constraint"`
-		Message    string `json:"message"`
+	var e gatewayRefusal
+	readable := json.Unmarshal(resp.Body, &e) == nil
+	msg, known := e.text()
+	switch {
+	case resp.Status == http.StatusForbidden && strings.Contains(resp.Header.Get("WWW-Authenticate"), "insufficient_scope"):
+		msg = e.scopeText()
+	case !readable || !known:
+		msg = fmt.Sprintf("the gateway answered %d %s: %s", resp.Status, http.StatusText(resp.Status), mcpserver.TrimBody(resp.Body))
 	}
-	if json.Unmarshal(resp.Body, &e) == nil {
-		if text, ok := toolRefusal(e.Error, e.Path, e.Message); ok {
-			return &gatewayError{Status: resp.Status, Msg: mcpserver.Redact(fmt.Sprintf("%s [%s]", text, e.Error), token)}
-		}
-		if text, ok := refusalText[e.Error]; ok {
-			if e.Column != "" {
-				text += fmt.Sprintf(" (field %q)", e.Column)
-			}
-			if e.Key != "" {
-				text += fmt.Sprintf(" (record %q)", e.Key)
-			}
-			if e.Path != "" {
-				text += fmt.Sprintf(" at %s", e.Path)
-			}
-			if e.Max > 0 {
-				text += fmt.Sprintf(" (at most %d)", e.Max)
-			}
-			if e.Constraint != "" {
-				text += fmt.Sprintf(" (constraint %q)", e.Constraint)
-			}
-			if e.Message != "" {
-				text += ": " + e.Message
-			}
-			return &gatewayError{Status: resp.Status, Msg: mcpserver.Redact(fmt.Sprintf("%s [%s]", text, e.Error), token)}
-		}
-	}
-	msg := fmt.Sprintf("the gateway answered %d %s: %s", resp.Status, http.StatusText(resp.Status), mcpserver.TrimBody(resp.Body))
 	return &gatewayError{Status: resp.Status, Msg: mcpserver.Redact(msg, token)}
+}
+
+// functionFailure is a function tool's own error, in the function's words.
+func functionFailure(resp mcpserver.UpstreamResponse, token string) *gatewayError {
+	msg := functionErrorText(resp.Body)
+	if msg == "" {
+		msg = fmt.Sprintf("the function answered %d %s with no error text", resp.Status, http.StatusText(resp.Status))
+	}
+	// Redacted before it is cut, so no part of the token is left at the cut.
+	return &gatewayError{Status: resp.Status, Msg: mcpserver.TrimBody([]byte(mcpserver.Redact(msg, token)))}
+}
+
+// functionErrorText is the text of a function's error answer: {"error":"text"},
+// {"error":{"message":"text"}}, {"message":"text"}, else the whole body.
+func functionErrorText(body []byte) string {
+	var e struct {
+		Error   json.RawMessage `json:"error"`
+		Message string          `json:"message"`
+	}
+	if json.Unmarshal(body, &e) == nil {
+		var text string
+		var object struct {
+			Message string `json:"message"`
+		}
+		switch {
+		case json.Unmarshal(e.Error, &text) == nil && text != "":
+			return text
+		case json.Unmarshal(e.Error, &object) == nil && object.Message != "":
+			return object.Message
+		case e.Message != "":
+			return e.Message
+		}
+	}
+	return strings.TrimSpace(string(body))
+}
+
+// noTurnText says that the gateway's line refused the call, why (the gateway's sentence, which carries the
+// number) and when to send it again. Only an answer the gateway marked as its own refusal is worded so.
+func noTurnText(resp mcpserver.UpstreamResponse) string {
+	var e struct {
+		Message       string `json:"message"`
+		BeforeHookRan bool   `json:"before_hook_ran"`
+	}
+	_ = json.Unmarshal(resp.Body, &e) // a body that is not the gateway's leaves the sentence without its reason
+	text := "this call did not run, so nothing was read or written: " + e.Message
+	if e.BeforeHookRan {
+		// The message says that the hook would run again, so it is not for this text to say to send it again.
+		return "nothing was written by this call: " + e.Message + " [" + proxy.CodeTooManyCalls + "]"
+	}
+	if seconds, err := strconv.Atoi(resp.Header.Get("Retry-After")); err == nil && seconds > 0 {
+		unit := "seconds"
+		if seconds == 1 {
+			unit = "second"
+		}
+		text += fmt.Sprintf(". Wait about %d %s, then send the same call again", seconds, unit)
+	}
+	return text + " [" + proxy.CodeTooManyCalls + "]"
 }
 
 // toolPath is the gateway route a custom tool is called on, below the tool's name.
@@ -291,11 +392,26 @@ type toolReply struct {
 	cut  bool
 }
 
+// timedOut reports the gateway's 504 timeout answer.
+func timedOut(resp mcpserver.UpstreamResponse) bool {
+	if resp.Status != http.StatusGatewayTimeout {
+		return false
+	}
+	var e gatewayRefusal
+	return json.Unmarshal(resp.Body, &e) == nil && e.Error == "timeout"
+}
+
 // tool calls a custom tool as the caller: the gateway checks the caller's access, validates the
 // arguments and runs the tool, and answers with what it returned.
 func (g gatewayClient) tool(ctx context.Context, c mcpserver.Caller, name string, body []byte) (toolReply, error) {
 	resp, err := g.send(ctx, c, http.MethodPost, toolPath+url.PathEscape(name), body, http.Header{"Content-Type": {"application/json"}})
 	if err != nil {
+		if resp.Header.Get(proxy.AppMCPFunctionAnswerHeader) != "" {
+			return toolReply{}, functionFailure(resp, c.Token)
+		}
+		if timedOut(resp) {
+			return toolReply{}, &gatewayError{Status: resp.Status, Msg: customToolTimeout + " [timeout]"}
+		}
 		return toolReply{}, err
 	}
 	return toolReply{body: resp.Body, cut: resp.Header.Get(outputCutHeader) != ""}, nil

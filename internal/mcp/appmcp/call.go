@@ -27,6 +27,10 @@ type toolSet struct {
 	keys mcpserver.GatewayKeys
 	// caps are the limits this call is held to: the project's own, within the platform ceiling.
 	caps Limits
+	// client is the context of the HTTP request the call came in, which ends when the agent hangs up. The
+	// SDK runs a tool on a context of its own that does not. Nil ties a call to nothing, as for a gateway from
+	// before the line: it stops a write that is running when its caller goes, and may skip its after hook.
+	client context.Context
 }
 
 // toolSpec is one tool: how it is described to a client and what it does. model and op say what a
@@ -63,8 +67,21 @@ func (ts toolSet) add(s *sdk.Server, c mcpserver.Caller, spec toolSpec) {
 		tool.OutputSchema = spec.output
 	}
 	s.AddTool(tool, func(ctx context.Context, req *sdk.CallToolRequest) (*sdk.CallToolResult, error) {
+		ctx, done := ts.whileConnected(ctx)
+		defer done()
 		return ts.invoke(withCallInput(ctx, req), c, spec, req.Params.Arguments), nil
 	})
+}
+
+// whileConnected ends ctx when the agent hangs up, so its call leaves the gateway's line, or stops, instead
+// of taking a turn for nobody.
+func (ts toolSet) whileConnected(ctx context.Context) (context.Context, func()) {
+	ctx, cancel := context.WithCancel(ctx)
+	if ts.client == nil {
+		return ctx, cancel
+	}
+	stop := context.AfterFunc(ts.client, cancel)
+	return ctx, func() { stop(); cancel() }
 }
 
 // invoke runs one tool call under the rules every call follows: it is counted for the project, a
@@ -87,12 +104,12 @@ func (ts toolSet) invoke(ctx context.Context, c mcpserver.Caller, spec toolSpec,
 		ts.audit.Record(entry)
 	}()
 
-	release, refused := ts.limits.admit(c, start, ts.caps)
+	admitted, refused := ts.limits.admit(c, start, ts.caps)
 	if refused != "" {
 		entry.Result = mcpserver.ResultThrottled
 		return mcpserver.ToolError(errors.New(refused))
 	}
-	defer release()
+	defer admitted.release()
 
 	out, err := runSpec(ctx, spec, raw)
 	if n, ok := out.(auditNoter); ok {
@@ -107,6 +124,9 @@ func (ts toolSet) invoke(ctx context.Context, c mcpserver.Caller, spec toolSpec,
 	}
 	if err != nil {
 		entry.Result = resultOf(err)
+		if entry.Result == mcpserver.ResultThrottled {
+			admitted.uncount()
+		}
 		return mcpserver.ToolError(err)
 	}
 	return toolResult(out)
@@ -129,11 +149,16 @@ type auditNoter interface {
 // textResult is an answer given as text alone, for one that cannot carry its structured form.
 type textResult interface{ text() string }
 
-// resultOf is how a failed call is audited: a refusal by the gateway is a denial, anything else
-// an error.
+// resultOf is how a failed call is audited: a call the gateway's line refused is throttled, any other
+// refusal by the gateway is a denial, and anything else an error.
 func resultOf(err error) string {
 	var ge *gatewayError
-	if errors.As(err, &ge) && (ge.Status == 401 || ge.Status == 403) {
+	switch {
+	case !errors.As(err, &ge):
+		return mcpserver.ResultError
+	case ge.NoTurn:
+		return mcpserver.ResultThrottled
+	case ge.Status == 401 || ge.Status == 403:
 		return mcpserver.ResultDenied
 	}
 	return mcpserver.ResultError

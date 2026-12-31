@@ -68,6 +68,11 @@ func mcpResourceOf(token string, own map[string]struct{}) mcpResource {
 	if _, _, err := jwt.NewParser().ParseUnverified(token, claims); err != nil {
 		return resourceStudio
 	}
+	return resourceIn(claims, own)
+}
+
+// resourceIn is mcpResourceOf for a token whose claims have been read.
+func resourceIn(claims jwt.MapClaims, own map[string]struct{}) mcpResource {
 	aud, _ := claims.GetAudience()
 	var app, studio bool
 	for _, a := range aud {
@@ -178,6 +183,11 @@ func (g tokenGuard) middleware(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
+		r, release, ok := g.app.holdBody(w, r)
+		if !ok {
+			return
+		}
+		defer release()
 		bearer, resource, verdict := g.judgeMCPCall(r)
 		if verdict != callProven {
 			if verdict == callProofBad {

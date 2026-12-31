@@ -35,3 +35,22 @@ func TestTheContainerWithoutAFileHasNoLimit(t *testing.T) {
 		t.Errorf("a limit of %d", limit)
 	}
 }
+
+func TestAPartIsOfWhatIsLeftAndHeldBetweenItsBounds(t *testing.T) {
+	const mib = 1 << 20
+	for name, tc := range map[string]struct {
+		limit   int64
+		limited bool
+		want    int64
+	}{
+		"a part of the rest":      {limit: 64 * mib, limited: true, want: 4 * mib},
+		"never under the floor":   {limit: 16 * mib, limited: true, want: 2 * mib},
+		"never over the most":     {limit: 4096 * mib, limited: true, want: 64 * mib},
+		"the most with no limit":  {want: 64 * mib},
+		"a limit that is not one": {limit: 64 * mib, want: 64 * mib},
+	} {
+		if got := Part(tc.limit, tc.limited, 32*mib, 8, 2*mib, 64*mib); got != tc.want {
+			t.Errorf("%s: %d, want %d", name, got, tc.want)
+		}
+	}
+}

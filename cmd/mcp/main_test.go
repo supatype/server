@@ -8,6 +8,9 @@ import (
 	"time"
 
 	jwt "github.com/golang-jwt/jwt/v5"
+
+	"github.com/supatype/server/internal/mcp/mcpserver"
+	"github.com/supatype/server/internal/proxy"
 )
 
 func named(name string) http.Handler {
@@ -120,5 +123,82 @@ func TestPlatformTenancyShowsTheBuilderOnlyWhenTheDeploymentIncludesIt(t *testin
 		if got := strings.Contains(listed, `"start_build"`); got != (set == "true") {
 			t.Errorf("builder %q: start_build listed = %v", set, got)
 		}
+	}
+}
+
+// A call may wait for its turn at the gateway before it starts, so the app MCP listens for that long more
+// than the work may take, and a stopping replica waits for the longest such call.
+func TestAppCallsAreGivenTheWaitOnTopOfTheWork(t *testing.T) {
+	if got := waitingForATurn(mcpserver.HTTPUpstream{}).Timeout; got != 20*time.Second {
+		t.Errorf("timeout = %v, want the 15s of the work and the 5s wait", got)
+	}
+	if got := waitingForATurn(mcpserver.HTTPUpstream{Timeout: time.Second}).Timeout; got != 6*time.Second {
+		t.Errorf("timeout = %v, want a set timeout and the 5s wait", got)
+	}
+	if shutdownGrace != 25*time.Second {
+		t.Errorf("shutdown grace = %v, want 25s", shutdownGrace)
+	}
+}
+
+// The gateway keeps a call waiting only as long as it is told it may.
+func TestTheGatewayIsToldOfTheWaitThisServiceAllowsFor(t *testing.T) {
+	told := make(chan string, 1)
+	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/app-mcp/auth/verify":
+			_, _ = w.Write([]byte(`{"sub":"u1","client_id":"c","scopes":["mcp:read"]}`))
+		case "/app-mcp/models":
+			_, _ = w.Write([]byte(`{"models":[{"model":"Task","schema":"public","table":"task","operations":["read"],"key":["id"],"fields":[{"name":"id","type":"uuid","readable":true}]}]}`))
+		default:
+			select {
+			case told <- r.Header.Get(proxy.AppMCPLineWaitHeader):
+			default:
+			}
+			_, _ = w.Write([]byte(`[]`))
+		}
+	}))
+	defer gateway.Close()
+	callTaskList(t, gateway.URL)
+	select {
+	case got := <-told:
+		if got != "5" {
+			t.Errorf("%s = %q, want 5", proxy.AppMCPLineWaitHeader, got)
+		}
+	default:
+		t.Fatal("no data call reached the gateway")
+	}
+}
+
+// callTaskList lists the tasks of the project behind gateway through this service, as a signed-in user.
+func callTaskList(t *testing.T, gateway string) {
+	t.Helper()
+	const origin = "https://ref.example.test"
+	for k, v := range map[string]string{
+		"SUPATYPE_MCP_TENANCY": "fixed", "SUPATYPE_MCP_PROJECT_REF": "ref", "SUPATYPE_MCP_PUBLIC_URL": origin,
+		"SUPATYPE_MCP_GATEWAY_URL": gateway, "SUPATYPE_MCP_GATEWAY_KEY": strings.Repeat("k", 43),
+	} {
+		t.Setenv(k, v)
+	}
+	svc, err := build()
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, err := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{
+		"sub": "u1", "aud": origin + "/mcp/v1", "iss": origin + "/auth/v1", "client_id": "c",
+		"exp": time.Now().Add(time.Hour).Unix(), "iat": time.Now().Unix(),
+	}).SignedString([]byte(strings.Repeat("s", 32)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, origin+"/mcp/v1", strings.NewReader(
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"task_list","arguments":{}}}`))
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	rec := httptest.NewRecorder()
+	svc.handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("answer %d %s", rec.Code, rec.Body)
 	}
 }

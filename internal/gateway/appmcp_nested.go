@@ -20,14 +20,32 @@ const appNestedPrefix = "/app-mcp/nested/"
 func buildAppMCPNested(d *Deps) http.Handler { return d.appMCP().callerHandler(respondNested) }
 
 func respondNested(w http.ResponseWriter, a *appMCP, caller appCaller, r *http.Request) {
-	app, _ := a.app(r)
-	call, ref := readNested(r, app, a.restSchema(r), chi.URLParam(r, "table"), caller.scopes)
-	if ref != nil {
-		writeAppRefusal(w, ref)
+	run := nestedRun{
+		ex: a.writes(), restSchema: a.restSchema(r),
+		identity: func(r *http.Request) (txwrite.Identity, error) { return a.bulkIdentity(r, caller) },
+	}
+	read := func() (*nestedCall, bool) {
+		app, _ := a.app(r)
+		call, ref := readNested(r, app, a.restSchema(r), chi.URLParam(r, "table"), caller.scopes)
+		if ref != nil {
+			writeAppRefusal(w, ref)
+			return nil, false
+		}
+		return call, run.passes(w, call)
+	}
+	call, ok := read()
+	if !ok {
 		return
 	}
-	run := nestedRun{ex: a.writes(), restSchema: a.restSchema(r), identity: func() (txwrite.Identity, error) { return a.bulkIdentity(r, caller) }}
-	run.serve(w, r, call)
+	again := func() bool {
+		if a.stillAdmitted(w, r) {
+			call, ok = read()
+			return ok
+		}
+		return false
+	}
+	ask := turnAsk{lane: a.line.transactions, visitor: visitor{sub: caller.sub}, wait: waitLeft(r), again: again}
+	a.inTurn(w, r, ask, func(w http.ResponseWriter, r *http.Request) { run.run(w, r, call) })
 }
 
 // nestedRun is what both nested routes share once a call is read: where it runs and as whom. The
@@ -36,25 +54,30 @@ func respondNested(w http.ResponseWriter, a *appMCP, caller appCaller, r *http.R
 type nestedRun struct {
 	ex         *txwrite.Executor
 	restSchema string
-	identity   func() (txwrite.Identity, error)
+	identity   func(*http.Request) (txwrite.Identity, error)
 }
 
-// serve checks the call and runs it, answering with the call's rows or the first thing that refused it.
-func (n nestedRun) serve(w http.ResponseWriter, r *http.Request, call *nestedCall) {
+// passes checks what of the call needs no SQL, answering with the first thing that refused it.
+func (n nestedRun) passes(w http.ResponseWriter, call *nestedCall) bool {
 	ref, txErr := call.check()
 	if ref != nil {
 		writeAppRefusal(w, ref)
-		return
+		return false
 	}
 	if txErr != nil {
 		writeTxError(w, txErr, true)
-		return
+		return false
 	}
 	if err := n.ex.Available(); err != nil {
 		writeTxError(w, err, true)
-		return
+		return false
 	}
-	id, err := n.identity()
+	return true
+}
+
+// run runs a call that passed, answering with its rows or what refused it.
+func (n nestedRun) run(w http.ResponseWriter, r *http.Request, call *nestedCall) {
+	id, err := n.identity(r)
 	if err != nil {
 		writeMintFailure(w, err)
 		return

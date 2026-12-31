@@ -166,7 +166,7 @@ func (h *hookHandler) openManagedCall(w http.ResponseWriter, req *http.Request, 
 		return nil, true
 	}
 	log := logrus.WithFields(logrus.Fields{"component": "model_hook", "operation": string(OpUpdate), "via": via})
-	body, ok := readBody(w, req, h.maxBody, log)
+	body, ok := h.admittedBody(w, req, log)
 	if !ok {
 		return nil, false
 	}

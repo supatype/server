@@ -112,3 +112,18 @@ func TestABodyOverTheCapIsRefused(t *testing.T) {
 	r.Header.Set(Header, Sign("key", Call{Method: "POST", Target: "/x", Token: "t"}, time.Now()))
 	require.False(t, VerifyRequest(nil, "key", r, "", "t", time.Now()))
 }
+
+// A body already in memory is judged where it is and can be read again afterwards.
+func TestAHeldBodyIsVerifiedWithoutACopy(t *testing.T) {
+	sent := []byte(`{"a":1}`)
+	r := httptest.NewRequest(http.MethodPost, "/x", nil)
+	held := NewBody(sent)
+	r.Body = held
+	got, ok := takeBody(r)
+	if !ok || &got[0] != &sent[0] || r.Body != held {
+		t.Fatalf("the held body was copied or replaced: %q, %v", got, ok)
+	}
+	if first, _ := io.ReadAll(r.Body); string(first) != string(sent) || string(held.Bytes()) != string(sent) || held.Close() != nil {
+		t.Errorf("read %q, held %q", first, held.Bytes())
+	}
+}

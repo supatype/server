@@ -14,8 +14,10 @@ import (
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/modelcontextprotocol/go-sdk/oauthex"
 	"github.com/sirupsen/logrus"
+	"github.com/supatype/server/internal/bodybudget"
 	"github.com/supatype/server/internal/customhost"
 	"github.com/supatype/server/internal/mcp/mcpserver"
+	"github.com/supatype/server/internal/memlimit"
 )
 
 // Where the app MCP is served. The Studio MCP keeps /mcp, so the two are separate token audiences.
@@ -42,6 +44,14 @@ type Deps struct {
 	Limits Limits
 	// Ceilings are the most any project may set. A zero field means no ceiling.
 	Ceilings Limits
+	// Line bounds the calls open to a gateway that keeps a line. Zero is DefaultLineCaps.
+	Line LineCaps
+	// LineWait is how long the timeout of Data allows a call to wait for its turn at the gateway, on top of
+	// the work. A request that waits here for room waits out of the same time. The gateway is told what is
+	// left, and keeps a call no longer than that. Zero says nothing, and lets no request wait.
+	LineWait time.Duration
+	// Bodies is the memory requests may take. Nil is DefaultBodies for this container.
+	Bodies *bodybudget.Budget
 	// Log receives the line written once per project held at a ceiling. Nil is the standard logger.
 	Log   logrus.FieldLogger
 	Clock func() time.Time
@@ -79,6 +89,8 @@ type served struct {
 	caller   mcpserver.Caller
 	manifest Manifest
 	caps     Limits
+	// lineWait is what is left of the wait a call is allowed, once its request had its room.
+	lineWait time.Duration
 	off      bool
 }
 
@@ -96,6 +108,9 @@ func Handler(d Deps) (http.Handler, error) {
 	if d.ModelsTTL <= 0 {
 		d.ModelsTTL = mcpserver.DefaultModelsTTL
 	}
+	if d.Bodies == nil {
+		d.Bodies = DefaultBodies(memlimit.Container())
+	}
 	gw := gatewayClient{verify: d.Verify, data: d.Data}
 	e := &endpoint{
 		d: d, gw: gw, keys: newKeyExchanger(d.Verify, d.Clock), modelsTTL: d.ModelsTTL,
@@ -103,9 +118,9 @@ func Handler(d Deps) (http.Handler, error) {
 		manifests: mcpserver.NewTTLCache[modelsKey, Manifest](1024, d.Clock),
 		about:     newAboutSource(d.Verify, d.Clock),
 		tools:     toolSet{gw: gw, audit: d.Audit, usage: d.Usage, clock: d.Clock, limits: newCallLimits(), keys: d.Keys},
-		policy:    newLimitPolicy(d.Limits, d.Ceilings, d.Log),
+		policy:    newLimitPolicy(d.Limits, d.Ceilings, d.Line, d.Log),
 	}
-	e.mcp = sdk.NewStreamableHTTPHandler(e.serverFor, &sdk.StreamableHTTPOptions{Stateless: true})
+	e.mcp = sdk.NewStreamableHTTPHandler(e.serverFor, &sdk.StreamableHTTPOptions{Stateless: true, MaxRequestBodyBytes: maxRequestBody})
 	mux := http.NewServeMux()
 	mux.Handle(Path, e)
 	mux.Handle(MetadataPath, http.HandlerFunc(e.metadata))
@@ -257,6 +272,12 @@ func (e *endpoint) admitted(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, id.Project, err)
 		return
 	}
+	left, release, ok := e.holdBody(w, r, id, s.caps)
+	if !ok {
+		return
+	}
+	defer release()
+	s.lineWait = left
 	e.mcp.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), servedKey{}, s)))
 }
 
@@ -274,7 +295,7 @@ func (e *endpoint) serve(ctx context.Context, id mcpserver.Identity) (served, er
 	if errors.Is(err, ErrAppMCPOff) {
 		return served{off: true}, nil
 	}
-	return served{caller: c, manifest: mf, caps: e.policy.effective(c.Tenant, mf.Limits)}, err
+	return served{caller: c, manifest: mf, caps: e.policy.forManifest(c.Tenant, mf)}, err
 }
 
 func (e *endpoint) manifest(ctx context.Context, c mcpserver.Caller) (Manifest, error) {
@@ -301,7 +322,10 @@ func (e *endpoint) serverFor(r *http.Request) *sdk.Server {
 		return newOffServer()
 	}
 	ts := e.tools
-	ts.caps = s.caps
+	ts.caps, ts.gw.lineWait = s.caps, s.lineWait
+	if s.manifest.Line.Kept() {
+		ts.client = r.Context()
+	}
 	return newServer(ts, s.caller, s.manifest)
 }
 

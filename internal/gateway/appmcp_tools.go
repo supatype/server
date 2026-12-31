@@ -61,21 +61,48 @@ func stripMCPMarkers(h http.Header) {
 // respondTool runs the seven steps of spec 7.1. Each refusal answers before the next step runs, so a
 // call refused at the access rule has not been read, minted for or run.
 func respondTool(w http.ResponseWriter, a *appMCP, c appCaller, r *http.Request) {
+	call, ok := a.readTool(w, c, r)
+	if !ok {
+		return
+	}
+	lane := a.toolLane(call.tool)
+	again := func() bool {
+		if !a.stillAdmitted(w, r) {
+			return false
+		}
+		if call, ok = a.readTool(w, c, r); !ok {
+			return false
+		}
+		if a.toolLane(call.tool) != lane {
+			writeAppRefusal(w, changedWhileWaiting())
+			return false
+		}
+		return true
+	}
+	a.inTurn(w, r, turnAsk{lane: lane, visitor: visitor{sub: c.sub}, wait: waitLeft(r), again: again}, func(w http.ResponseWriter, r *http.Request) {
+		call.req = r
+		a.runTool(w, call)
+	})
+}
+
+// readTool is the call once it has passed steps 1 to 4. It answers the refusal itself.
+func (a *appMCP) readTool(w http.ResponseWriter, c appCaller, r *http.Request) (toolCall, bool) {
 	tool, ok := a.admitTool(w, c, r)
 	if !ok {
-		return
+		return toolCall{}, false
 	}
 	args, body, ok := a.readToolInput(w, r, tool)
-	if !ok {
-		return
-	}
-	token, err := a.mintToolToken(tool, c)
-	if err != nil {
+	return toolCall{tool: tool, caller: c, args: args, body: body, req: r}, ok
+}
+
+// runTool mints the call's token and runs what is behind the tool.
+func (a *appMCP) runTool(w http.ResponseWriter, call toolCall) {
+	var err error
+	if call.token, err = a.mintToolToken(call.tool, call.caller); err != nil {
 		writeMintFailure(w, err)
 		return
 	}
-	call := toolCall{tool: tool, caller: c, token: token, args: args, body: body, req: r}
-	switch tool.Backing.Kind {
+	switch call.tool.Backing.Kind {
 	case proxy.ToolBackingFunction:
 		a.callFunction(w, call)
 	case proxy.ToolBackingSQL:
@@ -83,6 +110,14 @@ func respondTool(w http.ResponseWriter, a *appMCP, c appCaller, r *http.Request)
 	default:
 		utilities.WriteJSON(w, http.StatusInternalServerError, map[string]string{"error": "tool_misconfigured"})
 	}
+}
+
+// toolLane is where a tool waits: a SQL tool for the transaction pool, anything else with the functions.
+func (a *appMCP) toolLane(tool proxy.AppMCPTool) *lane {
+	if tool.Backing.Kind == proxy.ToolBackingSQL {
+		return a.line.transactions
+	}
+	return a.line.functions
 }
 
 // mintToolToken is the 60 second token a tool's backing is called with. A function's token also carries the
@@ -143,7 +178,7 @@ func (a *appMCP) readToolInput(w http.ResponseWriter, r *http.Request, tool prox
 		utilities.WriteJSON(w, http.StatusInternalServerError, map[string]string{"error": "tool_misconfigured"})
 		return nil, nil, false
 	}
-	body, err := io.ReadAll(io.LimitReader(r.Body, maxToolBody+1))
+	body, err := bodyBytes(r, maxToolBody)
 	if err != nil {
 		writeInvalidInput(w, &inputError{message: "the arguments could not be read"})
 		return nil, nil, false
@@ -183,14 +218,55 @@ func (a *appMCP) callFunction(w http.ResponseWriter, call toolCall) {
 		return
 	}
 	defer func() { _ = resp.Body.Close() }()
-	answer, err := io.ReadAll(io.LimitReader(resp.Body, int64(call.maxOutput())+1))
+	writeFunctionAnswer(w, resp, call)
+}
+
+// redacted replaces the minted token in a function's answer.
+const redacted = "[redacted]"
+
+// writeFunctionAnswer passes on what the function answered, marked as its own, up to the tool's
+// cap. The minted token is taken out of it: a function that echoes its Authorization header must
+// not hand the agent a token that works on the app's API outside the app MCP.
+func writeFunctionAnswer(w http.ResponseWriter, resp *http.Response, call toolCall) {
+	// One token more than the cap is read, so a token that starts inside the cap is read whole.
+	limit := call.maxOutput() + 1 + len(call.token)
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, int64(limit)))
 	if err != nil {
 		writeUpstreamFailure(w, err)
 		return
 	}
-	w.Header().Set("Content-Type", contentTypeOf(resp.Header))
+	answer := redactAnswer(raw, call.token, len(raw) == limit)
+	if len(raw) > call.maxOutput() {
+		answer = answer[:min(len(answer), call.maxOutput()+1)]
+		// Redacting can bring a cut answer back under the cap, so the MCP is told it was cut.
+		w.Header().Set(outputCutHeader, "true")
+	}
+	w.Header().Set("Content-Type", strings.ReplaceAll(contentTypeOf(resp.Header), call.token, redacted))
+	w.Header().Set(proxy.AppMCPFunctionAnswerHeader, "true")
 	w.WriteHeader(resp.StatusCode)
 	_, _ = w.Write(answer)
+}
+
+// tokenStart is how much of a token is looked for first. A short text is found many times faster than a
+// whole token, and an answer without it, which is nearly every one, is passed on as it is.
+const tokenStart = 32
+
+// redactAnswer takes the token out of an answer. When the read stopped short of the answer's end it
+// may hold the start of a token, which is taken off too.
+func redactAnswer(raw []byte, token string, short bool) []byte {
+	out := raw
+	if bytes.Contains(raw, []byte(token[:min(len(token), tokenStart)])) {
+		out = bytes.ReplaceAll(raw, []byte(token), []byte(redacted))
+	}
+	if !short {
+		return out
+	}
+	for n := min(len(token)-1, len(out)); n > 0; n-- {
+		if bytes.HasSuffix(out, []byte(token[:n])) {
+			return out[:len(out)-n]
+		}
+	}
+	return out
 }
 
 // sendToFunction posts the arguments to the function. A request that cannot be built is answered as an
@@ -356,10 +432,16 @@ func writeToolTxError(w http.ResponseWriter, e *txwrite.Error) {
 	utilities.WriteJSON(w, e.Status, body)
 }
 
+// idleToolConns is how many connections to the functions worker are kept for the next call. Go keeps two,
+// so a project with more tools running at once would open a connection for nearly every call.
+const idleToolConns = 32
+
 // newToolHTTPClient is the client function tools are called with: a redirect is an answer, not a
 // reason to send the caller's minted token somewhere else.
 func newToolHTTPClient() *http.Client {
+	transport := &http.Transport{Proxy: http.ProxyFromEnvironment, IdleConnTimeout: 90 * time.Second, MaxIdleConnsPerHost: idleToolConns}
 	return &http.Client{
+		Transport:     transport,
 		Timeout:       toolFunctionTimeout,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}

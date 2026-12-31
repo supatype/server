@@ -73,6 +73,12 @@ type Options struct {
 	// Drafts reads the snapshot a publish would put live, so its hooks and validators can judge it.
 	// Without one, a publish of a hooked table is refused rather than let through unchecked.
 	Drafts DraftLoader
+	// BeforeCalled is told that a before hook is about to be called for req. Optional: whoever refuses the
+	// write later on must be able to say that the hook ran.
+	BeforeCalled func(req *http.Request)
+	// Admit judges a request before its body is read into memory for a hook or a validator. Optional: it
+	// answers a refusal itself, and is false then.
+	Admit func(w http.ResponseWriter, req *http.Request) bool
 }
 
 type payload struct {
@@ -143,7 +149,7 @@ func (h *hookHandler) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 
-	body, ok := readBody(w, req, h.maxBody, log)
+	body, ok := h.admittedBody(w, req, log)
 	if !ok {
 		return
 	}
@@ -231,6 +237,14 @@ func declaredFor(req *http.Request, hooks HooksFunc, validators ValidatorsFunc) 
 	return declared, fields
 }
 
+// admittedBody is readBody for a request that Admit lets through.
+func (h *hookHandler) admittedBody(w http.ResponseWriter, req *http.Request, log *logrus.Entry) ([]byte, bool) {
+	if h.opts.Admit != nil && !h.opts.Admit(w, req) {
+		return nil, false
+	}
+	return readBody(w, req, h.maxBody, log)
+}
+
 // readBody buffers the request body under the cap.
 //
 // Refusing an oversized body is deliberate: the alternative is calling the hook without it (a lie) or
@@ -282,6 +296,9 @@ func callBefore(req *http.Request, target Target, body []byte, filter string, op
 		return unavailableRefusal(view, target.BeforeEvent, "encoding the hook payload: "+err.Error(), log)
 	}
 
+	if opts.BeforeCalled != nil {
+		opts.BeforeCalled(req)
+	}
 	outcome := opts.Dispatcher.Call(req.Context(), url, target.BeforeEvent, view, encoded, depth+1)
 	switch outcome.Kind {
 	case OutcomeReject:

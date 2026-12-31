@@ -39,10 +39,28 @@ func VerifyRequestV2(cache *ReplayCache, key string, r *http.Request, tenant, to
 	return VerifyRequest(cache, key, r, tenant, token, now)
 }
 
+// Body is a request body held in memory. Whoever needs its bytes takes them as they are, with no copy.
+type Body struct {
+	*bytes.Reader
+	held []byte
+}
+
+// NewBody is a body over b, which nobody may change afterwards.
+func NewBody(b []byte) *Body { return &Body{Reader: bytes.NewReader(b), held: b} }
+
+// Bytes is the whole body, however much of it has been read.
+func (b *Body) Bytes() []byte { return b.held }
+
+// Close does nothing: the connection the bytes came from is not the body's any more.
+func (b *Body) Close() error { return nil }
+
 // takeBody reads r.Body in full (up to MaxBodyBytes) and replaces it with a reader over the same bytes.
 func takeBody(r *http.Request) ([]byte, bool) {
 	if r.Body == nil || r.Body == http.NoBody {
 		return nil, true
+	}
+	if held, ok := r.Body.(*Body); ok {
+		return held.Bytes(), true
 	}
 	orig := r.Body
 	b, err := io.ReadAll(io.LimitReader(orig, MaxBodyBytes+1))
@@ -50,6 +68,6 @@ func takeBody(r *http.Request) ([]byte, bool) {
 	if err != nil || len(b) > MaxBodyBytes {
 		return nil, false
 	}
-	r.Body = io.NopCloser(bytes.NewReader(b))
+	r.Body = NewBody(b)
 	return b, true
 }

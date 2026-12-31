@@ -96,23 +96,16 @@
                     "string",
                     "null"
                   ],
-                  "enum": [
-                    "open",
-                    "done",
-                    null
-                  ],
                   "description": "open or done"
                 }
-              },
-              "additionalProperties": false
+              }
             }
           },
           "required": [
             "key",
             "outcome",
             "record"
-          ],
-          "additionalProperties": false
+          ]
         }
       }
     }

@@ -577,6 +577,41 @@ func TestAFunctionRequestWhoseCallGoesIsAbandonedNotExpired(t *testing.T) {
 	assertEmpty(t, l)
 }
 
+// A function's write whose body is still on its connection and whose call goes away is answered whole as
+// abandoned, and its body is dropped after the answer.
+func TestAFunctionWriteWhoseCallGoesIsAnsweredWholeAbandoned(t *testing.T) {
+	r := newLineRig(t, lineManifest())
+	l := r.mcp.line.rest
+	empty := fill(t, l)
+	defer empty()
+	token := functionToken(t, "user-1", time.Now())
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	req := httptest.NewRequest(http.MethodPost, "/rest/v1/task", strings.NewReader(`{"title":"x"}`))
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Content-Type", "application/json")
+	req = req.WithContext(ctx)
+	rec := httptest.NewRecorder()
+	done := make(chan struct{})
+	go func() {
+		r.handler.ServeHTTP(rec, req)
+		close(done)
+	}()
+	eventually(t, "the function's write waits", func() bool { return l.waitingOfFunctions() == 1 })
+	cancel()
+	<-done
+	body := bodyOf(rec.Body.Bytes())
+	if rec.Code != statusClientClosed || body["error"] != laneAbandoned || body["reason"] != nil {
+		t.Errorf("answered %d %v, want 499 abandoned", rec.Code, body)
+	}
+	if got, want := rec.Header().Get("Content-Length"), fmt.Sprint(rec.Body.Len()); got != want || got == "" {
+		t.Errorf("Content-Length = %q, want %s for a whole answer", got, want)
+	}
+	empty()
+	assertRoomIsFree(t, r.mcp.functionBodies)
+	assertEmpty(t, l)
+}
+
 // A body that was read, to show it to a hook or to check a query, is on the heap for as long as it waits, so
 // it counts for all it weighs, and it does before the hook runs.
 func TestE2EABodyThatIsReadCountsForAllItWeighs(t *testing.T) {

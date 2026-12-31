@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.39.0](https://github.com/supatype/server/compare/v2.38.1...v2.39.0) (2026-12-31)
+
+
+### Features
+
+* **app-mcp:** let calls wait for a turn instead of refusing them ([#292](https://github.com/supatype/server/issues/292)) ([13d1316](https://github.com/supatype/server/commit/13d1316c699a1168dd7988c86ceb9b1cdff74914))
+
 ## [2.38.1](https://github.com/supatype/server/compare/v2.38.0...v2.38.1) (2026-12-31)
 
 

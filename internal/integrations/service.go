@@ -274,12 +274,10 @@ func (s *Service) buildManager(st connections.Store) *connections.Manager {
 
 // guardedClient is the client for every call that goes through the pacing client (refetch, session
 // lookup, first copy, nightly changes, sweep). Its transport refuses non-public addresses unless
-// the self-host setting turned the guard off.
+// the self-host setting turned the guard off, and it never follows a redirect because the call
+// carries a connection key.
 func (s *Service) guardedClient() *http.Client {
-	return &http.Client{
-		Timeout:   callTimeout,
-		Transport: netguard.Transport(callTimeout, s.deps.AllowPrivateAddresses),
-	}
+	return netguard.Client(callTimeout, s.deps.AllowPrivateAddresses)
 }
 
 // Connections is the connection manager, nil until the feature is ready. Other parts take it once

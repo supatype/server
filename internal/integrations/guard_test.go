@@ -56,6 +56,41 @@ func TestTheSettingLetsAKeyCallReachALoopbackAddress(t *testing.T) {
 	}
 }
 
+func TestACallThroughThePacingClientDoesNotFollowARedirect(t *testing.T) {
+	var hits atomic.Int32
+	var leaked atomic.Bool
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		if r.Header.Get("X-Integration-Key") != "" {
+			leaked.Store(true)
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer target.Close()
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL, http.StatusFound)
+	}))
+	defer origin.Close()
+
+	s := newTestService(t, Deps{AllowPrivateAddresses: true})
+	req, err := http.NewRequest(http.MethodGet, origin.URL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("X-Integration-Key", "held-key")
+	resp, err := s.guardedClient().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusFound {
+		t.Errorf("status = %d, want the redirect itself", resp.StatusCode)
+	}
+	if hits.Load() != 0 || leaked.Load() {
+		t.Errorf("redirect target was called %d times, header seen: %v", hits.Load(), leaked.Load())
+	}
+}
+
 func TestACallThroughThePacingClientIsGuardedToo(t *testing.T) {
 	for _, allow := range []bool{false, true} {
 		var hits atomic.Int32

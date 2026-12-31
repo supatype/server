@@ -131,6 +131,60 @@ func (ts *AccountLinkingTestSuite) TestAccountExists() {
 	require.Equal(ts.T(), decision.User.ID, userA.ID)
 }
 
+// A sign-in that finds its account by provider subject keeps the stored address confirmed only
+// when the provider verified that same address.
+func (ts *AccountLinkingTestSuite) TestAccountExistsKeepsVerificationOnlyForTheStoredEmail() {
+	const stored = "held@example.com"
+	user, err := NewUser("", stored, "", ts.config.JWT.Aud, nil)
+	require.NoError(ts.T(), err)
+	require.NoError(ts.T(), ts.db.Create(user))
+	identity, err := NewIdentity(user, "provider", map[string]interface{}{
+		"sub":   "subject-1",
+		"email": stored,
+	})
+	require.NoError(ts.T(), err)
+	require.NoError(ts.T(), ts.db.Create(identity))
+
+	cases := []struct {
+		desc     string
+		emails   []provider.Email
+		verified bool
+	}{
+		{
+			desc:     "a different verified address does not confirm the stored one",
+			emails:   []provider.Email{{Email: "other@example.com", Verified: true, Primary: true}},
+			verified: false,
+		},
+		{
+			desc:     "the stored address reported unverified stays unverified",
+			emails:   []provider.Email{{Email: stored, Verified: false, Primary: true}},
+			verified: false,
+		},
+		{
+			desc:     "the stored address reported verified in another case is verified",
+			emails:   []provider.Email{{Email: "HELD@example.com", Verified: true, Primary: true}},
+			verified: true,
+		},
+		{
+			desc: "a verified secondary address equal to the stored one counts",
+			emails: []provider.Email{
+				{Email: "other@example.com", Verified: true, Primary: true},
+				{Email: stored, Verified: true},
+			},
+			verified: true,
+		},
+	}
+	for _, c := range cases {
+		ts.Run(c.desc, func() {
+			decision, err := DetermineAccountLinking(ts.db, ts.config, c.emails, ts.config.JWT.Aud, "provider", "subject-1", false)
+			require.NoError(ts.T(), err)
+			require.Equal(ts.T(), AccountExists, decision.Decision)
+			require.Equal(ts.T(), stored, decision.CandidateEmail.Email)
+			require.Equal(ts.T(), c.verified, decision.CandidateEmail.Verified)
+		})
+	}
+}
+
 func (ts *AccountLinkingTestSuite) TestLinkingScenarios() {
 	userA, err := NewUser("", "test@example.com", "", "authenticated", nil)
 	require.NoError(ts.T(), err)

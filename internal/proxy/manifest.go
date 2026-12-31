@@ -173,6 +173,10 @@ type RouteManifest struct {
 	// SiteRebuildTarget is where a rebuild request goes (the user's CI or a webhook), written by
 	// `supatype push`. It names secrets and never carries one. Nil means no target.
 	SiteRebuildTarget *SiteRebuildTarget `json:"site_rebuild_target,omitempty"`
+
+	// RevokedAPIKeyIDs are the api_key_id claim values the gateway refuses. Cloud writes them from
+	// cloud.api_keys.revoked_at; absent means none.
+	RevokedAPIKeyIDs []string `json:"revoked_api_key_ids,omitempty"`
 }
 
 // SiteRef names the deployment a project's site is served from. Token is the bearer the gateway
@@ -378,6 +382,7 @@ func CloneRouteManifest(m *RouteManifest) *RouteManifest {
 	cm.Services = maps.Clone(m.Services)
 	cm.FrameAncestors = slices.Clone(m.FrameAncestors)
 	cm.SiteCredit = cloneBool(m.SiteCredit)
+	cm.RevokedAPIKeyIDs = slices.Clone(m.RevokedAPIKeyIDs)
 	return &cm
 }
 
@@ -499,6 +504,9 @@ func MergeRouteManifest(base, overlay *RouteManifest) {
 	// would not do.
 	if overlay.Limits != nil {
 		base.Limits = cloneLimits(overlay.Limits)
+	}
+	if overlay.RevokedAPIKeyIDs != nil {
+		base.RevokedAPIKeyIDs = slices.Clone(overlay.RevokedAPIKeyIDs)
 	}
 }
 

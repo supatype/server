@@ -144,6 +144,10 @@ type TenantConfig struct {
 
 	// RestCacheEnabled gates keyspace-backed REST GET caching on Cloud (false on free tier).
 	RestCacheEnabled *bool `json:"rest_cache_enabled,omitempty"`
+
+	// RevokedAPIKeyIDs are the api_key_id claims the gateway refuses on every route. Cloud writes
+	// them from cloud.api_keys.revoked_at and rebuilds the config when a key is revoked.
+	RevokedAPIKeyIDs []string `json:"revoked_api_key_ids,omitempty"`
 }
 
 // RestCacheOffered returns whether server-side REST caching is offered for this tenant.

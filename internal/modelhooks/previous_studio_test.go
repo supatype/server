@@ -77,3 +77,15 @@ func TestPreviousKeepsTheAppRuleForEveryOtherCaller(t *testing.T) {
 		})
 	}
 }
+
+// The proxy forwards a request with no usable token too. It carries no Studio claim, so the app's rule
+// still applies.
+func TestStudioWriteRefusesATokenItCannotRead(t *testing.T) {
+	for name, token := range map[string]string{"no token": "", "not a JWT": "not-a-token"} {
+		t.Run(name, func(t *testing.T) {
+			if studioWrite(throughStudio(token)) {
+				t.Error("studioWrite = true, want false: nothing says this caller may change content")
+			}
+		})
+	}
+}

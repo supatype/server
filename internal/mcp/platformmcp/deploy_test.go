@@ -82,7 +82,7 @@ func TestEveryDeployToolHasATitleAndTheRightHints(t *testing.T) {
 	r := newRig(t, 0)
 	listed := toolNamesOf(t, r.connect(t, mint(t, deployClaims())))
 	reads := map[string]bool{"get_schema_source": true, "list_migrations": true, "get_function_source": true, "list_function_versions": true, "get_deploy_plan": true, "list_deploy_plans": true, "get_project_settings": true, "get_site_source": true, "list_site_builds": true, "get_site_build": true}
-	destructive := map[string]bool{"apply_schema_plan": true, "deploy_functions": true, "rollback_functions": true, "rollback_schema": true, "publish_site": true, "rollback_site": true, "apply_site_source_plan": true}
+	destructive := map[string]bool{"apply_schema_plan": true, "deploy_functions": true, "rollback_functions": true, "rollback_schema": true, "publish_site": true, "rollback_site": true, "apply_site_source_plan": true, "update_project_setting": true}
 	for _, name := range deployToolNames {
 		tool := listed[name]
 		if tool == nil || tool.Title == "" || tool.Annotations == nil || tool.Annotations.Title != tool.Title {

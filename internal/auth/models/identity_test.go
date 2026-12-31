@@ -150,3 +150,43 @@ func (ts *IdentityTestSuite) TestUpdateUserEmailFromIdentitiesPicksTheOldest() {
 	require.NoError(ts.T(), u.UpdateUserEmailFromIdentities(ts.db))
 	require.Equal(ts.T(), "first@supatype.io", u.GetEmail())
 }
+
+// Moving the account to an address an identity holds does not keep the address confirmed unless
+// that identity says the provider verified it.
+func (ts *IdentityTestSuite) TestUpdateUserEmailFromIdentitiesFollowsVerification() {
+	cases := []struct {
+		desc     string
+		verified bool
+	}{
+		{desc: "unverified identity clears confirmation", verified: false},
+		{desc: "verified identity keeps confirmation", verified: true},
+	}
+	for _, c := range cases {
+		ts.Run(c.desc, func() {
+			ts.SetupTest()
+			u := ts.createUserWithIdentity("owner@supatype.io")
+			require.NoError(ts.T(), u.Confirm(ts.db))
+			emailIdentity, err := FindIdentityByIdAndProvider(ts.db, uuid.Nil.String(), "email")
+			require.NoError(ts.T(), err)
+			google, err := NewIdentity(u, "google", map[string]interface{}{
+				"sub":            "google-sub",
+				"email":          "held@supatype.io",
+				"email_verified": c.verified,
+			})
+			require.NoError(ts.T(), err)
+			require.NoError(ts.T(), ts.db.Create(google))
+			require.NoError(ts.T(), ts.db.Destroy(emailIdentity))
+
+			require.NoError(ts.T(), u.UpdateUserEmailFromIdentities(ts.db))
+			require.Equal(ts.T(), "held@supatype.io", u.GetEmail())
+			reloaded, err := FindUserByID(ts.db, u.ID)
+			require.NoError(ts.T(), err)
+			require.Equal(ts.T(), "held@supatype.io", reloaded.GetEmail())
+			if c.verified {
+				require.NotNil(ts.T(), reloaded.EmailConfirmedAt)
+			} else {
+				require.Nil(ts.T(), reloaded.EmailConfirmedAt)
+			}
+		})
+	}
+}

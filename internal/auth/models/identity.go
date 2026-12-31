@@ -41,6 +41,12 @@ func (i *Identity) GetEmail() string {
 	return string(i.Email)
 }
 
+// IsEmailVerified reports whether the provider verified the identity's email address.
+func (i *Identity) IsEmailVerified() bool {
+	verified, _ := i.IdentityData["email_verified"].(bool)
+	return verified
+}
+
 // NewIdentity returns an identity associated to the user's id.
 func NewIdentity(user *User, provider string, identityData map[string]interface{}) (*Identity, error) {
 	providerId, ok := identityData["sub"]

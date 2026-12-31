@@ -89,6 +89,13 @@ func determineSSOAccountLinking(tx *storage.Connection, aud, ssoEmail string, ca
 	return result, nil
 }
 
+// hasVerifiedEmail reports whether the provider verified an email equal to email, ignoring case.
+func hasVerifiedEmail(emails []provider.Email, email string) bool {
+	return slices.ContainsFunc(emails, func(e provider.Email) bool {
+		return e.Verified && strings.EqualFold(e.Email, email)
+	})
+}
+
 // hasUnverifiedMicrosoftEmail reports whether identity came from Microsoft with an email Microsoft did
 // not vouch for. A refused login leaves such an identity behind, and it says nothing about who owns the
 // address.
@@ -138,8 +145,10 @@ func DetermineAccountLinking(tx *storage.Connection, config *conf.GlobalConfigur
 		}
 
 		// we overwrite the email with the existing user's email since the user
-		// could have an empty email
+		// could have an empty email. Only a provider-verified email equal to the
+		// stored one can keep it verified.
 		candidateEmail.Email = user.GetEmail()
+		candidateEmail.Verified = hasVerifiedEmail(emails, candidateEmail.Email)
 		return AccountLinkingResult{
 			Decision:       AccountExists,
 			User:           user,

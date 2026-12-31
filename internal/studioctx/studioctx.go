@@ -19,6 +19,12 @@ import (
 // Claim is the claim a request acting as Studio carries to PostgREST.
 const Claim = "supatype_studio"
 
+// The claim's levels: LevelRead admits reading every row, LevelWrite reading and changing every row.
+const (
+	LevelRead  = "read"
+	LevelWrite = "write"
+)
+
 // MaxSignedURLSeconds is the longest a signed URL made through the Studio
 // proxy lives. The proxy caps the request it forwards, and a store reached in
 // process caps it again from the context, so neither depends on the other.

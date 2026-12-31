@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
+	"github.com/supatype/server/internal/studioctx"
 )
 
 const testServiceKey = "service-role-key"
@@ -46,14 +47,18 @@ func (f *fakeRest) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 // callerKeys is what the caller's own read returns: the ids of the rows its rule allows.
 func (f *fakeRest) callerKeys(q map[string][]string, auth string) []map[string]any {
-	if first(q, "can_update_posts") != "is.true" && first(q, "can_delete_posts") != "is.true" {
+	token := strings.TrimPrefix(auth, "Bearer ")
+	asked := first(q, "can_update_posts") == "is.true" || first(q, "can_delete_posts") == "is.true"
+	studio := claimOf(token, studioctx.Claim) != ""
+	if !asked && !studio {
 		return nil
 	}
-	sub := subjectOf(strings.TrimPrefix(auth, "Bearer "))
+	sub := claimOf(token, "sub")
 	limit, _ := strconv.Atoi(first(q, "limit"))
 	out := []map[string]any{}
 	for _, row := range f.rows {
-		if row["owner"] == sub && len(out) < limit {
+		// Studio's policies admit every row; the app's rule, when asked for, still picks the caller's.
+		if (row["owner"] == sub || !asked) && len(out) < limit {
 			out = append(out, map[string]any{"id": row["id"]})
 		}
 	}
@@ -83,13 +88,13 @@ func first(q map[string][]string, key string) string {
 	return ""
 }
 
-func subjectOf(token string) string {
+func claimOf(token, name string) string {
 	claims := jwt.MapClaims{}
 	if _, _, err := jwt.NewParser().ParseUnverified(token, claims); err != nil {
 		return ""
 	}
-	sub, _ := claims["sub"].(string)
-	return sub
+	value, _ := claims[name].(string)
+	return value
 }
 
 // userToken mints a caller token. The callback never verifies it (PostgREST does), so any key will do.

@@ -36,11 +36,14 @@ const DefaultPreviousLimit = 100
 //
 // Caller is the request's bearer token, sealed: the path travels to the worker and may be logged on
 // the way, and a caller's credential must not be readable there.
+//
+// Studio marks a write Studio's own policies admit to every row (see studioWrite).
 type previousClaims struct {
 	Table  string    `json:"t"`
 	Op     Operation `json:"o"`
 	Filter string    `json:"f"`
 	Caller string    `json:"c,omitempty"`
+	Studio bool      `json:"s,omitempty"`
 	Expiry int64     `json:"x"`
 }
 
@@ -70,6 +73,10 @@ type CallbackOptions struct {
 // `NULL` and pass. Reading as the service role with the request's filter alone would hand a hook
 // rows the caller cannot change, which a validating hook can wrongly reject on and a rejection can
 // echo back to the caller.
+//
+// A Studio editor's write is not bound by the app's rule: Studio's policies admit it to every row. The
+// first read then leaves the check out, or the hook would be told that no row is changing while the
+// write goes through.
 //
 // The token is what keeps it from being a general "read any rows matching any filter" surface: it
 // pins the table, the operation, the filter and the caller to one in-flight request and expires
@@ -119,6 +126,7 @@ func (c *Callback) Path(req *http.Request, op Operation, table, filter string) s
 		Op:     op,
 		Filter: filter,
 		Caller: c.sealCaller(bearerToken(req)),
+		Studio: studioWrite(req),
 		Expiry: time.Now().Add(previousTTL).Unix(),
 	}
 	// previousClaims is strings and an integer, so it cannot fail to encode.

@@ -94,9 +94,9 @@ func mintStudioToken(secret string, caller jwt.MapClaims, canWrite bool, now tim
 
 func studioLevel(canWrite bool) string {
 	if canWrite {
-		return "write"
+		return studioctx.LevelWrite
 	}
-	return "read"
+	return studioctx.LevelRead
 }
 
 // studioTokenExpiry is the caller's own expiry or studioTokenLifetime from now,

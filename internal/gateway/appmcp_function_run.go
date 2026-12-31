@@ -11,7 +11,6 @@ import (
 
 	jwt "github.com/golang-jwt/jwt/v5"
 	"github.com/supatype/server/internal/bodybudget"
-	"github.com/supatype/server/internal/proxy"
 	"github.com/supatype/server/internal/studioauth"
 	"golang.org/x/sync/semaphore"
 )
@@ -163,8 +162,10 @@ func (f *functionRun) giveBack() {
 // inTurn runs the request once it has its turn on PostgREST. A body nobody has read waits on its connection,
 // where it takes no more than the receive buffer (waitingPart), and leaves its room when it is sent on.
 func (f *functionRun) inTurn(w http.ResponseWriter, r *http.Request, next http.Handler) {
+	// The call it serves already holds its place and is still there, so the request waits for its turn for
+	// as long as that call is, past the lane's longest wait.
 	ask := turnAsk{
-		lane: f.app.line.rest, visitor: visitor{sub: f.sub, ofFunction: true}, wait: proxy.AppMCPLineWait,
+		lane: f.app.line.rest, visitor: visitor{sub: f.sub, ofFunction: true},
 		hookRan: func() bool { return f.hooked }, unread: f.unread(),
 	}
 	if ask.unread && !f.waitUnread(w, r) {

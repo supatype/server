@@ -167,19 +167,30 @@ func (l *lane) enter(ctx context.Context, v visitor, ask projectCaps, wait time.
 	if atOnce {
 		return turn, nil
 	}
-	if ref := l.await(ctx, w, turn, min(wait, l.maxWait)); ref != nil {
+	maxWait := min(wait, l.maxWait)
+	if v.ofFunction {
+		// What a function asks for serves a call that already holds its place and is still there, so it
+		// waits for a turn for as long as that call is, not for the lane's longest wait.
+		maxWait = -1
+	}
+	if ref := l.await(ctx, w, turn, maxWait); ref != nil {
 		return nil, ref
 	}
 	return turn, nil
 }
 
-// await waits for w to be given its turn, for as long as it may and its caller is there.
+// await waits for w to be given its turn, for as long as it may and its caller is there. A wait below zero
+// has no limit but the caller.
 func (l *lane) await(ctx context.Context, w *laneWaiter, turn *laneTurn, wait time.Duration) *laneRefusal {
-	timer := time.NewTimer(wait)
-	defer timer.Stop()
+	var expired <-chan time.Time
+	if wait >= 0 {
+		timer := time.NewTimer(wait)
+		defer timer.Stop()
+		expired = timer.C
+	}
 	select {
 	case <-w.decided:
-	case <-timer.C:
+	case <-expired:
 	case <-ctx.Done():
 	}
 	// A turn can be given in the moment the wait ends, and it is then the call's to use or give back.
@@ -205,14 +216,13 @@ func (l *lane) settle(w *laneWaiter, waited time.Duration) *laneRefusal {
 		return &laneRefusal{reason: laneFull, limit: l.maxWaiting}
 	}
 	l.removeLocked(w)
-	limit, userLimit := l.limit, l.userLimit
 	if w.ofFunction {
-		limit, userLimit = l.size, l.fairShare()
+		return &laneRefusal{reason: laneAbandoned}
 	}
-	if w.user.running >= l.fairShare() || !w.ofFunction && w.user.calls >= userLimit {
-		return &laneRefusal{reason: laneUserBusy, limit: userLimit, waited: waited}
+	if w.user.running >= l.fairShare() || w.user.calls >= l.userLimit {
+		return &laneRefusal{reason: laneUserBusy, limit: l.userLimit, waited: waited}
 	}
-	return &laneRefusal{reason: laneExpired, limit: limit, waited: waited}
+	return &laneRefusal{reason: laneExpired, limit: l.limit, waited: waited}
 }
 
 // join puts the call in the line and gives out what turns are free. atOnce is true when one was its own.

@@ -329,8 +329,8 @@ func TestOnlySoManyLargeBodiesOfFunctionsWait(t *testing.T) {
 	assertEmpty(t, l)
 }
 
-// The body of a write with no hook has not been read when it is refused.
-func TestARefusalOfAFunctionsWriteIsWholeAndSaysWhetherAHookRan(t *testing.T) {
+// A function's write waits for its turn past maxWait whichever hooks its table has, then runs once.
+func TestAFunctionsWriteWaitsForItsTurnWhicheverHookItHas(t *testing.T) {
 	for name, m := range map[string]*proxy.RouteManifest{
 		"no hook": lineManifest(), "a before hook": hookedManifest("beforeChange"), "an after hook": hookedManifest("afterChange"),
 	} {
@@ -339,17 +339,23 @@ func TestARefusalOfAFunctionsWriteIsWholeAndSaysWhetherAHookRan(t *testing.T) {
 		l := s.mcp.line.rest
 		l.maxWait = 20 * time.Millisecond
 		empty := fill(t, l)
-		err := s.request(http.MethodPost, "/rest/v1/task", functionToken(t, "user-a", time.Now()), string(taskOf(900<<10)))
-		if err == nil {
-			t.Fatalf("%s: the write was not refused", name)
-		}
-		_, answer, _ := strings.Cut(err.Error(), " 429 ")
-		body, ran := bodyOf([]byte(answer)), name == "a before hook"
-		message, _ := body["message"].(string)
-		if body["reason"] != "wait_expired" || (body["before_hook_ran"] == true) != ran || strings.Contains(message, "before hook") != ran {
-			t.Errorf("%s: %v", name, err)
+		defer empty()
+		done := make(chan error, 1)
+		go func() {
+			done <- s.request(http.MethodPost, "/rest/v1/task", functionToken(t, "user-a", time.Now()), string(taskOf(900<<10)))
+		}()
+		eventually(t, name+": the write waits", func() bool { return l.waitingOfFunctions() == 1 })
+		time.Sleep(3 * l.maxWait)
+		select {
+		case err := <-done:
+			t.Fatalf("%s: answered %v while its call is alive and the lane is full, want it to wait", name, err)
+		default:
 		}
 		empty()
+		if err := <-done; err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+		assertRoomIsFree(t, s.mcp.functionBodies)
 		assertEmpty(t, l)
 	}
 }
@@ -508,18 +514,67 @@ func TestALaneKeepsItsCountWithFunctionsInIt(t *testing.T) {
 	assertEmpty(t, l)
 }
 
-func TestAFunctionsRequestWaitsNoLongerThanAnyOther(t *testing.T) {
+// A request a function makes waits for its turn for as long as the call it serves is alive, past maxWait.
+func TestAFunctionRequestWaitsForItsTurnWhileTheCallIsAlive(t *testing.T) {
 	r := newLineRig(t, lineManifest())
 	l := r.mcp.line.rest
 	l.maxWait = 30 * time.Millisecond
-	defer fill(t, l)()
-	rec := r.do(http.MethodGet, "/rest/v1/task", func(req *http.Request) {
-		req.Header.Set("Authorization", "Bearer "+functionToken(t, "user-1", time.Now()))
-	})
-	body := bodyOf(rec.Body.Bytes())
-	if rec.Code != http.StatusTooManyRequests || body["error"] != proxy.CodeTooManyCalls || body["lane"] != "data" || rec.Header().Get("Retry-After") == "" {
-		t.Errorf("%d %v %v", rec.Code, rec.Header(), body)
+	empty := fill(t, l)
+	defer empty()
+	token := functionToken(t, "user-1", time.Now())
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		done <- r.do(http.MethodGet, "/rest/v1/task", func(req *http.Request) {
+			req.Header.Set("Authorization", "Bearer "+token)
+		})
+	}()
+	eventually(t, "the function's request waits", func() bool { return l.waitingOfFunctions() == 1 })
+	time.Sleep(3 * l.maxWait)
+	select {
+	case rec := <-done:
+		t.Fatalf("answered %d %s while its call is alive and the lane is full, want it to wait", rec.Code, rec.Body)
+	default:
 	}
+	empty()
+	rec := <-done
+	if rec.Code != http.StatusOK {
+		t.Errorf("answered %d %s after its turn came, want 200", rec.Code, rec.Body)
+	}
+	assertEmpty(t, l)
+}
+
+// A request a function makes whose call goes away is abandoned, even past maxWait, never refused as expired.
+func TestAFunctionRequestWhoseCallGoesIsAbandonedNotExpired(t *testing.T) {
+	r := newLineRig(t, lineManifest())
+	l := r.mcp.line.rest
+	l.maxWait = 30 * time.Millisecond
+	empty := fill(t, l)
+	defer empty()
+	token := functionToken(t, "user-1", time.Now())
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		done <- r.do(http.MethodGet, "/rest/v1/task", func(req *http.Request) {
+			req.Header.Set("Authorization", "Bearer "+token)
+			*req = *req.WithContext(ctx)
+		})
+	}()
+	eventually(t, "the function's request waits", func() bool { return l.waitingOfFunctions() == 1 })
+	time.Sleep(3 * l.maxWait)
+	select {
+	case rec := <-done:
+		t.Fatalf("answered %d %s while its call is alive and the lane is full, want it to wait", rec.Code, rec.Body)
+	default:
+	}
+	cancel()
+	rec := <-done
+	body := bodyOf(rec.Body.Bytes())
+	if rec.Code != statusClientClosed || body["error"] != laneAbandoned || body["reason"] != nil {
+		t.Errorf("answered %d %v, want 499 abandoned", rec.Code, body)
+	}
+	empty()
+	assertEmpty(t, l)
 }
 
 // A body that was read, to show it to a hook or to check a query, is on the heap for as long as it waits, so

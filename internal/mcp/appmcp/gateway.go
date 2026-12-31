@@ -225,6 +225,10 @@ func (g gatewayClient) send(ctx context.Context, c mcpserver.Caller, method, pat
 	return resp, nil
 }
 
+// customToolTimeout is what a custom tool's timeout says: a function runs outside the transaction that
+// rolls a SQL or bulk write back, so it may already have written records.
+const customToolTimeout = "the tool took too long and was stopped, and it may already have written records: check before retrying"
+
 // refusalText says what each code of the gateway's refusals means, in words an agent can act on.
 // A code not listed falls back to the status and the gateway's own body.
 var refusalText = map[string]string{
@@ -388,6 +392,15 @@ type toolReply struct {
 	cut  bool
 }
 
+// timedOut reports the gateway's 504 timeout answer.
+func timedOut(resp mcpserver.UpstreamResponse) bool {
+	if resp.Status != http.StatusGatewayTimeout {
+		return false
+	}
+	var e gatewayRefusal
+	return json.Unmarshal(resp.Body, &e) == nil && e.Error == "timeout"
+}
+
 // tool calls a custom tool as the caller: the gateway checks the caller's access, validates the
 // arguments and runs the tool, and answers with what it returned.
 func (g gatewayClient) tool(ctx context.Context, c mcpserver.Caller, name string, body []byte) (toolReply, error) {
@@ -395,6 +408,9 @@ func (g gatewayClient) tool(ctx context.Context, c mcpserver.Caller, name string
 	if err != nil {
 		if resp.Header.Get(proxy.AppMCPFunctionAnswerHeader) != "" {
 			return toolReply{}, functionFailure(resp, c.Token)
+		}
+		if timedOut(resp) {
+			return toolReply{}, &gatewayError{Status: resp.Status, Msg: customToolTimeout + " [timeout]"}
 		}
 		return toolReply{}, err
 	}

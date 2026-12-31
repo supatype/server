@@ -63,6 +63,9 @@ const (
 	ReasonInvalidationUnresolvedRelationship = tablefeed.ReasonUnresolvedRelationship
 	// ReasonInvalidationUnknownColumn is a name that is not a column of its table: a computed field.
 	ReasonInvalidationUnknownColumn = tablefeed.ReasonUnknownColumn
+	// ReasonInvalidationRestrictedField is a table with a column read restriction, whose masked values
+	// can depend on rows outside the tables the request names.
+	ReasonInvalidationRestrictedField = tablefeed.ReasonRestrictedField
 	// ReasonProfileMismatch is a request naming a schema other than the one resolved for it, with
 	// Accept-Profile or Content-Profile.
 	ReasonProfileMismatch = "profile_mismatch"

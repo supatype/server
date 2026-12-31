@@ -14,6 +14,9 @@ const (
 	ReasonUnresolvedRelationship = "invalidation_unresolved_relationship"
 	// ReasonUnknownColumn is a name that is not a column of its table: a computed field.
 	ReasonUnknownColumn = "invalidation_unknown_column"
+	// ReasonRestrictedField is a table with a column read restriction, whose values can depend on rows
+	// outside the tables the request names.
+	ReasonRestrictedField = "invalidation_restricted_field"
 )
 
 // Tracker answers the one question the response cache has: what, if anything, must be true of the
@@ -48,7 +51,11 @@ func (t *Tracker) Dependencies(schema string, r Read) (part, reason string) {
 	if !t.feed.Live() {
 		return "", ReasonFeedDown
 	}
-	keys, everything, reason := t.policies.Check(schema, r)
+	s := t.policies.snap.Load()
+	if s == nil {
+		return "", ReasonUnknownTable
+	}
+	keys, everything, reason := s.check(schema, r)
 	if reason != "" {
 		return "", reason
 	}
@@ -56,7 +63,7 @@ func (t *Tracker) Dependencies(schema string, r Read) (part, reason string) {
 	if !live {
 		return "", ReasonFeedDown
 	}
-	return part, ""
+	return part + "|fp=" + s.fingerprint, ""
 }
 
 // PoliciesChanged reports whether the catalogue differs from what the policy picture was read from.

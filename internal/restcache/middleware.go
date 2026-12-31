@@ -221,6 +221,7 @@ func (d Deps) planFor(req *http.Request) (p plan, cacheable, bypassed bool) {
 			Range:    req.Header.Get("Range"),
 			Language: req.Header.Get("Accept-Language"),
 			MaxRows:  d.MaxRowsFor(req),
+			Prefer:   strings.Join(req.Header.Values("Prefer"), "\n"),
 			Deps:     deps,
 		}),
 		ttl:    ttl,

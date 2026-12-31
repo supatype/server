@@ -131,13 +131,18 @@ func (h *hookHandler) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		h.next.ServeHTTP(w, req)
 		return
 	}
+	log := hookLog(target)
+	if err := checkCallEnvelope(req); err != nil {
+		log.WithError(err).Info("request envelope unreadable; refusing the write")
+		utilities.WriteJSON(w, http.StatusBadRequest, map[string]string{"message": "Could not read the request: " + err.Error()})
+		return
+	}
 
 	depth := hookDepth(req)
 	if refuseTooDeep(w, target, depth) {
 		return
 	}
 
-	log := hookLog(target)
 	body, ok := readBody(w, req, h.maxBody, log)
 	if !ok {
 		return

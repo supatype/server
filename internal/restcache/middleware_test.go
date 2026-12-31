@@ -183,6 +183,30 @@ func TestAnEntryOlderThanTheAskedForTTLIsNotServed(t *testing.T) {
 	}
 }
 
+func TestPreferHeaderIsPartOfTheCacheKey(t *testing.T) {
+	cache, next := keyspacetest.New(), &upstream{}
+	d := deps(cache, staticStore{cfg: cachingConfig(false)})
+	withPrefer := func(v string) *http.Request {
+		req := request("/posts", "max-age=30")
+		if v != "" {
+			req.Header.Set("Prefer", v)
+		}
+		return req
+	}
+	if got := serve(d, next, withPrefer("count=exact")).Header().Get(statusHeader); got != "MISS" {
+		t.Fatalf("first request: status = %q, want MISS", got)
+	}
+	if got := serve(d, next, withPrefer("count=exact")).Header().Get(statusHeader); got != "HIT" {
+		t.Fatalf("same preference: status = %q, want HIT", got)
+	}
+	if got := serve(d, next, withPrefer("count=planned")).Header().Get(statusHeader); got != "MISS" {
+		t.Fatalf("another preference: status = %q, want MISS", got)
+	}
+	if next.calls != 2 {
+		t.Errorf("the upstream was reached %d times, want 2", next.calls)
+	}
+}
+
 // ─── What is not cached ───────────────────────────────────────────────────────
 
 // The cache is opt-in from both ends: the caller has to ask and the table has to

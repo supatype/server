@@ -116,9 +116,10 @@ func parseCallObject(body []byte, what string) (map[string]json.RawMessage, stri
 	return raw, table, nil
 }
 
-// checkCallEnvelope refuses a call whose body PostgREST could read some other way than this server does:
-// a content type other than application/json (a missing one is JSON), since PostgREST also takes form
-// and CSV bodies, or a params= preference, which reads an array as a call per element.
+// checkCallEnvelope refuses a call whose body or arguments PostgREST could read some other way than
+// this server does: a content type other than application/json (a missing one is JSON), since
+// PostgREST also takes form and CSV bodies, a params= preference, which reads an array as a call per
+// element, or a columns parameter, which changes which arguments PostgREST keeps.
 func checkCallEnvelope(req *http.Request) error {
 	if contentType := req.Header.Get("Content-Type"); contentType != "" {
 		if mediaType, _, err := mime.ParseMediaType(contentType); err != nil || mediaType != "application/json" {
@@ -127,6 +128,9 @@ func checkCallEnvelope(req *http.Request) error {
 	}
 	if prefersParams(req) {
 		return errors.New("a params preference changes how the arguments are read")
+	}
+	if req.URL != nil && req.URL.Query().Has("columns") {
+		return errors.New("a columns parameter changes how the arguments are read")
 	}
 	return nil
 }
@@ -263,6 +267,10 @@ func (h *hookHandler) serveLifecycle(w http.ResponseWriter, req *http.Request, k
 		return
 	}
 	body, log := call.body, call.log
+	if err := checkCallEnvelope(req); err != nil {
+		refuseUnreadable(w, log, "publish arguments", err)
+		return
+	}
 	args, err := parsePublishArgs(body, kind)
 	if err != nil {
 		refuseUnreadable(w, log, "publish arguments", err)
@@ -343,7 +351,17 @@ func (h *hookHandler) checkPublish(w http.ResponseWriter, req *http.Request, tar
 	if !ok {
 		return false
 	}
-	return !found || h.beforePublish(w, req, target, data, log, depth)
+	if !found {
+		if args.version != nil {
+			log.WithField("version", *args.version).Info("named version not found; refusing the call")
+			utilities.WriteJSON(w, http.StatusNotFound, map[string]string{
+				"message": "The version named for this call was not found, so nothing was changed",
+			})
+			return false
+		}
+		return true
+	}
+	return h.beforePublish(w, req, target, data, log, depth)
 }
 
 // restore puts the buffered body back for whoever reads it next.

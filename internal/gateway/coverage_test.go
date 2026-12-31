@@ -256,8 +256,11 @@ func TestRewriteToGraphQLRPC(t *testing.T) {
 	if rpc.URL.Path != "/rpc/graphql" {
 		t.Errorf("path = %q", rpc.URL.Path)
 	}
-	if rpc.URL.RawQuery != "op=x" {
-		t.Errorf("the query was lost: %q", rpc.URL.RawQuery)
+	if rpc.URL.RawQuery != "" {
+		t.Errorf("a POST query string should not reach the RPC call: %q", rpc.URL.RawQuery)
+	}
+	if req.URL.RawQuery != "op=x" {
+		t.Errorf("the original query was changed: %q", req.URL.RawQuery)
 	}
 	if rpc.Header.Get("Content-Profile") != "graphql_public" {
 		t.Errorf("content-profile = %q", rpc.Header.Get("Content-Profile"))

@@ -206,6 +206,17 @@ func TestGraphQLLimitsTakeEffectWithoutARestart(t *testing.T) {
 	requireRefused(t, g, g.post(q), "graphql_introspection_disabled")
 }
 
+func TestGraphQLRefusesAKnownAndAlternateQueryName(t *testing.T) {
+	g := newGraphQLLimitsRig(t)
+	g.set(t, func(c *apiconfig.GraphQLConfig) { c.Introspection = false })
+	req := httptest.NewRequest(http.MethodPost, "/graphql/v1?columns=query",
+		strings.NewReader(`{"query":"{ __schema { types { name } } }","Query":"{ a }"}`))
+	req.Header.Set("Content-Type", "application/json")
+	rr := httptest.NewRecorder()
+	g.handler.ServeHTTP(rr, req)
+	requireRefused(t, g, rr, "graphql_invalid_query")
+}
+
 func TestGraphQLUnparseableQueryIsRefusedNotForwarded(t *testing.T) {
 	g := newGraphQLLimitsRig(t)
 	requireRefused(t, g, g.post(`{ a { `), "graphql_invalid_query")

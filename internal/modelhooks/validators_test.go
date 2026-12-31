@@ -219,6 +219,43 @@ func TestValidatorUnavailableRefusesTheWriteByDefault(t *testing.T) {
 	}
 }
 
+func TestAWriteBodyThatCannotBeReadIsRefusedNotPassedUnvalidated(t *testing.T) {
+	cases := map[string]struct {
+		method, contentType, body string
+	}{
+		"csv":            {http.MethodPost, "text/csv", "email\nBAD\n"},
+		"form":           {http.MethodPost, "application/x-www-form-urlencoded", "email=BAD"},
+		"csv patch":      {http.MethodPatch, "text/csv", "email\nBAD\n"},
+		"malformed json": {http.MethodPost, "application/json", `{"email":"BAD"`},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			s := newValidatorStack(t, onlyValidator("email", "check-email"), func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusOK)
+			})
+			req, err := http.NewRequest(tc.method, s.server.URL+"/products", strings.NewReader(tc.body))
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set("Content-Type", tc.contentType)
+			res, err := s.server.Client().Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = res.Body.Close() }()
+			if res.StatusCode != http.StatusBadRequest {
+				t.Fatalf("status = %d, want 400", res.StatusCode)
+			}
+			if s.upstream() {
+				t.Error("an unreadable write reached the database")
+			}
+			if len(s.payloads()) != 0 {
+				t.Errorf("validator called %d times for an unreadable body", len(s.payloads()))
+			}
+		})
+	}
+}
+
 func TestValidatorsRunInAStableOrder(t *testing.T) {
 	// Map iteration is random in Go. A row breaching two rules would otherwise be refused by a
 	// different one on each request, making the error a coin toss.

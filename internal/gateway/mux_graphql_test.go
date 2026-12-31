@@ -17,7 +17,7 @@ import (
 
 // graphQLUpstreamSeen is what the fake PostgREST behind the GraphQL mount saw.
 type graphQLUpstreamSeen struct {
-	auth, apikey, path, contentProfile string
+	auth, apikey, path, contentProfile, rawQuery string
 }
 
 // graphQLRig is a mux whose GraphQL mount points at a recording fake.
@@ -37,6 +37,7 @@ func newGraphQLRig(t *testing.T) *graphQLRig {
 			apikey:         r.Header.Get("apikey"),
 			path:           r.URL.Path,
 			contentProfile: r.Header.Get("Content-Profile"),
+			rawQuery:       r.URL.RawQuery,
 		}
 		g.mu.Unlock()
 		w.WriteHeader(http.StatusOK)
@@ -97,6 +98,38 @@ func assertGraphQLUpstream(t *testing.T, name string, got, want graphQLUpstreamS
 		if v == "Bearer service-role-jwt" || v == "service-role-jwt" {
 			t.Errorf("%s: the gateway sent its own service role key upstream: %q", name, v)
 		}
+	}
+}
+
+func TestGraphQLPOSTDropsTheCallerQueryString(t *testing.T) {
+	g := newGraphQLRig(t)
+	req := httptest.NewRequest(http.MethodPost, "/graphql/v1?columns=query", strings.NewReader(`{"query":"{ a }"}`))
+	req.Header.Set("Content-Type", "application/json")
+	rr := httptest.NewRecorder()
+	g.handler.ServeHTTP(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status = %d, body %s", rr.Code, rr.Body.String())
+	}
+	if got := g.snapshot(); got.rawQuery != "" {
+		t.Errorf("upstream query string = %q, want empty", got.rawQuery)
+	}
+}
+
+func TestRESTRefusesTheGraphQLProfile(t *testing.T) {
+	for name, value := range map[string]string{"Content-Profile": "graphql_public", "Accept-Profile": " graphql_public "} {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t, "dev")
+			rec := r.do(http.MethodPost, "/rest/v1/rpc/graphql", func(req *http.Request) {
+				req.Header.Set("Content-Type", "application/json")
+				req.Header.Set(name, value)
+			})
+			if rec.Code != http.StatusForbidden {
+				t.Fatalf("status = %d %s, want 403", rec.Code, rec.Body.String())
+			}
+			if got, ok := r.lastHit(); ok {
+				t.Errorf("request reached %s", got.upstream)
+			}
+		})
 	}
 }
 

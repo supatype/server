@@ -253,7 +253,7 @@ func settingsTools() []deployTool {
 			deployHints(true, false), settingsRequest),
 		newDeployTool("update_project_setting", "Update a project setting",
 			"Change one setting of one environment. Send section, key and value, in the type the setting takes: appMcp.enabled/dynamicRegistration booleans, appMcp.name/instructions/consentUrl strings, appMcp.limits an object of perUserInFlight, perUserPerMinute and perProjectInFlight whole numbers of at least 1; publishing.draftVisibility a list of Studio roles, publishing preview TTLs positive whole seconds and previewAllowProjectScope a boolean; realtime.channels \"open\" or \"declared\" and realtime.recheckSeconds a whole number from 1 to 86400; site.frameAncestors the whole list of lower-case origins (https://example.com, no path) that may show the hosted site in a frame, replacing the current list. The site itself and Studio always may, so an empty list means nobody else; \"*\" lets any site frame it and is only for when the person asked for that. A key owned by supatype.config.ts is refused config_locked: only a project owner may unlock it, by calling this tool again with unlock true and only when the person asked to take that key over from the config file. Changes apply to the environment at once.",
-			deployHints(false, false), updateSettingRequest),
+			deployHints(false, true), updateSettingRequest),
 	}
 }
 

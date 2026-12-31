@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.39.1](https://github.com/supatype/server/compare/v2.39.0...v2.39.1) (2026-12-31)
+
+
+### Bug Fixes
+
+* **gateway:** check api key id claims against the tenant list ([#302](https://github.com/supatype/server/issues/302)) ([1548178](https://github.com/supatype/server/commit/15481784d491f2e2e622d45f7ef8f07b10cc02b4))
+
 ## [2.39.0](https://github.com/supatype/server/compare/v2.38.1...v2.39.0) (2026-12-31)
 
 

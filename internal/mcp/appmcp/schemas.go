@@ -87,12 +87,12 @@ func writeProps(fields []Field) (schema, []string) {
 func listSchema(m Model) schema {
 	filter := schema{}
 	for _, f := range m.Fields {
-		filter[f.Name] = schema{"type": "string", "description": filterHint(f)}
+		filter[f.Name] = filterProperty(f)
 	}
 	return objectSchema(schema{
 		"filter": schema{
 			"type": "object", "properties": filter, "additionalProperties": false,
-			"description": "field to filter on, as <operator>.<value>. Filters are combined with AND",
+			"description": filterDescription(),
 		},
 		"order": schema{"type": "string", "description": "a field name with an optional .asc or .desc"},
 		"limit": schema{

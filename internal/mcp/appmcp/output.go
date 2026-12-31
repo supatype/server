@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -25,22 +26,76 @@ var truncatedNote = fmt.Sprintf(
 	"Answer cut to fit %d bytes. Lower limit, narrow the filter, or page with nextCursor.", maxOutputBytes)
 
 // rowSchema is one record: a property per exposed field, typed by fieldSchema so the developer's
-// describe text shows. The select asks for exactly the exposed fields, so a row has no others. A
-// value can be null (a nullable column, or a field with a read rule), so every typed property
-// allows null, and an enum allows it too.
+// describe text shows. A value can be null (a nullable column, or a field with a read rule), so
+// every typed property allows null. Nothing is required, other properties are allowed and no
+// values are listed: a client keeps this schema, and a column or a value added since it was read
+// must not fail an answer.
 func rowSchema(m Model) schema {
 	props := schema{}
 	for _, f := range m.Fields {
 		s := fieldSchema(f)
+		describeValues(s, f.Enum)
 		if t, ok := s["type"].(string); ok {
 			s["type"] = []string{t, "null"}
 		}
-		if enum, ok := s["enum"].([]any); ok {
-			s["enum"] = append(slices.Clone(enum), nil)
-		}
+		openSchema(s)
 		props[f.Name] = s
 	}
-	return schema{"type": "object", "properties": props, "additionalProperties": false}
+	return schema{"type": "object", "properties": props}
+}
+
+// maxKnownValues is the most bytes of values a description is given.
+const maxKnownValues = 200
+
+// describeValues adds the values known now to the description, unless it says them all already or
+// the list of them is long.
+func describeValues(s schema, values []any) {
+	desc, _ := s["description"].(string)
+	names := make([]string, len(values))
+	said := true
+	for i, v := range values {
+		names[i] = valueText(v)
+		said = said && strings.Contains(desc, names[i])
+	}
+	list := strings.Join(names, ", ")
+	if said || len(list) > maxKnownValues {
+		return
+	}
+	if desc != "" {
+		desc = strings.TrimSuffix(desc, ".") + ". "
+	}
+	s["description"] = desc + "Known values: " + list
+}
+
+// valueText is an allowed value as a description says it: a number in full, never with an exponent.
+func valueText(v any) string {
+	if n, ok := v.(float64); ok {
+		return strconv.FormatFloat(n, 'f', -1, 64)
+	}
+	return fmt.Sprint(v)
+}
+
+// openSchema takes out of an output schema node what would fail an answer once the project's schema
+// has moved on: closed objects and lists of allowed values, at any depth, as inside the value of a
+// rich text or blocks field.
+func openSchema(node any) {
+	switch n := node.(type) {
+	case map[string]any:
+		if n["additionalProperties"] == false {
+			delete(n, "additionalProperties")
+		}
+		// The keyword is a list. A property that happens to be called enum is a map, and stays.
+		if _, ok := n["enum"].([]any); ok {
+			delete(n, "enum")
+		}
+		for _, child := range n {
+			openSchema(child)
+		}
+	case []any:
+		for _, child := range n {
+			openSchema(child)
+		}
+	}
 }
 
 func getOutputSchema(m Model) schema {
@@ -156,18 +211,20 @@ func checkListFields(m Model, in listArgs) error {
 	return nil
 }
 
-// filterHint is the description of one filter property: the field's describe text, then the
-// operator hint.
-func filterHint(f Field) string {
-	hint := "<operator>.<value> with the operator one of " + strings.Join(mcpserver.FilterOperators(), ", ") +
-		", for example eq.value or in.(a,b)"
-	if f.Description == nil || *f.Description == "" {
-		return hint
+// filterDescription describes the filter object, once for every field in it: how a condition is
+// written and which operators there are.
+func filterDescription() string {
+	return "Each property filters that field, written <operator>.<value>, for example eq.value or in.(a,b). Operators: " +
+		strings.Join(mcpserver.FilterOperators(), ", ") + ". Filters are combined with AND"
+}
+
+// filterProperty is one field of the filter. It says only what is the field's own, its describe text.
+func filterProperty(f Field) schema {
+	s := schema{"type": "string"}
+	if f.Description != nil && *f.Description != "" {
+		s["description"] = *f.Description
 	}
-	if strings.HasSuffix(*f.Description, ".") {
-		return *f.Description + " " + hint
-	}
-	return *f.Description + ". " + hint
+	return s
 }
 
 // recordBytes is the summed size of records already compacted.

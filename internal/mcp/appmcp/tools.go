@@ -150,7 +150,10 @@ func createSpec(ts toolSet, c mcpserver.Caller, m Model) toolSpec {
 				return nil, err
 			}
 			row, err := firstRow(resp.Body)
-			return map[string]any{"record": row}, err
+			if err != nil {
+				return nil, err
+			}
+			return writeAnswer(m, "record", "created", row), nil
 		},
 	}
 }
@@ -193,7 +196,10 @@ func updateSpec(ts toolSet, c mcpserver.Caller, m Model) toolSpec {
 				return saveDraftRecord(ctx, ts, c, m, a, body)
 			}
 			row, err := oneRecord(ctx, ts, c, m, http.MethodPatch, a, body, returnRows())
-			return map[string]any{"record": row}, err
+			if err != nil {
+				return nil, err
+			}
+			return writeAnswer(m, "record", "updated", row), nil
 		},
 	}
 }
@@ -220,7 +226,10 @@ func deleteSpec(ts toolSet, c mcpserver.Caller, m Model) toolSpec {
 				}
 			}
 			row, err := oneRecord(ctx, ts, c, m, http.MethodDelete, a, nil, returnRows())
-			return map[string]any{"deleted": row}, err
+			if err != nil {
+				return nil, err
+			}
+			return writeAnswer(m, "deleted", "deleted", row), nil
 		},
 	}
 }
@@ -245,6 +254,41 @@ func confirmDelete(ctx context.Context, ts toolSet, c mcpserver.Caller, m Model,
 		return declined("the delete of " + what), nil
 	}
 	return nil, nil
+}
+
+// writeAnswer is a committed write's answer: the record under field, or when it is too large to
+// return, words saying what happened to it. An error would have the agent send the write again.
+func writeAnswer(m Model, field, done string, row json.RawMessage) any {
+	out := map[string]any{field: row}
+	if fitsOutput(out) {
+		return out
+	}
+	return bulkNote{fmt.Sprintf("Done: the %s record%s was %s. It is not shown because it is over the %d byte cap on one answer. Do not send the call again.",
+		m.Model, rowKeyWords(m, row), done, maxOutputBytes)}
+}
+
+// rowKeyWords names a row by its key, as far as the row holds it.
+func rowKeyWords(m Model, row json.RawMessage) string {
+	var values map[string]json.RawMessage
+	if json.Unmarshal(row, &values) != nil {
+		return ""
+	}
+	var parts []string
+	for _, col := range m.Key {
+		if v, ok := values[col]; ok {
+			parts = append(parts, col+" "+string(v))
+		}
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return " with " + strings.Join(parts, ", ")
+}
+
+// fitsOutput is true when out encodes within the cap on one answer.
+func fitsOutput(out any) bool {
+	text, err := json.Marshal(out)
+	return err == nil && len(text) <= maxOutputBytes
 }
 
 // publishParams is the body of the publish function.
@@ -286,6 +330,10 @@ func publishRecord(ctx context.Context, ts toolSet, c mcpserver.Caller, m Model,
 	out := map[string]any{"note": "Done: published " + p.Ref.Words(m.Key) + "."}
 	if json.Valid(resp.Body) {
 		out["result"] = json.RawMessage(resp.Body)
+	}
+	if !fitsOutput(out) {
+		delete(out, "result")
+		addNote(out, "The result is not shown: it is over the cap on one answer.")
 	}
 	return out, nil
 }

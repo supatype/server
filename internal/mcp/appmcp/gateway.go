@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/supatype/server/internal/mcp/mcpserver"
+	"github.com/supatype/server/internal/proxy"
 	"github.com/supatype/server/internal/studioauth"
 )
 
@@ -279,6 +280,40 @@ func refusal(resp mcpserver.UpstreamResponse, token string) *gatewayError {
 	return &gatewayError{Status: resp.Status, Msg: mcpserver.Redact(msg, token)}
 }
 
+// functionFailure is a function tool's own error, in the function's words.
+func functionFailure(resp mcpserver.UpstreamResponse, token string) *gatewayError {
+	msg := functionErrorText(resp.Body)
+	if msg == "" {
+		msg = fmt.Sprintf("the function answered %d %s with no error text", resp.Status, http.StatusText(resp.Status))
+	}
+	// Redacted before it is cut, so no part of the token is left at the cut.
+	return &gatewayError{Status: resp.Status, Msg: mcpserver.TrimBody([]byte(mcpserver.Redact(msg, token)))}
+}
+
+// functionErrorText is the text of a function's error answer: {"error":"text"},
+// {"error":{"message":"text"}}, {"message":"text"}, else the whole body.
+func functionErrorText(body []byte) string {
+	var e struct {
+		Error   json.RawMessage `json:"error"`
+		Message string          `json:"message"`
+	}
+	if json.Unmarshal(body, &e) == nil {
+		var text string
+		var object struct {
+			Message string `json:"message"`
+		}
+		switch {
+		case json.Unmarshal(e.Error, &text) == nil && text != "":
+			return text
+		case json.Unmarshal(e.Error, &object) == nil && object.Message != "":
+			return object.Message
+		case e.Message != "":
+			return e.Message
+		}
+	}
+	return strings.TrimSpace(string(body))
+}
+
 // toolPath is the gateway route a custom tool is called on, below the tool's name.
 const toolPath = "/app-mcp/tools/"
 
@@ -296,6 +331,9 @@ type toolReply struct {
 func (g gatewayClient) tool(ctx context.Context, c mcpserver.Caller, name string, body []byte) (toolReply, error) {
 	resp, err := g.send(ctx, c, http.MethodPost, toolPath+url.PathEscape(name), body, http.Header{"Content-Type": {"application/json"}})
 	if err != nil {
+		if resp.Header.Get(proxy.AppMCPFunctionAnswerHeader) != "" {
+			return toolReply{}, functionFailure(resp, c.Token)
+		}
 		return toolReply{}, err
 	}
 	return toolReply{body: resp.Body, cut: resp.Header.Get(outputCutHeader) != ""}, nil

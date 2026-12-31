@@ -183,14 +183,48 @@ func (a *appMCP) callFunction(w http.ResponseWriter, call toolCall) {
 		return
 	}
 	defer func() { _ = resp.Body.Close() }()
-	answer, err := io.ReadAll(io.LimitReader(resp.Body, int64(call.maxOutput())+1))
+	writeFunctionAnswer(w, resp, call)
+}
+
+// redacted replaces the minted token in a function's answer.
+const redacted = "[redacted]"
+
+// writeFunctionAnswer passes on what the function answered, marked as its own, up to the tool's
+// cap. The minted token is taken out of it: a function that echoes its Authorization header must
+// not hand the agent a token that works on the app's API outside the app MCP.
+func writeFunctionAnswer(w http.ResponseWriter, resp *http.Response, call toolCall) {
+	// One token more than the cap is read, so a token that starts inside the cap is read whole.
+	limit := call.maxOutput() + 1 + len(call.token)
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, int64(limit)))
 	if err != nil {
 		writeUpstreamFailure(w, err)
 		return
 	}
-	w.Header().Set("Content-Type", contentTypeOf(resp.Header))
+	answer := redactAnswer(raw, call.token, len(raw) == limit)
+	if len(raw) > call.maxOutput() {
+		answer = answer[:min(len(answer), call.maxOutput()+1)]
+		// Redacting can bring a cut answer back under the cap, so the MCP is told it was cut.
+		w.Header().Set(outputCutHeader, "true")
+	}
+	w.Header().Set("Content-Type", strings.ReplaceAll(contentTypeOf(resp.Header), call.token, redacted))
+	w.Header().Set(proxy.AppMCPFunctionAnswerHeader, "true")
 	w.WriteHeader(resp.StatusCode)
 	_, _ = w.Write(answer)
+}
+
+// redactAnswer takes the token out of an answer. When the read stopped short of the answer's end it
+// may hold the start of a token, which is taken off too.
+func redactAnswer(raw []byte, token string, short bool) []byte {
+	out := bytes.ReplaceAll(raw, []byte(token), []byte(redacted))
+	if !short {
+		return out
+	}
+	for n := min(len(token)-1, len(out)); n > 0; n-- {
+		if bytes.HasSuffix(out, []byte(token[:n])) {
+			return out[:len(out)-n]
+		}
+	}
+	return out
 }
 
 // sendToFunction posts the arguments to the function. A request that cannot be built is answered as an

@@ -174,7 +174,7 @@ func (r nestedRel) checkUpdate() func(toolArgs) (json.RawMessage, error) {
 			return nil, err
 		}
 		maps.Copy(changes, key)
-		return json.Marshal(changes)
+		return encodeJSON(changes)
 	}
 }
 
@@ -190,7 +190,7 @@ func (r nestedRel) checkDelete(rec toolArgs) (json.RawMessage, error) {
 	if err != nil {
 		return nil, err
 	}
-	return json.Marshal(key)
+	return encodeJSON(key)
 }
 
 // keyArgs are the key columns cols as the call gave them, each checked to be a usable value. With no
@@ -246,7 +246,7 @@ func nestedRequestBody(m Model, op string, plain toolArgs, in nestedInput) ([]by
 			req.Children[r.rel.Field] = r.ops
 		}
 	}
-	return json.Marshal(req)
+	return encodeJSON(req)
 }
 
 // runNested sends a create or update that carries children to the gateway as one transaction, once the

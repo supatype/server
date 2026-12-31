@@ -180,6 +180,10 @@ func (tc *TenantConfig) mergeRoutingInto(m *proxy.RouteManifest) {
 	if tc.StaticCacheHashedAssets != "" {
 		m.StaticCacheHashedAssets = tc.StaticCacheHashedAssets
 	}
+	// Wholesale, including empty: a key removed from the revoked list must stop being refused.
+	if tc.RevokedAPIKeyIDs != nil {
+		m.RevokedAPIKeyIDs = slices.Clone(tc.RevokedAPIKeyIDs)
+	}
 	if len(tc.StaticCachePrefixes) > 0 {
 		if m.StaticCachePrefixes == nil {
 			m.StaticCachePrefixes = make(map[string]string)

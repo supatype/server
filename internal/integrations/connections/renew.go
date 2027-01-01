@@ -424,7 +424,7 @@ func (m *Manager) markNeedsReauth(ctx context.Context, lock store.ConnectionLock
 // storeIssued seals a new key against the locked row, writes it and commits. swap, when set, is the
 // key swap bookkeeping to write with it.
 func (m *Manager) storeIssued(ctx context.Context, lock store.ConnectionLock, got issued, swap *store.KeySwap) error {
-	sealed, err := m.sealAll(lock.Row().ID, got.Key, got.Renewal)
+	sealed, err := m.sealAll(lock.Row().ID, SaveRequest{Key: got.Key, Renewal: got.Renewal})
 	if err != nil {
 		return err
 	}

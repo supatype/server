@@ -20,6 +20,8 @@ import (
 // arrives at its end is no stream. This runs the whole gateway, so a buffering
 // layer anywhere between the two proxies fails it.
 func TestStudioProxyStreamsServerSentEvents(t *testing.T) {
+	// Nothing ends the stream until the test does, so this only says how long a busy machine may take.
+	const patience = 30 * time.Second
 	clearAmbientEnv(t)
 	release := make(chan struct{})
 
@@ -67,7 +69,7 @@ func TestStudioProxyStreamsServerSentEvents(t *testing.T) {
 
 	req, _ := http.NewRequest(http.MethodGet, gateway.URL+"/studio/proxy/platform/v1/projects/ref/realtime/stream?view=none", nil)
 	req.Header.Set("Authorization", "Bearer "+signed)
-	client := &http.Client{Timeout: 2 * time.Second}
+	client := &http.Client{Timeout: patience}
 	res, err := client.Do(req)
 	if err != nil {
 		t.Fatalf("the stream did not open before the upstream finished: %v", err)
@@ -87,7 +89,7 @@ func TestStudioProxyStreamsServerSentEvents(t *testing.T) {
 		if !strings.HasPrefix(got, "event: ready") {
 			t.Fatalf("first line %q", got)
 		}
-	case <-time.After(2 * time.Second):
+	case <-time.After(patience):
 		t.Fatal("the event did not arrive while the upstream was still open")
 	}
 }

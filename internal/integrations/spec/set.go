@@ -2,6 +2,7 @@ package spec
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 )
 
@@ -80,6 +81,21 @@ func (s *Set) SourcesFor(integration string) map[string]Source {
 		}
 	}
 	return out
+}
+
+// Topics returns every event topic an integration does something with: those with a handler, those that
+// save or remove a source's rows, and those that erase. Sorted, each once.
+func (s *Set) Topics(integration string) []string {
+	it, _ := s.Integration(integration)
+	topics := sortedKeys(it.Erasure)
+	if it.Events != nil {
+		topics = append(topics, sortedKeys(it.Events.Handlers)...)
+	}
+	for _, src := range s.SourcesFor(integration) {
+		topics = append(append(topics, src.Save...), src.Remove...)
+	}
+	slices.Sort(topics)
+	return slices.Compact(topics)
 }
 
 // Integration returns one integration by name.

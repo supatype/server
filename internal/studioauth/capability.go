@@ -165,11 +165,24 @@ func allowsNamedRoute(perms StudioPermissions, method, path string) (allowed, na
 	// The project's own users are a separate capability from content rows.
 	case under(path, "/auth/v1"):
 		return perms.ManageUsers, true
+	// An integration's connection: administration, except that no role reads a held key through Studio.
+	case under(path, integrationsPrefix):
+		return perms.Administer && !handsOutKey(path), true
 	// Listing buckets is where browsing files starts; changing them is not content.
 	case under(path, "/storage/v1/bucket"):
 		return perms.ManageBuckets || (isReadOnly(method) && perms.Read), true
 	}
 	return false, false
+}
+
+// integrationsPrefix is where the keys held for outside services are connected and handed out.
+const integrationsPrefix = "/integrations/v1"
+
+// handsOutKey reports whether a path could reach the route that returns a held key. That route is for
+// the project's own functions. Studio shows that a key is connected and never the key, so the proxy
+// does not carry it to a browser. A path two parsers could read differently counts as one that does.
+func handsOutKey(path string) bool {
+	return !isUnambiguousPath(path) || strings.HasSuffix(strings.TrimRight(path, "/"), "/key")
 }
 
 // ssoPagePaths are the auth server's public reads the SSO page shows besides
@@ -274,9 +287,9 @@ func isDataPlane(path string) bool {
 
 // serviceRoleOnlyPrefixes are the upstreams behind the proxy that admit nothing
 // but the service role: the admin API, GoTrue's user administration, storage
-// bucket management and function administration. A caller's own token is
+// bucket management, function administration and integration connections. A caller's own token is
 // refused by each of them, whatever their Studio role.
-var serviceRoleOnlyPrefixes = []string{"/admin/v1", "/auth/v1/admin", "/storage/v1/bucket"}
+var serviceRoleOnlyPrefixes = []string{"/admin/v1", "/auth/v1/admin", "/storage/v1/bucket", integrationsPrefix}
 
 // isServiceRoleOnly reports whether a proxied request goes to an upstream that
 // admits only the service role. The self-host control plane is one, except for

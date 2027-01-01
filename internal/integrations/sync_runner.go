@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/supatype/server/internal/integrations/connections"
 	"github.com/supatype/server/internal/integrations/pacing"
 	"github.com/supatype/server/internal/integrations/store"
 	eventsync "github.com/supatype/server/internal/integrations/sync"
@@ -21,15 +22,17 @@ type syncWorker interface {
 // pacing client, so the tenant's key and budget apply to every call.
 func (s *Service) buildSyncer(st *store.Store, pacer *pacing.Client) *eventsync.Runner {
 	return eventsync.NewRunner(eventsync.RunnerConfig{
-		Store:  st,
-		Phases: st,
-		DB:     st.Pool(),
-		Set:    s.Set,
-		Caller: pacer,
-		Values: st,
-		Schema: s.deps.Schema,
-		Now:    s.deps.Now,
-		Log:    s.log,
+		Store:    st,
+		Phases:   st,
+		CatchUps: st,
+		Hooks:    s.deps.LongHooks,
+		DB:       st.Pool(),
+		Set:      s.Set,
+		Caller:   pacer,
+		Values:   st,
+		Schema:   s.deps.Schema,
+		Now:      s.deps.Now,
+		Log:      s.log,
 	})
 }
 
@@ -43,8 +46,34 @@ func (s *Service) syncLoop(ctx context.Context) {
 			return
 		case <-t.C:
 			s.syncTick(ctx)
+		case <-s.syncWake:
+			s.syncTick(ctx)
 		}
 	}
+}
+
+// wakeSync has the sync loop look for due work now, for a person who is waiting for it. It never waits
+// itself, and one look is enough for any number of calls. Only this replica is woken: when another holds
+// the leader lock, the work starts at that one's next tick.
+func (s *Service) wakeSync() {
+	select {
+	case s.syncWake <- struct{}{}:
+	default:
+	}
+}
+
+// promptCatchUps starts a catch-up that is asked for at once, in place of at the next tick.
+type promptCatchUps struct {
+	connections.CatchUpStore
+	wake func()
+}
+
+func (p promptCatchUps) CatchUpNow(ctx context.Context, integration, tenant string) error {
+	if err := p.CatchUpStore.CatchUpNow(ctx, integration, tenant); err != nil {
+		return err
+	}
+	p.wake()
+	return nil
 }
 
 // syncTick is one pass of the first copy runner. It does nothing while the feature is not ready, and

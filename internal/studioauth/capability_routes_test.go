@@ -148,6 +148,22 @@ var serviceRoleRules = []proxyRule{
 	{http.MethodGet, "//platform/v1/projects/ref/functions/env", true, true, false},
 }
 
+// The connections an integration holds are administered by admins and developers. Nobody reads a held
+// key through Studio, by any spelling of the path that could reach the route that returns one.
+var integrationRules = []proxyRule{
+	{http.MethodGet, "/integrations/v1/connections", true, true, false},
+	{http.MethodGet, "/integrations/v1/connections/acme", true, true, false},
+	{http.MethodPut, "/integrations/v1/connections/acme", true, true, false},
+	{http.MethodDelete, "/integrations/v1/connections/acme", true, true, false},
+	{http.MethodPost, "/integrations/v1/connections/acme/catch-up", true, true, false},
+	{http.MethodPost, "/integrations/v1/connections/acme/key", false, false, false},
+	{http.MethodGet, "/integrations/v1/connections/acme/key", false, false, false},
+	{http.MethodPost, "/integrations/v1/connections/acme/key/", false, false, false},
+	{http.MethodPost, "/integrations/v1/connections/acme/k%65y", false, false, false},
+	{http.MethodPost, "/integrations/v1/connections/acme/key/../key", false, false, false},
+	{http.MethodPost, "/integrations/v1/connections/acme/key/.", false, false, false},
+}
+
 func TestAllowsRequestMatrix(t *testing.T) {
 	groups := map[string][]proxyRule{
 		"data plane":   dataPlaneRules,
@@ -156,6 +172,7 @@ func TestAllowsRequestMatrix(t *testing.T) {
 		"service role": serviceRoleRules,
 		"inspector":    realtimeInspectorRules,
 		"sso":          ssoRules,
+		"integrations": integrationRules,
 	}
 	for group, rules := range groups {
 		for _, rule := range rules {

@@ -340,6 +340,11 @@ func (e *errStore) LockConnection(context.Context, string, string, bool) (store.
 func (e *errStore) MergeSessionValues(context.Context, string, string, map[string]any) error {
 	return e.err
 }
+func (*errStore) RemovePasted(context.Context, *store.Connection) (bool, error) { return false, nil }
+func (*errStore) SetSiteAddress(context.Context, string, string, string) (bool, error) {
+	return false, nil
+}
+
 func (e *errStore) ActiveTenantsHolding(context.Context, string, string, string) ([]string, error) {
 	return nil, e.err
 }

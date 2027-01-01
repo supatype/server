@@ -231,3 +231,19 @@ func TestProxyNamesAdminsToTheEmailDesigns(t *testing.T) {
 		t.Errorf("got %d %q: %v", got.code, got.upstream, got.header)
 	}
 }
+
+// A connected key records who connected it, and the routes admit only the service role, so an admin
+// acting as themselves reaches them too. The name comes from the session, never from the browser.
+func TestProxyNamesAdminsToTheIntegrationConnections(t *testing.T) {
+	_, admin := proxyCapturing(t, RoleAdmin)
+	for _, mode := range []string{ModeElevated, ModeSelf} {
+		got := admin(http.MethodPut, "/studio/proxy/integrations/v1/connections/acme",
+			http.Header{"X-Supatype-Studio-Actor": {"someone-else"}, ActingModeHeader: {mode}})
+		if got.header.Get("Authorization") != "Bearer service-role-key" || got.header.Get("X-Supatype-Studio-Actor") != "user-1" {
+			t.Errorf("%s: got %d %q: %v", mode, got.code, got.upstream, got.header)
+		}
+	}
+	if got := admin(http.MethodPost, "/studio/proxy/integrations/v1/connections/acme/key", nil); got.code != http.StatusForbidden || got.upstream != "" {
+		t.Errorf("the key route = %d at %q", got.code, got.upstream)
+	}
+}

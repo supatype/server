@@ -18,8 +18,9 @@ var ErrEncryptionKeyMissing = errors.New("connections: encryption key is not ava
 // The purposes a row's secrets are sealed for. Each is part of the per-row HKDF id, so a sealed key
 // cannot be moved into the renewal column or onto another row.
 const (
-	PurposeKey     = "key"
-	PurposeRenewal = "renewal"
+	PurposeKey         = "key"
+	PurposeRenewal     = "renewal"
+	PurposeEventSecret = "event-secret"
 )
 
 // Cipher wraps and unwraps stored secrets with the server's database encryption settings

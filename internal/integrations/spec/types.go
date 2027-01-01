@@ -130,6 +130,27 @@ type Connection struct {
 	Apply    Apply         `json:"apply"`
 	Budget   *Budget       `json:"budget,omitempty"`
 	Session  *Session      `json:"session,omitempty"`
+	// Setup is the hook that checks a pasted key and prepares the outside service for it, and undoes
+	// that again. Only for obtain pasted, and only the server calls it.
+	Setup string `json:"setup,omitempty"`
+	// CatchUp keeps the project's rows in step with the outside service through a hook.
+	CatchUp *CatchUp `json:"catchUp,omitempty"`
+	// Display is what Studio shows a person who is about to paste a key: the service's name, where to
+	// make the key and what it must be allowed to do. The server passes it on and never reads it.
+	Display json.RawMessage `json:"display,omitempty"`
+	// SiteAddress asks the person for the address of the project's own site, which the service sends
+	// people back to. Functions get it with the key.
+	SiteAddress bool `json:"siteAddress,omitempty"`
+}
+
+// ObtainPasted is the obtain style of a key a person pastes into Studio.
+const ObtainPasted = "pasted"
+
+// CatchUp is a hook the server calls page by page, once after the key is connected and then every
+// EverySeconds, so nothing an event was lost for stays wrong.
+type CatchUp struct {
+	Handler      string `json:"handler"`
+	EverySeconds int    `json:"everySeconds"`
 }
 
 // Session is a lookup made once after a sign-in, with the tenant's stored key, to learn values the

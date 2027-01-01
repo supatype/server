@@ -65,6 +65,15 @@ type Deps struct {
 	// Hooks runs the hook functions an integration's transform and handlers name. Nil means none can
 	// run: an event that needs one fails and is retried until one is wired in.
 	Hooks eventsync.HookCaller
+	// LongHooks runs the setup and catch-up hooks of a connection, which call the outside service many
+	// times and so need longer than a hook for one event. Nil means none can run.
+	LongHooks eventsync.HookCaller
+	// PublicURL is the project's public API address, where outside services send their events.
+	PublicURL string
+	// Actor names the Studio user a request acts for. Nil means no request names one.
+	Actor func(*http.Request) string
+	// NonProduction is true on a staging or preview deployment. A connection's setup hook is told.
+	NonProduction bool
 	// EventEvery is how often the event worker looks for due events. Zero means DefaultEventEvery.
 	EventEvery time.Duration
 	// PurgeEvery is how often the leader deletes events past their retention. Zero means
@@ -130,6 +139,9 @@ type Service struct {
 	scheduler  eventsync.CopyScheduler
 	pacer      *pacing.Client
 
+	// syncWake makes the sync loop look for due work at once, see wakeSync.
+	syncWake chan struct{}
+
 	// The Set built from the manifest builtFor, see Set. Guarded by setMu, which is taken before mu.
 	setMu    sync.Mutex
 	built    *spec.Set
@@ -158,6 +170,9 @@ func New(deps Deps) *Service {
 	deps.SyncEvery = orDefault(deps.SyncEvery, DefaultSyncEvery)
 	deps.EventRetention = orDefault(deps.EventRetention, config.DefaultIntegrationsEventRetention)
 	deps.FailedEventRetention = orDefault(deps.FailedEventRetention, config.DefaultIntegrationsFailedEventRetention)
+	if deps.Actor == nil {
+		deps.Actor = func(*http.Request) string { return "" }
+	}
 	if deps.Now == nil {
 		deps.Now = time.Now
 	}
@@ -165,7 +180,7 @@ func New(deps Deps) *Service {
 		// Encryption off: cannot fail, there is no key to refuse.
 		deps.Cipher, _ = connections.NewCipher("", "", nil)
 	}
-	s := &Service{deps: deps, log: logrus.WithField("component", "integrations"), ctx: context.Background()}
+	s := &Service{deps: deps, log: logrus.WithField("component", "integrations"), ctx: context.Background(), syncWake: make(chan struct{}, 1)}
 	s.attempt = s.prepare
 	if s.deps.Connected == nil {
 		s.deps.Connected = s
@@ -250,7 +265,10 @@ func (s *Service) prepare(ctx context.Context) bool {
 	manager := s.buildManager(st)
 	pacer := pacing.NewClient(manager, s.Set, s.guardedClient())
 	syncer := s.buildSyncer(st, pacer)
-	manager.WithOnConnected(syncer.OnNewTenant)
+	manager.WithOnConnected(func(ctx context.Context, integration, tenant string) {
+		syncer.OnNewTenant(ctx, integration, tenant)
+		s.wakeSync()
+	})
 	s.mu.Lock()
 	s.store = st
 	s.resetConn = st.ResetConnection
@@ -403,6 +421,16 @@ func (s *Service) Handler() http.Handler {
 	mux.HandleFunc("POST /events/v1/{integration}", s.eventsRoute())
 	mux.HandleFunc("POST /integrations/v1/connections/{integration}/key", s.handout)
 	mux.HandleFunc("POST /integrations/v1/connections/{integration}/reset", s.resetConnection)
+	connection := s.pasted(func(p *connections.PastedRoutes) http.HandlerFunc { return p.ServeHTTP })
+	for _, method := range []string{http.MethodGet, http.MethodPut, http.MethodDelete} {
+		mux.HandleFunc(method+" /integrations/v1/connections/{integration}", connection)
+	}
+	mux.HandleFunc("PUT /integrations/v1/connections/{integration}/site-address",
+		s.pasted(func(p *connections.PastedRoutes) http.HandlerFunc { return p.SetSiteAddress }))
+	mux.HandleFunc("GET /integrations/v1/connections",
+		s.pasted(func(p *connections.PastedRoutes) http.HandlerFunc { return p.List }))
+	mux.HandleFunc("POST /integrations/v1/connections/{integration}/catch-up",
+		s.pasted(func(p *connections.PastedRoutes) http.HandlerFunc { return p.CatchUp }))
 	mux.HandleFunc("POST /integrations/v1/events/replay", s.replay)
 	mux.HandleFunc("POST /integrations/v1/first-copy", s.firstCopy)
 	mux.HandleFunc("POST /integrations/v1/first-copy/retry", s.retryCopies)

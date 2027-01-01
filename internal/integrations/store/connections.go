@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -39,8 +40,22 @@ type Connection struct {
 	// SessionValues are the values the connection's session lookup found, keyed by the app_metadata
 	// name without its prefix. A number is a json.Number, so no precision is lost. Never nil.
 	SessionValues map[string]any
-	CreatedAt     time.Time
-	UpdatedAt     time.Time
+	// EventSecretSealed is the sealed secret that signs the service's events, nil when none is held.
+	EventSecretSealed *string
+	// Details is what may be shown about a pasted connection, and SetupState what its setup hook needs
+	// to undo its work. Both are JSON objects and neither holds a secret.
+	Details    json.RawMessage
+	SetupState json.RawMessage
+	// ConnectedBy is the Studio user who pasted the key, and ConnectedAt when.
+	ConnectedBy *string
+	ConnectedAt *time.Time
+	// SiteAddress is the project's own site, given beside a pasted key. Nil when none was.
+	SiteAddress *string
+	CreatedAt   time.Time
+	UpdatedAt   time.Time
+	// Replaced is the row a PutConnection wrote over, when that row held a key. It is read under the
+	// same lock as the write, so of two people replacing a key at once each sees what they displaced.
+	Replaced *Connection
 }
 
 // Key swap states, as the key_swap column holds them.
@@ -63,9 +78,10 @@ type KeySwap struct {
 // Sealed is what a SealFunc hands back for one row: the values for the sealed columns and the id of
 // the encryption key used, nil when the values are stored plain.
 type Sealed struct {
-	Key     *string
-	Renewal *string
-	KeyID   *string
+	Key         *string
+	Renewal     *string
+	EventSecret *string
+	KeyID       *string
 }
 
 // SealFunc wraps a row's secrets. It is called with the row's id, which is part of how each value is
@@ -81,10 +97,22 @@ type PutConnection struct {
 	KeyExpiresAt     *time.Time
 	RenewalExpiresAt *time.Time
 	Seal             SealFunc
+	// Pasted is set for a key a person pasted.
+	Pasted *PastedDetails
+}
+
+// PastedDetails is what is kept beside a pasted key. See Connection for the two JSON objects.
+type PastedDetails struct {
+	Details     json.RawMessage
+	SetupState  json.RawMessage
+	ConnectedBy string
+	// SiteAddress is the project's own site. Empty keeps the one the connection already has.
+	SiteAddress string
 }
 
 const connectionColumns = `id::text, integration, tenant, state, key_kind, scopes, key_sealed, key_expires_at,
-	renewal_sealed, renewal_expires_at, key_id, last_renewed_at, key_swap, session_values, created_at, updated_at`
+	renewal_sealed, renewal_expires_at, key_id, last_renewed_at, key_swap, session_values,
+	event_secret_sealed, details, setup_state, connected_by, connected_at, site_address, created_at, updated_at`
 
 func scanConnection(row pgx.Row) (*Connection, error) {
 	var (
@@ -93,7 +121,7 @@ func scanConnection(row pgx.Row) (*Connection, error) {
 	)
 	err := row.Scan(&c.ID, &c.Integration, &c.Tenant, &c.State, &c.KeyKind, &c.Scopes, &c.KeySealed,
 		&c.KeyExpiresAt, &c.RenewalSealed, &c.RenewalExpiresAt, &c.KeyID, &c.LastRenewedAt, &c.KeySwap,
-		&values, &c.CreatedAt, &c.UpdatedAt)
+		&values, &c.EventSecretSealed, &c.Details, &c.SetupState, &c.ConnectedBy, &c.ConnectedAt, &c.SiteAddress, &c.CreatedAt, &c.UpdatedAt)
 	if err != nil {
 		return nil, err
 	}
@@ -131,6 +159,9 @@ func (s *Store) HasConnection(ctx context.Context, integration, tenant string) (
 	return exists, nil
 }
 
+// clearPasted empties the columns only a pasted connection fills.
+const clearPasted = `event_secret_sealed = null, details = '{}', setup_state = '{}', connected_by = null, connected_at = null, site_address = null`
+
 // ResetConnection marks an integration tenant's connection removed and clears its sealed secrets,
 // so the next token-exchange sign-in obtains and stores a fresh key. It reports whether a connection
 // existed and was not already removed.
@@ -138,7 +169,7 @@ func (s *Store) ResetConnection(ctx context.Context, integration, tenant string)
 	tag, err := s.pool.Exec(ctx,
 		`update integrations.connections set
 			state = $1, key_sealed = null, key_expires_at = null, renewal_sealed = null,
-			renewal_expires_at = null, key_id = null, key_swap = null, updated_at = now()
+			renewal_expires_at = null, key_id = null, key_swap = null, `+clearPasted+`, updated_at = now()
 		 where integration = $2 and tenant = $3 and state <> $1`,
 		ConnectionRemoved, integration, tenant)
 	if err != nil {
@@ -170,12 +201,14 @@ func (s *Store) PutConnection(ctx context.Context, in PutConnection) (*Connectio
 		newID.String(), in.Integration, in.Tenant, in.KeyKind); err != nil {
 		return nil, fmt.Errorf("integrations store: claim connection: %w", err)
 	}
-	var rowID string
-	if err := tx.QueryRow(ctx,
-		`select id::text from integrations.connections where integration = $1 and tenant = $2 for update`,
-		in.Integration, in.Tenant).Scan(&rowID); err != nil {
+	was, err := scanConnection(tx.QueryRow(ctx,
+		`select `+connectionColumns+` from integrations.connections where integration = $1 and tenant = $2 for update`,
+		in.Integration, in.Tenant))
+	if err != nil {
 		return nil, fmt.Errorf("integrations store: lock connection: %w", err)
 	}
+	rowID := was.ID
+	pasted := in.Pasted.columns()
 	sealed, err := in.Seal(rowID)
 	if err != nil {
 		return nil, fmt.Errorf("integrations store: seal key: %w", err)
@@ -186,14 +219,20 @@ func (s *Store) PutConnection(ctx context.Context, in PutConnection) (*Connectio
 	}
 	row := tx.QueryRow(ctx,
 		`update integrations.connections set
+			event_secret_sealed = $10, details = $11, setup_state = $12, connected_by = $13, connected_at = $14,
+			site_address = case when $14::timestamptz is not null then coalesce($15, site_address) end,
 			state = $2, key_kind = $3, scopes = $4, key_sealed = $5, key_expires_at = $6,
 			renewal_sealed = $7, renewal_expires_at = $8, key_id = $9, last_renewed_at = now(), key_swap = null, updated_at = now()
 		 where id = $1::uuid returning `+connectionColumns,
 		rowID, ConnectionActive, in.KeyKind, scopes, sealed.Key, in.KeyExpiresAt,
-		sealed.Renewal, in.RenewalExpiresAt, sealed.KeyID)
+		sealed.Renewal, in.RenewalExpiresAt, sealed.KeyID,
+		sealed.EventSecret, pasted.details, pasted.state, pasted.by, pasted.at, pasted.site)
 	c, err := scanConnection(row)
 	if err != nil {
 		return nil, fmt.Errorf("integrations store: write connection: %w", err)
+	}
+	if was.KeySealed != nil {
+		c.Replaced = was
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, fmt.Errorf("integrations store: commit connection: %w", err)

@@ -31,6 +31,8 @@ type Key struct {
 	ExpiresAt *time.Time // nil when it does not expire or the expiry is unknown
 	Scopes    []string
 	Kind      string // the connection's obtain style
+	// SiteAddress is the project's own site, given beside a pasted key. Empty when none was.
+	SiteAddress string
 }
 
 // Store is what the manager needs from the connection table.
@@ -42,6 +44,8 @@ type Store interface {
 	LockConnection(ctx context.Context, integration, tenant string, wait bool) (store.ConnectionLock, error)
 	MergeSessionValues(ctx context.Context, integration, tenant string, values map[string]any) error
 	ActiveTenantsHolding(ctx context.Context, integration, name, value string) ([]string, error)
+	RemovePasted(ctx context.Context, was *store.Connection) (bool, error)
+	SetSiteAddress(ctx context.Context, integration, tenant, address string) (bool, error)
 }
 
 // Manager hands out keys: stored ones, opened from the connection table, and static ones, read from
@@ -121,7 +125,15 @@ func (m *Manager) Current(ctx context.Context, integration, tenant string) (Key,
 	if err != nil {
 		return Key{}, err
 	}
-	return Key{Value: value, ExpiresAt: row.KeyExpiresAt, Scopes: row.Scopes, Kind: row.KeyKind}, nil
+	return Key{Value: value, ExpiresAt: row.KeyExpiresAt, Scopes: row.Scopes, Kind: row.KeyKind, SiteAddress: textOr(row.SiteAddress)}, nil
+}
+
+// textOr is the text of a column that may be null, empty when it is.
+func textOr(column *string) string {
+	if column == nil {
+		return ""
+	}
+	return *column
 }
 
 // openKey opens the key stored on a row. A row with none is ErrNoConnection; one that cannot be
@@ -168,7 +180,7 @@ func (m *Manager) Has(ctx context.Context, integration, tenant string) (bool, er
 }
 
 // Save seals and stores a key for an integration and tenant, replacing any earlier one. The key and
-// the optional renewal secret are sealed against the row's id, so each is bound to its row.
+// the optional renewal and event secrets are sealed against the row's id, so each is bound to its row.
 func (m *Manager) Save(ctx context.Context, in SaveRequest) (*store.Connection, error) {
 	row, err := m.put(ctx, in)
 	if err == nil && m.connected != nil {
@@ -185,8 +197,9 @@ func (m *Manager) put(ctx context.Context, in SaveRequest) (*store.Connection, e
 		Scopes:           in.Scopes,
 		KeyExpiresAt:     in.KeyExpiresAt,
 		RenewalExpiresAt: in.RenewalExpiresAt,
+		Pasted:           in.Pasted,
 		Seal: func(rowID string) (store.Sealed, error) {
-			return m.sealAll(rowID, in.Key, in.Renewal)
+			return m.sealAll(rowID, in)
 		},
 	})
 }
@@ -201,24 +214,37 @@ type SaveRequest struct {
 	Renewal          string
 	KeyExpiresAt     *time.Time
 	RenewalExpiresAt *time.Time
+	// EventSecret signs the service's events. It and Pasted are set for a pasted key only.
+	EventSecret string
+	Pasted      *store.PastedDetails
 }
 
-func (m *Manager) sealAll(rowID, key, renewal string) (store.Sealed, error) {
-	var out store.Sealed
-	sealedKey, err := m.cipher.Seal(rowID, PurposeKey, []byte(key))
+func (m *Manager) sealAll(rowID string, in SaveRequest) (store.Sealed, error) {
+	key, err := m.cipher.Seal(rowID, PurposeKey, []byte(in.Key))
 	if err != nil {
-		return out, err
+		return store.Sealed{}, err
 	}
-	out.Key = &sealedKey
-	if renewal != "" {
-		sealedRenewal, err := m.cipher.Seal(rowID, PurposeRenewal, []byte(renewal))
-		if err != nil {
-			return out, err
-		}
-		out.Renewal = &sealedRenewal
+	out := store.Sealed{Key: &key}
+	if out.Renewal, err = m.sealOptional(rowID, PurposeRenewal, in.Renewal); err != nil {
+		return store.Sealed{}, err
+	}
+	if out.EventSecret, err = m.sealOptional(rowID, PurposeEventSecret, in.EventSecret); err != nil {
+		return store.Sealed{}, err
 	}
 	if id := m.cipher.KeyID(); id != "" {
 		out.KeyID = &id
 	}
 	return out, nil
+}
+
+// sealOptional is nil when there is nothing to seal.
+func (m *Manager) sealOptional(rowID, purpose, plain string) (*string, error) {
+	if plain == "" {
+		return nil, nil
+	}
+	sealed, err := m.cipher.Seal(rowID, purpose, []byte(plain))
+	if err != nil {
+		return nil, err
+	}
+	return &sealed, nil
 }

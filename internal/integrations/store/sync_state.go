@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -12,6 +13,7 @@ const (
 	PhaseFirstCopy = "first_copy"
 	PhaseChanges   = "changes"
 	PhaseSweep     = "sweep"
+	PhaseCatchUp   = "catch_up"
 )
 
 // Sync states, as the sync_state.status column holds them.
@@ -154,10 +156,18 @@ func claimRows(ctx context.Context, q querier, sql string, args ...any) ([]SyncR
 	return out, nil
 }
 
+// ErrNotRunning is the answer to a run whose row is no longer its own: it was started again from the
+// beginning, or removed with its connection. The run has to stop.
+var ErrNotRunning = errors.New("integrations store: this sync was replaced or removed")
+
 // SaveSyncProgress records the cursor after a page was saved. It also counts as the copy still
-// being alive, so a long copy is not taken over.
+// being alive, so a long copy is not taken over. It answers ErrNotRunning when the row is not running.
 func (s *Store) SaveSyncProgress(ctx context.Context, k SyncKey, cursor string) error {
-	return writeSync(ctx, s.pool, progressSyncSQL, k, cursor)
+	changed, err := execSync(ctx, s.pool, progressSyncSQL, k, cursor)
+	if err == nil && changed == 0 {
+		return ErrNotRunning
+	}
+	return err
 }
 
 // FinishSync marks a copy complete.
@@ -177,11 +187,18 @@ func (s *Store) FailSync(ctx context.Context, k SyncKey, reason string) error {
 }
 
 func writeSync(ctx context.Context, q querier, sql string, k SyncKey, extra ...any) error {
+	_, err := execSync(ctx, q, sql, k, extra...)
+	return err
+}
+
+// execSync runs a write to one sync row and returns how many rows it changed.
+func execSync(ctx context.Context, q querier, sql string, k SyncKey, extra ...any) (int64, error) {
 	args := append([]any{k.Integration, k.Tenant, k.Table, k.Phase}, extra...)
-	if _, err := q.Exec(ctx, sql, args...); err != nil {
-		return fmt.Errorf("integrations store: update sync state: %w", err)
+	tag, err := q.Exec(ctx, sql, args...)
+	if err != nil {
+		return 0, fmt.Errorf("integrations store: update sync state: %w", err)
 	}
-	return nil
+	return tag.RowsAffected(), nil
 }
 
 // retryFailedSQL puts failed first copies back to due now with their attempts reset. The cursor is

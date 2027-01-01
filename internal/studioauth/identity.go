@@ -36,7 +36,8 @@ func stripStudioIdentity(h http.Header) {
 	}
 }
 
-// setStudioIdentity names the admitted caller to the control plane. Elevated
+// setStudioIdentity names the admitted caller to the routes that record who did something: the control
+// plane, email sending and integration connections. Elevated
 // says whether they hold ElevatedSQL, which is what decides whether they may
 // see other users' data as it was delivered.
 func setStudioIdentity(h http.Header, adm admission) {

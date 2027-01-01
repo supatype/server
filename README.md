@@ -39,7 +39,7 @@ It can:
   - `POST .../designs/{name}/publish` -> body `{"version": n}`, or none for the newest. Only a published design is ever sent
   - `GET .../designs/{name}/versions`, `GET .../versions/{n}`, `POST .../versions/{n}/restore` -> history (newest 50 and the published one are kept); restoring makes a new draft
   - `GET /admin/v1/emails/deliveries` -> the emails record changes asked for, newest first (`email`, `status`, `limit`, `before`); `GET .../deliveries/{id}` adds what was written in it and every attempt
-  - `GET .../deliveries/hour` -> what the project sent in the last hour, its limit, how many emails wait for room, and when there is some
+  - `GET .../deliveries/hour` -> what the project sent in the last hour, its limit, how many emails are being retried, how many wait for room, and when there is some
   - `POST .../deliveries/{id}/send` -> send it again, or send one that was held or waits; `409` while it is being sent
   - Emails go out only with `SUPATYPE_MAILER_RECORD_EMAILS=true`, and never in dev mode. Otherwise each is kept as `recorded` with the reason
   - `SUPATYPE_EMAILS_PER_HOUR` (100): what is over it is `waiting` and goes out by itself, oldest first, as the hour frees up

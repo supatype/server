@@ -41,6 +41,13 @@ var (
 	ErrOnItsWay = errors.New("this email is already on its way")
 )
 
+// errChanged is that an email is no longer as it was read, so what was worked out for it is dropped.
+var errChanged = errors.New("the email changed meanwhile")
+
+// abandonedAfter is how long an email may be at sending. It is longer than one send can take, so that a
+// new leader does not send what the last one is still sending.
+const abandonedAfter = 2 * time.Minute
+
 // Email is one email a record change asked for.
 type Email struct {
 	ID    string `json:"id"`
@@ -70,6 +77,18 @@ type Email struct {
 	html, plain   *string
 }
 
+// pastLimits says that the limits do not apply: the email was tried already, or a person asked for it.
+func (e *Email) pastLimits() bool { return e.approved || e.cycleAttempts > 0 }
+
+// takesPlace is how many places in the hour the email takes: one once it was tried, until it fails.
+func (e *Email) takesPlace() int {
+	switch e.Status {
+	case StatusSent, StatusSending, StatusRetrying:
+		return 1
+	}
+	return 0
+}
+
 // Detail is one email with what was written in it and every attempt.
 type Detail struct {
 	Email
@@ -84,9 +103,12 @@ type Hour struct {
 	// Limit is how many emails it may send in an hour. Zero means any number.
 	Limit int `json:"limit"`
 	Sent  int `json:"sent"`
+	// Retrying is how many the mail account did not take yet. Each takes a place in the hour.
+	Retrying int `json:"retrying"`
 	// Waiting is how many emails go out by themselves once there is room.
 	Waiting int `json:"waiting"`
-	// RoomAt is when the next one can go, and nil while there is room now.
+	// RoomAt is when the next one can go. It is nil while there is room now, and when every place is
+	// taken by an email being tried again.
 	RoomAt *time.Time `json:"roomAt"`
 }
 

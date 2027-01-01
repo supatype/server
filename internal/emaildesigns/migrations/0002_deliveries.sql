@@ -34,10 +34,14 @@ create table email.deliveries (
 );
 create index deliveries_due on email.deliveries (seq)
   where status in ('pending', 'sending', 'retrying', 'waiting');
+-- While a project is at its hourly limit, many emails can wait and the rest are read past them.
+create index deliveries_active on email.deliveries (seq)
+  where status in ('pending', 'sending', 'retrying');
+create index deliveries_waiting on email.deliveries (seq) where status = 'waiting';
 create index deliveries_by_email on email.deliveries (email, seq desc);
 create index deliveries_sent on email.deliveries (sent_at) where sent_at is not null;
 create index deliveries_sent_to on email.deliveries (email, lower(recipient), sent_at) where sent_at is not null;
-create index deliveries_finished on email.deliveries (created_at)
+create index deliveries_finished on email.deliveries (finished_at)
   where status in ('sent', 'failed', 'held', 'recorded');
 create index deliveries_by_table on email.deliveries (table_name);
 revoke all on email.deliveries from public, anon, authenticated, service_role;

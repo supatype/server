@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"sync"
 	"time"
@@ -172,23 +173,56 @@ func (s *Service) Step(ctx context.Context) error {
 	if err := s.prune(ctx, st); err != nil {
 		return err
 	}
-	full, err := s.hourIsFull(ctx, st)
+	return s.send(ctx, st, s.currentAccount(), s.perHour())
+}
+
+// send deals with the emails that are due. Once the project is at its hourly limit, each one not tried
+// yet is marked as waiting.
+func (s *Service) send(ctx context.Context, st store, account Account, limit int) error {
+	room, err := s.room(ctx, st, account, limit)
 	if err != nil {
 		return err
 	}
-	due, err := st.due(ctx, s.now(), batch, full)
+	due, err := st.due(ctx, s.now(), batch, room <= 0)
 	if err != nil {
 		return err
 	}
 	for i := range due {
+		e := &due[i]
 		if ctx.Err() != nil {
 			return nil
 		}
-		if err := s.handle(ctx, st, &due[i]); err != nil {
+		if room <= 0 && !e.pastLimits() {
+			continue
+		}
+		// Each email can take a while, and the lock can be lost meanwhile.
+		if leads, err := s.election.Lead(ctx); err != nil || !leads {
 			return err
 		}
+		before := e.takesPlace()
+		err := s.handle(ctx, st, e, account)
+		if errors.Is(err, errChanged) {
+			continue // A person asked for it meanwhile, so it is read again on the next pass.
+		}
+		if err != nil {
+			return err
+		}
+		room += before - e.takesPlace()
 	}
-	return nil
+	if room > 0 {
+		return nil
+	}
+	return st.wait(ctx, fmt.Sprintf("the project reached its limit of %d emails an hour. This one goes out by itself when there is room", limit))
+}
+
+// room is how many more emails the project may send now. One that is being retried takes its place
+// already, or every email queued while a provider is down would go out at once when it is back.
+func (s *Service) room(ctx context.Context, st store, account Account, limit int) (int, error) {
+	if account.Off != "" || limit <= 0 {
+		return math.MaxInt, nil
+	}
+	sent, retrying, err := st.used(ctx, s.now().Add(-time.Hour))
+	return limit - sent - retrying, err
 }
 
 func (s *Service) prune(ctx context.Context, st store) error {
@@ -208,22 +242,17 @@ func (s *Service) prune(ctx context.Context, st store) error {
 }
 
 // handle takes one due email to its next status. An error is the database's and leaves the email due.
-func (s *Service) handle(ctx context.Context, st store, e *Email) error {
-	account := s.currentAccount()
+func (s *Service) handle(ctx context.Context, st store, e *Email, account Account) error {
 	if account.Off != "" {
 		return s.record(ctx, st, e, account.Off)
 	}
-	// An email already tried, or that a person asked for, is past the limits.
-	if !e.approved && e.cycleAttempts == 0 {
+	if !e.pastLimits() {
 		why, err := s.overDay(ctx, st, e)
 		if err != nil {
 			return err
 		}
 		if why != "" {
 			return st.finish(ctx, e, ending{status: StatusHeld, reason: why, finished: s.now()})
-		}
-		if full, err := s.hourIsFull(ctx, st); err != nil || full {
-			return err
 		}
 	}
 	return s.attempt(ctx, st, e, account.Sender)
@@ -244,41 +273,31 @@ func (s *Service) record(ctx context.Context, st store, e *Email, off string) er
 // overDay says that an address already got an email as often as it may in a day, or "".
 func (s *Service) overDay(ctx context.Context, st store, e *Email) (string, error) {
 	_, decl, declared := s.deps.Manifest().EmailNamed(e.Name)
+	if !declared {
+		return "", nil // Refused, with its reason, when it is drawn. So is one with no address.
+	}
 	limit := decl.PerAddressPerDay
 	if limit <= 0 && decl.To.Env == "" {
 		limit = ToOnePersonPerDay
 	}
 	to, refused := s.address(decl, e)
-	if !declared || refused != "" || limit <= 0 {
-		return "", nil // An email with no address is refused, with its reason, when it is drawn.
+	if refused != "" || limit <= 0 {
+		return "", nil
 	}
-	n, err := st.sentTo(ctx, s.now().Add(-24*time.Hour), e.Name, to)
+	n, err := st.usedBy(ctx, s.now().Add(-24*time.Hour), e.Name, to)
 	if err != nil || n < limit {
 		return "", err
 	}
 	return fmt.Sprintf("this address already got this email as often as it may in a day, which is %d", limit), nil
 }
 
-// hourIsFull says whether the project is at its hourly limit. If so, every email not tried yet is
-// marked as waiting.
-func (s *Service) hourIsFull(ctx context.Context, st store) (bool, error) {
-	if s.currentAccount().Off != "" {
-		return false, nil // Nothing is sent, so nothing waits for room.
-	}
-	limit := s.perHour()
-	room, err := s.roomAt(ctx, st, limit)
-	if err != nil || room == nil {
-		return false, err
-	}
-	return true, st.wait(ctx, fmt.Sprintf("the project reached its limit of %d emails an hour. This one goes out by itself when there is room", limit))
-}
-
-// roomAt is when a project at its hourly limit can send again, or nil when it can now.
-func (s *Service) roomAt(ctx context.Context, st store, limit int) (*time.Time, error) {
-	if limit <= 0 {
+// roomAt is when a project can send again, or nil when it can now or when that depends on retries.
+func (s *Service) roomAt(ctx context.Context, st store, hour Hour) (*time.Time, error) {
+	places := hour.Limit - hour.Retrying
+	if places <= 0 {
 		return nil, nil
 	}
-	sent, err := st.nthNewestSent(ctx, s.now().Add(-time.Hour), limit)
+	sent, err := st.nthNewestSent(ctx, s.now().Add(-time.Hour), places)
 	if err != nil || sent == nil {
 		return nil, err
 	}
@@ -293,10 +312,13 @@ func (s *Service) Hour(ctx context.Context) (Hour, error) {
 		return Hour{}, err
 	}
 	hour := Hour{Limit: s.perHour()}
-	if hour.Sent, hour.Waiting, err = st.hour(ctx, s.now().Add(-time.Hour)); err != nil {
+	if hour.Sent, hour.Retrying, err = st.used(ctx, s.now().Add(-time.Hour)); err != nil {
 		return Hour{}, err
 	}
-	hour.RoomAt, err = s.roomAt(ctx, st, hour.Limit)
+	if hour.Waiting, err = st.waiting(ctx); err != nil {
+		return Hour{}, err
+	}
+	hour.RoomAt, err = s.roomAt(ctx, st, hour)
 	return hour, err
 }
 
@@ -317,7 +339,7 @@ func (s *Service) attempt(ctx context.Context, st store, e *Email, sender mailse
 	if err := st.claim(ctx, e, started); err != nil {
 		return err
 	}
-	end := s.ending(e, s.send(ctx, e, sender, refused), started)
+	end := s.ending(e, s.deliver(ctx, e, sender, refused), started)
 	// The email may have gone out, so writing that down does not stop with the server.
 	saving, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
@@ -325,7 +347,7 @@ func (s *Service) attempt(ctx context.Context, st store, e *Email, sender mailse
 	return st.finish(saving, e, end)
 }
 
-func (s *Service) send(ctx context.Context, e *Email, sender mailsend.Sender, refused string) mailsend.Result {
+func (s *Service) deliver(ctx context.Context, e *Email, sender mailsend.Sender, refused string) mailsend.Result {
 	if e.cycleAttempts > outbound.MaxAttempts {
 		// Only an email whose last attempt ended with the server gets here.
 		refused = "the server stopped while it was sending this, so it may have been sent"

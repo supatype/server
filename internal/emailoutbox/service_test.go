@@ -57,6 +57,10 @@ func TestAServerThatStopsLosesNothing(t *testing.T) {
 	_, err := r.pool.Exec(context.Background(), `update email.deliveries set status = 'sending', next_attempt_at = null where seq = 2`)
 	require.NoError(t, err)
 	r.svc = r.start()
+	r.now = r.now.Add(abandonedAfter - time.Second)
+	r.step()
+	require.Len(t, r.account.sent, 2, "the server before this one may still be sending it")
+	r.now = r.now.Add(time.Second)
 	r.step()
 	require.Len(t, r.account.sent, 3)
 	assert.Equal(t, r.account.sent[1], r.account.sent[2])
@@ -281,16 +285,142 @@ func TestTheHourlyLimitDoesNotStopARetryOrAPerson(t *testing.T) {
 		r.create("orders", fmt.Sprintf(`{"id":%d}`, id))
 	}
 	r.step()
-	require.Equal(t, []string{StatusRetrying, StatusSent, StatusWaiting, StatusWaiting}, r.statuses())
-	_, err := r.svc.SendAgain(context.Background(), r.emails()[3].ID)
+	require.Equal(t, []string{StatusRetrying, StatusWaiting, StatusWaiting, StatusWaiting}, r.statuses())
+	hour, err := r.svc.Hour(context.Background())
+	require.NoError(t, err)
+	assert.Equal(t, Hour{Limit: 1, Retrying: 1, Waiting: 3}, hour)
+	_, err = r.svc.SendAgain(context.Background(), r.emails()[3].ID)
 	require.NoError(t, err)
 	r.now = r.now.Add(30 * time.Second)
 	r.step()
-	assert.Equal(t, []string{StatusSent, StatusSent, StatusWaiting, StatusSent}, r.statuses())
+	assert.Equal(t, []string{StatusSent, StatusWaiting, StatusWaiting, StatusSent}, r.statuses())
 
 	r.svc.UseAccount(Account{Off: "off"})
 	r.step()
 	assert.Equal(t, StatusRecorded, r.emails()[2].Status, "nothing waits for room on a server that sends nothing")
+}
+
+func TestAProviderThatIsDownDoesNotUndoTheLimits(t *testing.T) {
+	r := newRig(t)
+	r.manifest.Limits = &proxy.RouteLimits{EmailsPerHour: 3}
+	r.account.answers = []mailsend.Result{busy, busy, busy, busy, busy}
+	for id := 1; id <= 5; id++ {
+		r.create("orders", fmt.Sprintf(`{"id":%d}`, id))
+	}
+	r.step()
+	assert.Equal(t, []string{StatusRetrying, StatusRetrying, StatusRetrying, StatusWaiting, StatusWaiting}, r.statuses())
+	r.account.answers = nil
+	r.now = r.now.Add(30 * time.Second)
+	r.step()
+	assert.Equal(t, []string{StatusSent, StatusSent, StatusSent, StatusWaiting, StatusWaiting}, r.statuses())
+
+	r = newRig(t)
+	for range ToOnePersonPerDay + 1 {
+		r.account.answers = append(r.account.answers, busy)
+		r.create("bookings", ada)
+	}
+	r.step()
+	assert.Len(t, r.account.sent, ToOnePersonPerDay)
+	assert.Equal(t, StatusHeld, r.emails()[ToOnePersonPerDay].Status)
+}
+
+func TestARetryTakesOnePlaceUntilItFails(t *testing.T) {
+	r := newRig(t)
+	r.manifest.Limits = &proxy.RouteLimits{EmailsPerHour: 2}
+	r.account.answers = []mailsend.Result{busy}
+	r.create("orders", `{"id":1}`)
+	r.step()
+	r.now = r.now.Add(30 * time.Second)
+	r.create("orders", `{"id":2}`)
+	r.step()
+	assert.Equal(t, []string{StatusSent, StatusSent}, r.statuses(), "a retry that goes out takes no second place")
+
+	r.now = r.now.Add(time.Hour)
+	r.manifest.Limits = &proxy.RouteLimits{EmailsPerHour: 1}
+	r.account.answers = []mailsend.Result{busy, {Outcome: outbound.Final, Reason: "refused"}}
+	r.create("orders", `{"id":3}`)
+	r.step()
+	r.now = r.now.Add(30 * time.Second)
+	r.create("orders", `{"id":4}`)
+	r.step()
+	assert.Equal(t, []string{StatusFailed, StatusSent}, r.statuses()[2:], "one that fails gives its place back")
+}
+
+func TestManyEmailsAPersonSendsAllGoPastTheWaitingOnes(t *testing.T) {
+	r := newRig(t)
+	r.manifest.Limits = &proxy.RouteLimits{EmailsPerHour: 1}
+	for id := range 2*batch + 2 {
+		r.create("orders", fmt.Sprintf(`{"id":%d}`, id))
+	}
+	r.step()
+	for _, e := range r.emails()[batch+1:] {
+		_, err := r.svc.SendAgain(context.Background(), e.ID)
+		require.NoError(t, err)
+	}
+	r.step()
+	r.step()
+	assert.Len(t, r.account.sent, 1+batch+1)
+	assert.Equal(t, StatusWaiting, r.emails()[1].Status)
+}
+
+func TestARetryDelaysWhenThereIsRoomAgain(t *testing.T) {
+	r := newRig(t)
+	r.manifest.Limits = &proxy.RouteLimits{EmailsPerHour: 3}
+	start := r.now
+	r.create("orders", `{"id":1}`)
+	r.step()
+	r.now = start.Add(10 * time.Minute)
+	r.create("orders", `{"id":2}`)
+	r.step()
+	r.account.answers = []mailsend.Result{busy}
+	r.create("orders", `{"id":3}`)
+	r.step()
+	hour, err := r.svc.Hour(context.Background())
+	require.NoError(t, err)
+	assert.Equal(t, Hour{Limit: 3, Sent: 2, Retrying: 1, RoomAt: ptr(start.Add(time.Hour))}, hour)
+}
+
+func TestAnEmailThatWaitedLongIsKeptAfterItIsSent(t *testing.T) {
+	r := newRig(t)
+	r.manifest.Limits = &proxy.RouteLimits{EmailsPerHour: 1}
+	r.create("orders", `{"id":1}`)
+	r.create("orders", `{"id":2}`)
+	r.step()
+	r.now = r.now.AddDate(0, 0, defaultRetention+1)
+	r.step()
+	r.now = r.now.Add(2 * time.Minute)
+	r.step()
+	assert.Equal(t, StatusSent, r.only().Status, "the limits count it for a day")
+}
+
+func TestAPersonWhoSendsItMeanwhileIsNotOverruled(t *testing.T) {
+	r := newRig(t)
+	r.create("bookings", ada)
+	_, err := r.pool.Exec(context.Background(), `update email.deliveries set status = 'waiting'`)
+	require.NoError(t, err)
+	r.designs.onLive = func() {
+		r.designs.onLive = nil
+		_, err := r.svc.SendAgain(context.Background(), r.only().ID)
+		require.NoError(t, err)
+	}
+	r.step()
+	assert.Empty(t, r.account.sent)
+	assert.Equal(t, StatusPending, r.only().Status)
+	r.step()
+	require.Len(t, r.account.sent, 1)
+	assert.Equal(t, r.only().ID+":2", r.account.sent[0].IdempotencyKey)
+}
+
+func TestAServerThatLosesTheLockStopsSending(t *testing.T) {
+	r := newRig(t)
+	r.create("bookings", ada)
+	r.create("bookings", ada)
+	alive, released := true, false
+	r.svc.election.Leader = leader{lease: lease{&alive, &released}}
+	r.account.onSend = func() { alive, r.svc.election.Leader = false, leader{} }
+	r.step()
+	assert.Len(t, r.account.sent, 1)
+	assert.Equal(t, []string{StatusSent, StatusPending}, r.statuses())
 }
 
 func TestNoHourlyLimitMeansAnyNumber(t *testing.T) {

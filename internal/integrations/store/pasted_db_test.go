@@ -151,3 +151,25 @@ func TestEveryPastedCallReportsAPoolThatIsGone(t *testing.T) {
 		}
 	}
 }
+
+func TestWhatSetupKeptIsReadBackUntilTheKeyGoes(t *testing.T) {
+	s := migratedStore(t)
+	ctx := context.Background()
+	if state, err := s.SetupState(ctx, "acme", ""); state != nil || err != nil {
+		t.Fatalf("with nothing connected = %s, %v", state, err)
+	}
+	row := putPasted(t, s, "one", &PastedDetails{SetupState: json.RawMessage(`{"address": "we_1"}`)})
+	if state, err := s.SetupState(ctx, "acme", ""); string(state) != `{"address": "we_1"}` || err != nil {
+		t.Errorf("state = %s, %v", state, err)
+	}
+	if _, err := s.RemovePasted(ctx, row); err != nil {
+		t.Fatal(err)
+	}
+	if state, err := s.SetupState(ctx, "acme", ""); string(state) != `{}` || err != nil {
+		t.Errorf("after the key went = %s, %v", state, err)
+	}
+	s.Close()
+	if _, err := s.SetupState(ctx, "acme", ""); err == nil {
+		t.Error("a store that cannot be read gave no error")
+	}
+}

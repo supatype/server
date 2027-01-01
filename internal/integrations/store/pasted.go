@@ -119,6 +119,18 @@ func (s *Store) EnsureCatchUp(ctx context.Context, integration string) error {
 	return nil
 }
 
+// SetupState reads what an integration's setup hook asked to have kept, nil when nothing is connected.
+func (s *Store) SetupState(ctx context.Context, integration, tenant string) (json.RawMessage, error) {
+	row, err := s.GetConnection(ctx, integration, tenant)
+	if errors.Is(err, ErrNoConnection) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return row.SetupState, nil
+}
+
 // CatchUp reads how a connection's catch-up stands, nil when it has none.
 func (s *Store) CatchUp(ctx context.Context, integration, tenant string) (*CatchUpState, error) {
 	var c CatchUpState

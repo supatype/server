@@ -2,6 +2,7 @@ package sync
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"reflect"
 	"testing"
@@ -18,6 +19,8 @@ type fakeCatchUps struct {
 	restarted []string
 	ensured   []string
 	saveErr   error
+	state     json.RawMessage
+	stateErr  error
 	err       error
 }
 
@@ -32,6 +35,10 @@ func (f *fakeCatchUps) EnsureCatchUp(_ context.Context, integration string) erro
 func (f *fakeCatchUps) RestartCatchUp(_ context.Context, integration, tenant string) error {
 	f.restarted = append(f.restarted, integration+"|"+tenant)
 	return f.err
+}
+
+func (f *fakeCatchUps) SetupState(context.Context, string, string) (json.RawMessage, error) {
+	return f.state, f.stateErr
 }
 
 type catchUpRig struct {
@@ -97,6 +104,28 @@ func TestACatchUpAsksPageAfterPageAndKeepsWhereItEnded(t *testing.T) {
 	g.tick(t)
 	if len(g.hooks.calls) != 1 || g.hooks.calls[0].payload["cursor"] != "since:1" {
 		t.Errorf("the next run asked %+v", g.hooks.calls)
+	}
+}
+
+func TestACatchUpHearsWhatTheProjectListensToAndWhatSetupKept(t *testing.T) {
+	g := newCatchUpRig(t, "", `{"done":true}`)
+	acme := g.set.Integrations["acme"]
+	acme.Events = &spec.Events{Handlers: map[string]string{"paid": "a", "late": "b"}}
+	g.set.Integrations["acme"] = acme
+	g.st.state = json.RawMessage(`{"address":"we_1"}`)
+	g.tick(t)
+	got := g.hooks.calls[0].payload
+	if !reflect.DeepEqual(got["events"], []any{"late", "paid"}) || !reflect.DeepEqual(got["state"], map[string]any{"address": "we_1"}) {
+		t.Errorf("payload = %v", got)
+	}
+}
+
+func TestACatchUpWaitsWhenWhatSetupKeptCannotBeRead(t *testing.T) {
+	g := newCatchUpRig(t, "p1", `{"done":true}`)
+	g.st.stateErr = errors.New("database is down")
+	g.tick(t)
+	if len(g.hooks.calls) != 0 || g.row.Cursor != "p1" || g.row.status != store.SyncDue {
+		t.Errorf("calls = %v, row = %+v", g.hooks.calls, g.row)
 	}
 }
 

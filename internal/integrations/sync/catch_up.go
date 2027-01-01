@@ -16,6 +16,7 @@ import (
 type CatchUpStore interface {
 	EnsureCatchUp(ctx context.Context, integration string) error
 	RestartCatchUp(ctx context.Context, integration, tenant string) error
+	SetupState(ctx context.Context, integration, tenant string) (json.RawMessage, error)
 }
 
 var (
@@ -24,10 +25,14 @@ var (
 )
 
 // catchUpRequest is what a catch-up hook receives for one page. Cursor is what it last answered:
-// empty on the very first call, and after that either the next page or where the last run ended.
+// empty on the very first call, and after that either the next page or where the last run ended. Events
+// are the topics the project listens to now, which a push may have changed since the key was
+// connected. State is what the setup hook asked to have kept.
 type catchUpRequest struct {
-	Integration string `json:"integration"`
-	Cursor      string `json:"cursor"`
+	Integration string          `json:"integration"`
+	Cursor      string          `json:"cursor"`
+	Events      []string        `json:"events,omitempty"`
+	State       json.RawMessage `json:"state,omitempty"`
 }
 
 // catchUpAnswer is the hook's answer. Done says this run has read everything, and the cursor is then
@@ -88,8 +93,14 @@ func (r *Runner) catchUpRow(ctx context.Context, row store.SyncRow) (passResult,
 	if r.cfg.Hooks == nil {
 		return res, errNoHooks
 	}
+	state, err := r.cfg.CatchUps.SetupState(ctx, row.Integration, row.Tenant)
+	if err != nil {
+		return res, err
+	}
+	req := catchUpRequest{Integration: row.Integration, Events: r.cfg.Set().Topics(row.Integration), State: state}
 	for {
-		answer, err := r.catchUpPage(ctx, declared.Handler, catchUpRequest{Integration: row.Integration, Cursor: res.mark})
+		req.Cursor = res.mark
+		answer, err := r.catchUpPage(ctx, declared.Handler, req)
 		if err != nil {
 			return res, err
 		}
@@ -109,8 +120,10 @@ func (r *Runner) catchUpRow(ctx context.Context, row store.SyncRow) (passResult,
 }
 
 func (r *Runner) catchUpPage(ctx context.Context, handler string, req catchUpRequest) (catchUpAnswer, error) {
-	// Two strings, which always marshal.
-	payload, _ := json.Marshal(req)
+	payload, err := json.Marshal(req)
+	if err != nil {
+		return catchUpAnswer{}, err
+	}
 	said, err := r.cfg.Hooks.Call(ctx, handler, payload)
 	var no *HookRefusal
 	if errors.As(err, &no) && no.Message != "" {

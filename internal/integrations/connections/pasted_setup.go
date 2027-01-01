@@ -32,12 +32,14 @@ const (
 )
 
 // setupRequest is what a setup hook receives. EventsURL is where the service should send its events,
-// empty when it could not reach this project. EventSecret is one the person supplied themselves.
+// empty when it could not reach this project. Events are the topics the project listens to.
+// EventSecret is one the person supplied themselves.
 type setupRequest struct {
 	Action      string          `json:"action"`
 	Integration string          `json:"integration"`
 	Key         string          `json:"key"`
 	EventsURL   string          `json:"eventsUrl,omitempty"`
+	Events      []string        `json:"events,omitempty"`
 	EventSecret string          `json:"eventSecret,omitempty"`
 	State       json.RawMessage `json:"state,omitempty"`
 }
@@ -90,7 +92,8 @@ func (p *PastedKeys) connect(ctx context.Context, in pastedKey) (leftover bool, 
 
 func (p *PastedKeys) callConnect(ctx context.Context, in pastedKey) (setupAnswer, error) {
 	raw, err := p.call(ctx, in.hook, setupRequest{
-		Action: setupConnect, Integration: in.integration, Key: in.key, EventsURL: in.eventsURL, EventSecret: in.eventSecret,
+		Action: setupConnect, Integration: in.integration, Key: in.key, EventsURL: in.eventsURL,
+		Events: p.m.set().Topics(in.integration), EventSecret: in.eventSecret,
 	})
 	if err != nil {
 		return setupAnswer{}, err

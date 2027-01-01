@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -61,7 +62,7 @@ func pastedSet() *spec.Set {
 	return &spec.Set{Integrations: map[string]spec.Integration{
 		"acme": {
 			Name:       "acme",
-			Events:     &spec.Events{Signature: spec.Signature{Secret: env}},
+			Events:     &spec.Events{Signature: spec.Signature{Secret: env}, Handlers: map[string]string{"paid": "f", "late": "f"}},
 			Connection: &spec.Connection{Obtain: spec.ObtainPasted, Setup: "acme-setup", BaseURL: "https://api.example.test", Display: json.RawMessage(`{"title":"Acme"}`)},
 		},
 		"other": {Name: "other", Connection: &spec.Connection{Obtain: "token-exchange"}},
@@ -134,6 +135,9 @@ func TestConnectingAKeyStoresItSealedAndShowsEverythingButTheKey(t *testing.T) {
 	want := setupRequest{Action: "connect", Integration: "acme", Key: pastedKeyText, EventsURL: g.address}
 	if len(g.sent) != 1 || g.sent[0].Action != want.Action || g.sent[0].Key != want.Key || g.sent[0].EventsURL != want.EventsURL {
 		t.Errorf("hook was sent %+v", g.sent)
+	}
+	if !slices.Equal(g.sent[0].Events, []string{"late", "paid"}) {
+		t.Errorf("events = %v", g.sent[0].Events)
 	}
 	row := g.st.rows["acme|"]
 	if strings.Contains(*row.KeySealed, pastedKeyText) || strings.Contains(*row.EventSecretSealed, signingSecret) {

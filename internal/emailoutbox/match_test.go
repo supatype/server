@@ -75,7 +75,7 @@ func TestEachCheckOfACondition(t *testing.T) {
 		{`null`, `{"neq":"cancelled"}`, true}, {`2`, `{"neq":2.0}`, false},
 		{`11`, `{"gt":10}`, true}, {`10`, `{"gt":10}`, false}, {`9`, `{"gt":10}`, false}, {`100.01`, `{"gt":"100"}`, true},
 		{`9007199254740993`, `{"gt":"9007199254740992"}`, true}, {`1e+20`, `{"gt":5}`, true},
-		{`null`, `{"gt":-1}`, false}, {`"many"`, `{"gt":1}`, false}, {`"many"`, `{"lt":1}`, false}, {`"NaN"`, `{"gt":1}`, false},
+		{`null`, `{"gt":-1}`, false}, {`"many"`, `{"gt":1}`, false}, {`"many"`, `{"lt":1}`, false}, {`"NaN"`, `{"gt":1}`, false}, {`"NaN"`, `{"lt":1}`, false},
 		{`9`, `{"lt":10}`, true}, {`10.0`, `{"lt":10}`, false}, {`null`, `{"lt":10}`, false},
 		{`7`, `{"gt":5,"lt":10}`, true}, {`12`, `{"gt":5,"lt":10}`, false}, {`7`, `{"gt":5,"neq":7}`, false},
 		{`"b"`, `{"in":["a","b"]}`, true}, {`"c"`, `{"in":["a","b"]}`, false}, {`null`, `{"in":["a"]}`, false}, {`2.0`, `{"in":[1,2]}`, true},

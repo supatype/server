@@ -137,6 +137,9 @@ type Service struct {
 	scheduler  eventsync.CopyScheduler
 	pacer      *pacing.Client
 
+	// syncWake makes the sync loop look for due work at once, see wakeSync.
+	syncWake chan struct{}
+
 	// The Set built from the manifest builtFor, see Set. Guarded by setMu, which is taken before mu.
 	setMu    sync.Mutex
 	built    *spec.Set
@@ -175,7 +178,7 @@ func New(deps Deps) *Service {
 		// Encryption off: cannot fail, there is no key to refuse.
 		deps.Cipher, _ = connections.NewCipher("", "", nil)
 	}
-	s := &Service{deps: deps, log: logrus.WithField("component", "integrations"), ctx: context.Background()}
+	s := &Service{deps: deps, log: logrus.WithField("component", "integrations"), ctx: context.Background(), syncWake: make(chan struct{}, 1)}
 	s.attempt = s.prepare
 	if s.deps.Connected == nil {
 		s.deps.Connected = s
@@ -260,7 +263,10 @@ func (s *Service) prepare(ctx context.Context) bool {
 	manager := s.buildManager(st)
 	pacer := pacing.NewClient(manager, s.Set, s.guardedClient())
 	syncer := s.buildSyncer(st, pacer)
-	manager.WithOnConnected(syncer.OnNewTenant)
+	manager.WithOnConnected(func(ctx context.Context, integration, tenant string) {
+		syncer.OnNewTenant(ctx, integration, tenant)
+		s.wakeSync()
+	})
 	s.mu.Lock()
 	s.store = st
 	s.resetConn = st.ResetConnection

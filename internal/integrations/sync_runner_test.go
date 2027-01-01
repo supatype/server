@@ -9,6 +9,8 @@ import (
 
 	"github.com/sirupsen/logrus"
 	logtest "github.com/sirupsen/logrus/hooks/test"
+
+	"github.com/supatype/server/internal/integrations/connections"
 )
 
 // fakeSyncer counts passes and answers with a canned result.
@@ -92,5 +94,50 @@ func TestTheSyncLoopTicksUntilTheContextEnds(t *testing.T) {
 func TestTheDefaultSyncPeriodIsAMinute(t *testing.T) {
 	if got := New(Deps{}).deps.SyncEvery; got != time.Minute {
 		t.Errorf("SyncEvery = %v", got)
+	}
+}
+
+func TestWakingTheSyncLoopRunsAPassWithoutWaitingForTheTicker(t *testing.T) {
+	w := &fakeSyncer{}
+	s, _ := syncService(t, w)
+	s.deps.SyncEvery = time.Hour
+	// Two calls before the loop looks are one look, and neither waits for it.
+	s.wakeSync()
+	s.wakeSync()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { s.syncLoop(ctx); close(done) }()
+	deadline := time.After(5 * time.Second)
+	for w.ticks.Load() < 1 {
+		select {
+		case <-deadline:
+			t.Fatal("the loop was never woken")
+		case <-time.After(time.Millisecond):
+		}
+	}
+	cancel()
+	<-done
+	if w.ticks.Load() != 1 {
+		t.Errorf("passes = %d, want 1", w.ticks.Load())
+	}
+}
+
+// movedCatchUps records whether a catch-up was brought forward.
+type movedCatchUps struct {
+	connections.CatchUpStore
+	err error
+}
+
+func (m movedCatchUps) CatchUpNow(context.Context, string, string) error { return m.err }
+
+func TestACatchUpAskedForWakesTheLoopOnlyOnceItIsDue(t *testing.T) {
+	woken := 0
+	wake := func() { woken++ }
+	failed := errors.New("database down")
+	if err := (promptCatchUps{movedCatchUps{err: failed}, wake}).CatchUpNow(context.Background(), "stripe", ""); !errors.Is(err, failed) || woken != 0 {
+		t.Errorf("err = %v, woken = %d", err, woken)
+	}
+	if err := (promptCatchUps{movedCatchUps{}, wake}).CatchUpNow(context.Background(), "stripe", ""); err != nil || woken != 1 {
+		t.Errorf("err = %v, woken = %d", err, woken)
 	}
 }

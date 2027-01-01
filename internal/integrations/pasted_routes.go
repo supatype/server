@@ -25,7 +25,7 @@ func (s *Service) pastedRoutes() *connections.PastedRoutes {
 	}
 	return &connections.PastedRoutes{
 		Keys:       connections.NewPastedKeys(manager, s.callSetup),
-		CatchUps:   st,
+		CatchUps:   promptCatchUps{CatchUpStore: st, wake: s.wakeSync},
 		ServiceKey: s.serviceKey,
 		EventsURL:  s.eventsURL,
 		Actor:      s.deps.Actor,

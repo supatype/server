@@ -165,6 +165,10 @@ type RouteManifest struct {
 	// `supatype push` from a model's `webhooks` block. A manifest without the key has none.
 	Webhooks Webhooks `json:"webhooks,omitempty"`
 
+	// Emails maps table name → email name → the declared email, written by `supatype push` from the
+	// project's `emails` block. Absent or empty means no emails.
+	Emails Emails `json:"emails,omitempty"`
+
 	// SiteRebuild maps table name -> what a committed change on it does to the project's static sites,
 	// written by `supatype push` from each model's `site` option. An absent or empty map means no model
 	// rebuilds. A server from before it ignores the unknown key.
@@ -377,6 +381,7 @@ func CloneRouteManifest(m *RouteManifest) *RouteManifest {
 	cm.SiteRebuild = cloneSiteRebuild(m.SiteRebuild)
 	cm.SiteRebuildTarget = cloneSiteRebuildTarget(m.SiteRebuildTarget)
 	cm.Webhooks = CloneWebhooks(m.Webhooks)
+	cm.Emails = CloneEmails(m.Emails)
 	cm.FunctionCORS = maps.Clone(m.FunctionCORS)
 	// A copy, so one tenant's reload cannot write into another's.
 	cm.Services = maps.Clone(m.Services)
@@ -499,6 +504,7 @@ func MergeRouteManifest(base, overlay *RouteManifest) {
 	mergeSchedules(base, overlay)
 	mergeSiteRebuild(base, overlay)
 	mergeWebhooks(base, overlay)
+	mergeEmails(base, overlay)
 	mergeFunctionCORS(base, overlay)
 	// Wholesale: a limit the control plane dropped has to stop applying, which a per-field merge
 	// would not do.

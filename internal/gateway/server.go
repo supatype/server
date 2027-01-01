@@ -250,6 +250,16 @@ func NewWithApp(ctx context.Context) (http.Handler, http.Handler, func(), error)
 		webhookSender.Run(ctx)
 	}()
 
+	// Email designs: off until the manifest declares emails, then opened while the server runs.
+	emails := newEmailsService(srvCfg, live.Served, perTenantManifest)
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		defer emails.Close()
+		emails.Run(ctx)
+		<-ctx.Done()
+	}()
+
 	var appHandler http.Handler
 	var siteStatus func() site.Status
 	if strings.TrimSpace(srvCfg.AppAddr) != "" {
@@ -372,7 +382,7 @@ func NewWithApp(ctx context.Context) (http.Handler, http.Handler, func(), error)
 	// same one.
 	corsPolicy := DefaultCORSPolicy(srvCfg, corsorigins.DBStore{DB: db}, authCfg.SiteURL)
 	outerOpts := append([]DepsOption{
-		WithCORSPolicy(corsPolicy), WithAfterHookListener(afterHooks), WithIntegrations(integ), WithSchedules(sched), WithWebhooks(webhookSender), WithSiteRebuilds(rebuilds), WithAPIExternalURL(authCfg.API.ExternalURL), WithSiteURL(authCfg.SiteURL),
+		WithCORSPolicy(corsPolicy), WithAfterHookListener(afterHooks), WithIntegrations(integ), WithSchedules(sched), WithWebhooks(webhookSender), WithEmails(emails), WithSiteRebuilds(rebuilds), WithAPIExternalURL(authCfg.API.ExternalURL), WithSiteURL(authCfg.SiteURL),
 		WithSessionCheck(sessioncheck.New(sessioncheck.DBStore{DB: db}, authCfg.Sessions, time.Now)),
 		WithAppMCP(DBMCPKeyStore{DB: db}, authCfg.JWT.Issuer), WithAppMCPHosts(authCfg.OAuthServer.AllowedResources),
 		WithConsentCaptcha(func() *conf.CaptchaConfiguration { return &authCfg.Security.Captcha }),

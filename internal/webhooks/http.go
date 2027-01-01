@@ -3,7 +3,6 @@ package webhooks
 import (
 	"errors"
 	"net/http"
-	"strconv"
 
 	"github.com/go-chi/chi/v5"
 
@@ -31,8 +30,8 @@ func (s *Service) serveList(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (s *Service) serveDeliveries(w http.ResponseWriter, r *http.Request) {
-	limit := intParam(r, "limit", 50)
-	before := int64(intParam(r, "before", 0))
+	limit := utilities.PositiveQueryInt(r, "limit", 50)
+	before := int64(utilities.PositiveQueryInt(r, "before", 0))
 	deliveries, err := s.Deliveries(r.Context(), chi.URLParam(r, "name"), limit, before)
 	switch {
 	case errors.Is(err, ErrOff):
@@ -56,16 +55,4 @@ func (s *Service) serveResend(w http.ResponseWriter, r *http.Request) {
 	default:
 		utilities.WriteJSON(w, http.StatusOK, map[string]any{"delivery": delivery})
 	}
-}
-
-func intParam(r *http.Request, name string, fallback int) int {
-	raw := r.URL.Query().Get(name)
-	if raw == "" {
-		return fallback
-	}
-	v, err := strconv.Atoi(raw)
-	if err != nil || v < 0 {
-		return fallback
-	}
-	return v
 }

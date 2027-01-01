@@ -33,6 +33,11 @@ It can:
 - `/functions/v1/*` -> Deno functions proxy, including a project function named `admin`
 - `/realtime/v1/*` -> realtime WebSocket handler
 - `/admin/v1/functions/*` -> functions admin API (service-role key required)
+- `/admin/v1/emails/*` -> email designs (service-role key required). `503` with a reason until the manifest declares `emails` and the `email` schema exists
+  - `GET /admin/v1/emails/designs`, `GET .../designs/{name}` -> every declared or stored email, and one with its draft and published design
+  - `PUT .../designs/{name}/draft` -> save a version; body `{"baseVersion": n, "design": {...}}`, `409` when a newer one exists
+  - `POST .../designs/{name}/publish` -> body `{"version": n}`, or none for the newest. Only a published design is ever sent
+  - `GET .../designs/{name}/versions`, `GET .../versions/{n}`, `POST .../versions/{n}/restore` -> history (newest 50 and the published one are kept); restoring makes a new draft
 - `/admin/v1/*` -> admin API
   - `GET /admin/v1/site/status` -> what the app mount serves (mode, dir or upstream, SPA fallback, file count, bytes); read-only
   - `GET /admin/v1/hooks/dead-letters` -> after-hook deliveries whose retries ran out (`function`, `table`, `after`, `limit`); oldest first, without payloads

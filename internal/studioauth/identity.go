@@ -5,8 +5,8 @@ import (
 	"strconv"
 )
 
-// The headers that tell the control plane which Studio user a request acts
-// for. Set only by this proxy, from the verified session, and removed from
+// The headers that tell the control plane, and the email design API, which Studio user a request
+// acts for. Set only by this proxy, from the verified session, and removed from
 // every inbound request first: a header a browser could set itself would tell
 // the control plane nothing.
 //

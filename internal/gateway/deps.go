@@ -18,6 +18,7 @@ import (
 	"github.com/supatype/server/internal/data"
 	"github.com/supatype/server/internal/data/keyspace"
 	"github.com/supatype/server/internal/deno"
+	"github.com/supatype/server/internal/emaildesigns"
 	"github.com/supatype/server/internal/functions"
 	"github.com/supatype/server/internal/integrations"
 	"github.com/supatype/server/internal/modelhooks"
@@ -98,6 +99,9 @@ type Deps struct {
 	// Webhooks serves the schema-declared webhook admin routes, or is nil where the bootstrap built
 	// none (a test mux). Set by WithWebhooks.
 	Webhooks *webhooks.Service
+	// Emails serves the email design admin routes, or is nil where the bootstrap built none (a test
+	// mux). Set by WithEmails.
+	Emails *emaildesigns.Service
 	// SiteRebuilds serves the content rebuild routes, or is nil where the bootstrap built none (a test
 	// mux). Set by WithSiteRebuilds.
 	SiteRebuilds *siterebuild.Service

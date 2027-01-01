@@ -223,6 +223,7 @@ func Routes() []Route {
 		},
 		schedulesAdminRoute(),
 		webhooksAdminRoute(),
+		emailsAdminRoute(),
 		siteRebuildsRoute(),
 		functionsInvocationRoute(),
 		// Integrations: signed inbound events, held connection keys and erasure. None is DataPlane: an

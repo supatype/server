@@ -281,7 +281,7 @@ func forwardIdentity(w http.ResponseWriter, req, req2 *http.Request, c Config, a
 	if !setActingIdentity(w, req, req2, c, adm) {
 		return "", false
 	}
-	if adm.mode == ModeElevated && under(path, "/platform/v1") {
+	if adm.mode == ModeElevated && (under(path, "/platform/v1") || under(path, "/admin/v1/emails")) {
 		setStudioIdentity(req2.Header, adm)
 	}
 	return adm.mode, true

@@ -220,3 +220,14 @@ func TestProxyRefusesToMediateASelfCallerWithoutAServiceRoleKey(t *testing.T) {
 		t.Fatalf("got %d at %q, want 503 and no upstream", got.code, got.upstream)
 	}
 }
+
+// A saved email design records who saved it, so the email admin API is told who the caller is, and
+// never believes the browser about it.
+func TestProxyNamesAdminsToTheEmailDesigns(t *testing.T) {
+	_, admin := proxyCapturing(t, RoleAdmin)
+	got := admin(http.MethodPut, "/studio/proxy/admin/v1/emails/designs/x/draft",
+		http.Header{"X-Supatype-Studio-Actor": {"someone-else"}})
+	if got.header.Get("Authorization") != "Bearer service-role-key" || got.header.Get("X-Supatype-Studio-Actor") != "user-1" {
+		t.Errorf("got %d %q: %v", got.code, got.upstream, got.header)
+	}
+}

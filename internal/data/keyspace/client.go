@@ -106,6 +106,10 @@ type TenantConfig struct {
 	// project's webhook declarations never reach its sender.
 	Webhooks proxy.Webhooks `json:"webhooks,omitempty"`
 
+	// Emails are the declared emails (see the manifest field of the same name), as `supatype push`
+	// computes them. Cloud has no manifest file, so without them a managed project sends none.
+	Emails proxy.Emails `json:"emails,omitempty"`
+
 	// SiteRebuild and SiteRebuildTarget are the tables whose changes rebuild the project's static sites
 	// and where the request goes (see the manifest fields of the same names), as `supatype push`
 	// computes them. Cloud has no manifest file, so without them a managed project's published content

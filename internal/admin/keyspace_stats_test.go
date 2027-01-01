@@ -161,7 +161,7 @@ var _ apiconfig.Store = (*memStore)(nil)
 
 func rowCacheBody(t *testing.T, q StatsQuerier) rowCacheStatus {
 	t.Helper()
-	rec := call(t, statsHandler(t, q), http.MethodGet, "/cache/rowcache", "", "")
+	rec := call(t, statsHandler(t, q), http.MethodGet, "/cache/rowcache", serviceKey, "")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200 (body %s)", rec.Code, rec.Body.String())
 	}
@@ -270,7 +270,7 @@ func TestHitPctSurvivesAsNullRatherThanZero(t *testing.T) {
 	raw := call(t, statsHandler(t, &fakeQuerier{byQuery: map[string][][]any{
 		"rowcache":  {rowCacheRow(true, true, false, 2, nil)},
 		"databases": {},
-	}}), http.MethodGet, "/cache/rowcache", "", "")
+	}}), http.MethodGet, "/cache/rowcache", serviceKey, "")
 	// Asserted on the wire, not just the struct: `omitempty` on a *float64 would
 	// drop the key entirely, and an absent key is a third state a UI has to guess at.
 	if !jsonHasNullKey(t, raw.Body.Bytes(), "hit_pct") {
@@ -315,7 +315,7 @@ func TestRowCacheReportsARealFailureAsOne(t *testing.T) {
 	// Everything that is not "the extension is not there" still has to fail. The
 	// unavailable state is for a known shape of absence, not a catch-all.
 	rec := call(t, statsHandler(t, &fakeQuerier{errs: map[string]error{"rowcache": pgErr("57014")}}),
-		http.MethodGet, "/cache/rowcache", "", "")
+		http.MethodGet, "/cache/rowcache", serviceKey, "")
 	if rec.Code != http.StatusBadGateway {
 		t.Fatalf("status = %d, want 502", rec.Code)
 	}
@@ -346,7 +346,7 @@ func TestKeyspaceCountersAreNamedAsTotals(t *testing.T) {
 	// rate from these without a delta gets 94% on a cache broken for an hour.
 	rec := call(t, statsHandler(t, &fakeQuerier{byQuery: map[string][][]any{
 		"keyspace": {{4, 8, int64(120), int64(900), int64(100), int64(3), int64(1000), int64(0), int64(2), int64(4096), int64(1 << 20), 90.0}},
-	}}), http.MethodGet, "/cache/keyspace", "", "")
+	}}), http.MethodGet, "/cache/keyspace", serviceKey, "")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d: %s", rec.Code, rec.Body.String())
 	}
@@ -368,7 +368,7 @@ func TestKeyspaceCountersAreNamedAsTotals(t *testing.T) {
 
 func TestKeyspaceStatsWithoutTheExtensionSaysSo(t *testing.T) {
 	rec := call(t, statsHandler(t, &fakeQuerier{byQuery: map[string][][]any{"keyspace": nil}}),
-		http.MethodGet, "/cache/keyspace", "", "")
+		http.MethodGet, "/cache/keyspace", serviceKey, "")
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("status = %d, want 503", rec.Code)
 	}
@@ -381,7 +381,7 @@ func TestKeyspaceStatsWithTheViewsAbsentOrUnreadableSaysSo(t *testing.T) {
 	for _, code := range []string{"42P01", "42501", "3F000"} {
 		t.Run(code, func(t *testing.T) {
 			rec := call(t, statsHandler(t, &fakeQuerier{errs: map[string]error{"keyspace": pgErr(code)}}),
-				http.MethodGet, "/cache/keyspace", "", "")
+				http.MethodGet, "/cache/keyspace", serviceKey, "")
 			if rec.Code != http.StatusServiceUnavailable {
 				t.Fatalf("status = %d, want 503: %s", rec.Code, rec.Body.String())
 			}
@@ -411,7 +411,7 @@ func TestStatsRoutesRequireTheServiceRole(t *testing.T) {
 func TestStatsRoutesAreReadOnly(t *testing.T) {
 	h := statsHandler(t, &fakeQuerier{})
 	for _, path := range []string{"/cache/keyspace", "/cache/rowcache"} {
-		if rec := call(t, h, http.MethodDelete, path, "", ""); rec.Code != http.StatusMethodNotAllowed {
+		if rec := call(t, h, http.MethodDelete, path, serviceKey, ""); rec.Code != http.StatusMethodNotAllowed {
 			t.Fatalf("DELETE %s = %d, want 405", path, rec.Code)
 		}
 	}
@@ -422,7 +422,7 @@ func TestStatsRoutesAreReadOnly(t *testing.T) {
 func TestKeyspaceStatsWithNoDatabaseConfigured(t *testing.T) {
 	// Unlike the row cache, this one has no "unavailable" state to report: it is
 	// a single aggregate row or nothing, so there is nothing to render.
-	rec := call(t, statsHandler(t, nil), http.MethodGet, "/cache/keyspace", "", "")
+	rec := call(t, statsHandler(t, nil), http.MethodGet, "/cache/keyspace", serviceKey, "")
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("status = %d, want 503", rec.Code)
 	}
@@ -430,7 +430,7 @@ func TestKeyspaceStatsWithNoDatabaseConfigured(t *testing.T) {
 
 func TestKeyspaceStatsQueryFailureIsABadGateway(t *testing.T) {
 	rec := call(t, statsHandler(t, &fakeQuerier{errs: map[string]error{"keyspace": pgErr("57014")}}),
-		http.MethodGet, "/cache/keyspace", "", "")
+		http.MethodGet, "/cache/keyspace", serviceKey, "")
 	if rec.Code != http.StatusBadGateway {
 		t.Fatalf("status = %d, want 502", rec.Code)
 	}
@@ -442,7 +442,7 @@ func TestKeyspaceStatsScanMismatchIsReported(t *testing.T) {
 	// zeroes here are indistinguishable from an idle cache.
 	rec := call(t, statsHandler(t, &fakeQuerier{byQuery: map[string][][]any{
 		"keyspace": {{1, 2, int64(3)}},
-	}}), http.MethodGet, "/cache/keyspace", "", "")
+	}}), http.MethodGet, "/cache/keyspace", serviceKey, "")
 	if rec.Code != http.StatusBadGateway {
 		t.Fatalf("status = %d, want 502", rec.Code)
 	}
@@ -452,7 +452,7 @@ func TestKeyspaceStatsCursorFailureIsReported(t *testing.T) {
 	rec := call(t, statsHandler(t, &fakeQuerier{
 		byQuery: map[string][][]any{"keyspace": {{4, 8, int64(1), int64(1), int64(1), int64(1), int64(1), int64(1), int64(1), int64(1), int64(1), 50.0}}},
 		rowErrs: map[string]error{"keyspace": pgErr("08006")},
-	}), http.MethodGet, "/cache/keyspace", "", "")
+	}), http.MethodGet, "/cache/keyspace", serviceKey, "")
 	if rec.Code != http.StatusBadGateway {
 		t.Fatalf("status = %d, want 502", rec.Code)
 	}
@@ -464,7 +464,7 @@ func TestRowCacheEmptyResultWithACursorErrorIsNotReadAsOff(t *testing.T) {
 	rec := call(t, statsHandler(t, &fakeQuerier{
 		byQuery: map[string][][]any{"rowcache": nil},
 		rowErrs: map[string]error{"rowcache": pgErr("08006")},
-	}), http.MethodGet, "/cache/rowcache", "", "")
+	}), http.MethodGet, "/cache/rowcache", serviceKey, "")
 	if rec.Code != http.StatusBadGateway {
 		t.Fatalf("status = %d, want 502", rec.Code)
 	}
@@ -473,7 +473,7 @@ func TestRowCacheEmptyResultWithACursorErrorIsNotReadAsOff(t *testing.T) {
 func TestRowCacheScanMismatchIsReported(t *testing.T) {
 	rec := call(t, statsHandler(t, &fakeQuerier{byQuery: map[string][][]any{
 		"rowcache": {{int64(1), int64(2)}},
-	}}), http.MethodGet, "/cache/rowcache", "", "")
+	}}), http.MethodGet, "/cache/rowcache", serviceKey, "")
 	if rec.Code != http.StatusBadGateway {
 		t.Fatalf("status = %d, want 502", rec.Code)
 	}
@@ -483,7 +483,7 @@ func TestRowCacheCursorFailureAfterARowIsReported(t *testing.T) {
 	rec := call(t, statsHandler(t, &fakeQuerier{
 		byQuery: map[string][][]any{"rowcache": {rowCacheRow(true, true, false, 3, 87.5)}},
 		rowErrs: map[string]error{"rowcache": pgErr("08006")},
-	}), http.MethodGet, "/cache/rowcache", "", "")
+	}), http.MethodGet, "/cache/rowcache", serviceKey, "")
 	if rec.Code != http.StatusBadGateway {
 		t.Fatalf("status = %d, want 502", rec.Code)
 	}
@@ -511,7 +511,7 @@ func TestPerDatabaseDetailIsOptionalButItsFailuresAreNot(t *testing.T) {
 		rec := call(t, statsHandler(t, &fakeQuerier{
 			byQuery: base,
 			errs:    map[string]error{"databases": pgErr("57014")},
-		}), http.MethodGet, "/cache/rowcache", "", "")
+		}), http.MethodGet, "/cache/rowcache", serviceKey, "")
 		if rec.Code != http.StatusBadGateway {
 			t.Fatalf("status = %d, want 502", rec.Code)
 		}
@@ -523,7 +523,7 @@ func TestPerDatabaseDetailIsOptionalButItsFailuresAreNot(t *testing.T) {
 				"rowcache":  {rowCacheRow(true, true, false, 3, 87.5)},
 				"databases": {{"proj_db"}},
 			},
-		}), http.MethodGet, "/cache/rowcache", "", "")
+		}), http.MethodGet, "/cache/rowcache", serviceKey, "")
 		if rec.Code != http.StatusBadGateway {
 			t.Fatalf("status = %d, want 502", rec.Code)
 		}
@@ -536,7 +536,7 @@ func TestPerDatabaseDetailIsOptionalButItsFailuresAreNot(t *testing.T) {
 				"databases": {},
 			},
 			rowErrs: map[string]error{"databases": pgErr("08006")},
-		}), http.MethodGet, "/cache/rowcache", "", "")
+		}), http.MethodGet, "/cache/rowcache", serviceKey, "")
 		if rec.Code != http.StatusBadGateway {
 			t.Fatalf("status = %d, want 502", rec.Code)
 		}

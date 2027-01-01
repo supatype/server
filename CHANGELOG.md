@@ -1,5 +1,15 @@
 # Changelog
 
+## [2.40.0](https://github.com/supatype/server/compare/v2.39.2...v2.40.0) (2027-01-01)
+
+
+### Features
+
+* **emailrender:** draw emails from a saved design ([#307](https://github.com/supatype/server/issues/307)) ([f828902](https://github.com/supatype/server/commit/f8289028e3505e3deb64bf21c4d4eafee53a4c61))
+* **emails:** keep email designs with drafts and history ([#308](https://github.com/supatype/server/issues/308)) ([71af3ca](https://github.com/supatype/server/commit/71af3ca3bed631947d697c7ab69befe2132003ed))
+* **hooks:** send a large save to an after hook in parts ([#314](https://github.com/supatype/server/issues/314)) ([4df16ee](https://github.com/supatype/server/commit/4df16ee952cd1d141ca93cea1bc142b22179826f))
+* **mail:** send one email and report what happened ([#309](https://github.com/supatype/server/issues/309)) ([d66b39f](https://github.com/supatype/server/commit/d66b39fa8ac4459c71bd9713fc8bc69a539045b8))
+
 ## [2.39.2](https://github.com/supatype/server/compare/v2.39.1...v2.39.2) (2027-01-01)
 
 

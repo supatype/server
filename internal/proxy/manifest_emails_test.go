@@ -14,7 +14,8 @@ const emailsManifest = `{
         "events": ["update"],
         "when": {"status": "confirmed", "guests": 9007199254740993, "paid": true},
         "to": {"column": "email"},
-        "details": {"name": "full_name"}
+        "details": {"name": "full_name"},
+        "perAddressPerDay": 3
       },
       "newBooking": {
         "model": "Booking",
@@ -32,7 +33,7 @@ func TestEmailsLoadFromTheManifest(t *testing.T) {
 		t.Fatalf("the emails manifest must parse: %v", err)
 	}
 	table, entry, ok := m.EmailNamed("bookingConfirmed")
-	if !ok || table != "bookings" || entry.Model != "Booking" || entry.To.Column != "email" || entry.To.Env != "" || entry.Details["name"] != "full_name" {
+	if !ok || table != "bookings" || entry.Model != "Booking" || entry.To.Column != "email" || entry.To.Env != "" || entry.Details["name"] != "full_name" || entry.PerAddressPerDay != 3 {
 		t.Fatalf("bookingConfirmed = %q %+v %v", table, entry, ok)
 	}
 	if string(entry.When["status"]) != `"confirmed"` || string(entry.When["guests"]) != "9007199254740993" || string(entry.When["paid"]) != "true" {
@@ -42,7 +43,7 @@ func TestEmailsLoadFromTheManifest(t *testing.T) {
 		t.Errorf("newBooking = %+v", owner)
 	}
 	out, err := json.Marshal(entry)
-	want := `{"model":"Booking","events":["update"],"when":{"guests":9007199254740993,"paid":true,"status":"confirmed"},"to":{"column":"email"},"details":{"name":"full_name"}}`
+	want := `{"model":"Booking","events":["update"],"when":{"guests":9007199254740993,"paid":true,"status":"confirmed"},"to":{"column":"email"},"details":{"name":"full_name"},"perAddressPerDay":3}`
 	if err != nil || string(out) != want {
 		t.Errorf("marshal = %s, %v", out, err)
 	}

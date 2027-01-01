@@ -508,6 +508,12 @@ type Config struct {
 	JobRunRetentionDays          int `envconfig:"SUPATYPE_JOB_RUN_RETENTION_DAYS" default:"30"`
 	WebhookDeliveryRetentionDays int `envconfig:"SUPATYPE_WEBHOOK_DELIVERY_RETENTION_DAYS" default:"30"`
 
+	// EmailDeliveryRetentionDays and EmailsPerHour are the self-host defaults for emails sent when a
+	// record changes: how long a sent email is kept, and how many may be sent in an hour. Cloud
+	// overrides them through the tenant config's plan limits.
+	EmailDeliveryRetentionDays int `envconfig:"SUPATYPE_EMAIL_DELIVERY_RETENTION_DAYS" default:"30"`
+	EmailsPerHour              int `envconfig:"SUPATYPE_EMAILS_PER_HOUR" default:"100"`
+
 	// WebhookAllowPrivateAddresses turns off the https requirement and address guard on outbound
 	// schema-declared webhooks, for a self-host receiver on the project's own network. Off by default.
 	WebhookAllowPrivateAddresses bool `envconfig:"SUPATYPE_WEBHOOK_ALLOW_PRIVATE_ADDRESSES" default:"false"`

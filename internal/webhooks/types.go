@@ -28,10 +28,7 @@ const (
 )
 
 // MaxAttempts is how many attempts one automatic delivery cycle makes.
-const MaxAttempts = 5
-
-// retryWaits are the delays between the five attempts: after attempt 1, 2, 3 and 4.
-var retryWaits = []time.Duration{30 * time.Second, 2 * time.Minute, 10 * time.Minute, time.Hour}
+const MaxAttempts = outbound.MaxAttempts
 
 // Sender makes one signed attempt. Production uses outbound.SignedWebhook; tests substitute a fake.
 type Sender interface {

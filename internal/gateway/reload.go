@@ -34,6 +34,8 @@ type apiReloader struct {
 	// encryption takes the database encryption settings of each new configuration to the parts of
 	// the server outside the auth API that seal with them. Nil means none.
 	encryption func(conf.DatabaseEncryptionConfiguration) error
+	// mail takes each new configuration to what sends mail outside the auth API. Nil means none.
+	mail func(*conf.GlobalConfiguration)
 }
 
 // Apply rebuilds the auth service over a new configuration and swaps it in.
@@ -41,6 +43,9 @@ func (r *apiReloader) Apply(latest *conf.GlobalConfiguration) {
 	logrus.WithField("component", "reloader").Info("reloading api with new configuration")
 
 	r.followEncryption(latest.Security.DBEncryption)
+	if r.mail != nil {
+		r.mail(latest)
+	}
 	r.worker.ReloadConfig(latest)
 	r.handler.Store(auth.NewAPIWithVersion(
 		latest, r.db, utilities.Version,

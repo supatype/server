@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/sirupsen/logrus"
 
 	"github.com/supatype/server/internal/proxy"
@@ -22,12 +23,11 @@ const (
 )
 
 // Why the service is off, as a request is told.
-const (
-	reasonNoEmails  = "this project declares no emails. Add an emails block to the schema and push"
-	reasonNoDSN     = "this server has no database connection to keep email designs in"
-	reasonStarting  = "they are starting, try again in a moment"
-	reasonNoSchema  = "the email schema is not in the database yet. The push that adds emails makes it"
-	reasonCannotUse = "the email tables could not be opened. The server log says why"
+var (
+	errNoEmails  = errors.New("this project declares no emails. Add an emails block to the schema and push")
+	errNoDSN     = errors.New("this server has no database connection to keep email designs in")
+	errNoSchema  = errors.New("the email schema is not in the database yet. The push that adds emails makes it")
+	errCannotUse = errors.New("the email tables could not be opened. The server log says why")
 )
 
 // Deps is everything the service needs from the gateway.
@@ -52,7 +52,7 @@ type Service struct {
 
 	mu     sync.Mutex
 	store  *Store
-	reason string
+	reason error
 }
 
 // New builds the service. It does nothing until Run.
@@ -66,9 +66,9 @@ func New(deps Deps) *Service {
 	if deps.Retry <= 0 {
 		deps.Retry = defaultRetry
 	}
-	reason := reasonStarting
+	reason := ErrStarting
 	if deps.DSN == "" {
-		reason = reasonNoDSN
+		reason = errNoDSN
 	}
 	return &Service{deps: deps, log: logrus.WithField("component", "emaildesigns"), reason: reason}
 }
@@ -99,11 +99,22 @@ func (s *Service) ready() (*Store, error) {
 	s.mu.Unlock()
 	switch {
 	case len(s.manifest().Emails) == 0:
-		reason = reasonNoEmails
+		reason = errNoEmails
 	case st != nil:
 		return st, nil
 	}
-	return nil, fmt.Errorf("%w: %s", ErrOff, reason)
+	return nil, fmt.Errorf("%w: %w", ErrOff, reason)
+}
+
+// Pool is the open store's database, for the send queue kept in the same schema. It answers even when
+// no email is declared any more, so that the queue can finish what is in it.
+func (s *Service) Pool() (*pgxpool.Pool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.store == nil {
+		return nil, fmt.Errorf("%w: %w", ErrOff, s.reason)
+	}
+	return s.store.pool, nil
 }
 
 // Run waits for emails to be declared, then opens the store, trying again until it can or ctx ends.
@@ -130,9 +141,9 @@ func (s *Service) open(ctx context.Context) bool {
 	st, err := OpenStore(ctx, s.deps.DSN, Rules{Declared: s.declared, Check: s.deps.Check})
 	switch {
 	case serverdb.IsSchemaMissing(err):
-		s.off(reasonNoSchema, nil)
+		s.off(errNoSchema, nil)
 	case err != nil:
-		s.off(reasonCannotUse, err)
+		s.off(errCannotUse, err)
 	default:
 		s.mu.Lock()
 		s.store = st
@@ -143,7 +154,7 @@ func (s *Service) open(ctx context.Context) bool {
 }
 
 // off records why there is no store, and logs it once for each new reason.
-func (s *Service) off(reason string, err error) {
+func (s *Service) off(reason, err error) {
 	s.mu.Lock()
 	changed := s.reason != reason
 	s.reason = reason
@@ -155,7 +166,7 @@ func (s *Service) off(reason string, err error) {
 	if err != nil {
 		log = log.WithError(err)
 	}
-	log.Warn("emails are not available yet: " + reason)
+	log.Warn("emails are not available yet: " + reason.Error())
 }
 
 // Close releases the store's pool.

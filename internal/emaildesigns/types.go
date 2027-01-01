@@ -21,6 +21,8 @@ var (
 	ErrNotDeclared   = errors.New("this project declares no email with that name, so its design cannot be changed")
 	ErrInvalidDesign = errors.New("invalid design")
 	ErrOff           = errors.New("emails are off")
+	// ErrStarting says, beside ErrOff, that the store has not been tried yet and soon will be.
+	ErrStarting = errors.New("they are starting, try again in a moment")
 )
 
 // ConflictError says a newer version was saved than the one the editor started from.

@@ -38,6 +38,13 @@ It can:
   - `PUT .../designs/{name}/draft` -> save a version; body `{"baseVersion": n, "design": {...}}`, `409` when a newer one exists
   - `POST .../designs/{name}/publish` -> body `{"version": n}`, or none for the newest. Only a published design is ever sent
   - `GET .../designs/{name}/versions`, `GET .../versions/{n}`, `POST .../versions/{n}/restore` -> history (newest 50 and the published one are kept); restoring makes a new draft
+  - `GET /admin/v1/emails/deliveries` -> the emails record changes asked for, newest first (`email`, `status`, `limit`, `before`); `GET .../deliveries/{id}` adds what was written in it and every attempt
+  - `GET .../deliveries/hour` -> what the project sent in the last hour, its limit, how many emails are being retried, how many wait for room, and when there is some
+  - `POST .../deliveries/{id}/send` -> send it again, or send one that was held or waits; `409` while it is being sent
+  - Emails go out only with `SUPATYPE_MAILER_RECORD_EMAILS=true`, and never in dev mode. Otherwise each is kept as `recorded` with the reason
+  - `SUPATYPE_EMAILS_PER_HOUR` (100): what is over it is `waiting` and goes out by itself, oldest first, as the hour frees up
+  - One address gets one email 5 times a day, or the email's own `perAddressPerDay`. What is over it is `held` until a person sends it. A fixed address from a variable has no such limit unless the email sets one
+  - `SUPATYPE_EMAIL_DELIVERY_RETENTION_DAYS` (30) is how long finished emails are kept
 - `/admin/v1/*` -> admin API
   - `GET /admin/v1/site/status` -> what the app mount serves (mode, dir or upstream, SPA fallback, file count, bytes); read-only
   - `GET /admin/v1/hooks/dead-letters` -> after-hook deliveries whose retries ran out (`function`, `table`, `after`, `limit`); oldest first, without payloads

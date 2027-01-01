@@ -33,15 +33,17 @@ const (
 
 // setupRequest is what a setup hook receives. EventsURL is where the service should send its events,
 // empty when it could not reach this project. Events are the topics the project listens to.
-// EventSecret is one the person supplied themselves.
+// EventSecret is one the person supplied themselves. NonProduction is true on a staging or preview
+// deployment, where a hook can turn away a key that moves real money.
 type setupRequest struct {
-	Action      string          `json:"action"`
-	Integration string          `json:"integration"`
-	Key         string          `json:"key"`
-	EventsURL   string          `json:"eventsUrl,omitempty"`
-	Events      []string        `json:"events,omitempty"`
-	EventSecret string          `json:"eventSecret,omitempty"`
-	State       json.RawMessage `json:"state,omitempty"`
+	Action        string          `json:"action"`
+	Integration   string          `json:"integration"`
+	Key           string          `json:"key"`
+	EventsURL     string          `json:"eventsUrl,omitempty"`
+	Events        []string        `json:"events,omitempty"`
+	EventSecret   string          `json:"eventSecret,omitempty"`
+	NonProduction bool            `json:"nonProduction,omitempty"`
+	State         json.RawMessage `json:"state,omitempty"`
 }
 
 // setupAnswer is what connecting returns: the secret that signs events, what may be shown about the
@@ -55,6 +57,7 @@ type setupAnswer struct {
 // pastedKey is a key a person asked to connect.
 type pastedKey struct {
 	integration, hook, key, eventSecret, eventsURL, actor string
+	nonProduction                                         bool
 }
 
 // PastedKeys connects, replaces and disconnects the keys people paste.
@@ -93,7 +96,7 @@ func (p *PastedKeys) connect(ctx context.Context, in pastedKey) (leftover bool, 
 func (p *PastedKeys) callConnect(ctx context.Context, in pastedKey) (setupAnswer, error) {
 	raw, err := p.call(ctx, in.hook, setupRequest{
 		Action: setupConnect, Integration: in.integration, Key: in.key, EventsURL: in.eventsURL,
-		Events: p.m.set().Topics(in.integration), EventSecret: in.eventSecret,
+		Events: p.m.set().Topics(in.integration), EventSecret: in.eventSecret, NonProduction: in.nonProduction,
 	})
 	if err != nil {
 		return setupAnswer{}, err

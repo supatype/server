@@ -30,6 +30,8 @@ func (s *Service) pastedRoutes() *connections.PastedRoutes {
 		ServiceKey: s.serviceKey,
 		EventsURL:  s.eventsURL,
 		Actor:      s.deps.Actor,
+
+		NonProduction: s.deps.NonProduction,
 	}
 }
 

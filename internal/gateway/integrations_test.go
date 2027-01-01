@@ -149,3 +149,15 @@ func TestIntegrationsDepsCarryWhatAPastedConnectionNeeds(t *testing.T) {
 		t.Errorf("actor = %q", got)
 	}
 }
+
+func TestIntegrationsDepsSayWhetherThisIsProduction(t *testing.T) {
+	for _, nonProd := range []bool{true, false} {
+		deps, err := integrationsDeps(&config.Config{NonProd: config.StrictBool(nonProd)}, testEncryption(false), "", nil, false, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if deps.NonProduction != nonProd {
+			t.Errorf("NonProduction = %v, want %v", deps.NonProduction, nonProd)
+		}
+	}
+}

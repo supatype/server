@@ -41,6 +41,8 @@ type PastedRoutes struct {
 	EventsURL func(integration string) (address string, reachable bool)
 	// Actor names the Studio user a request acts for, empty when there is none.
 	Actor func(*http.Request) string
+	// NonProduction is true on a staging or preview deployment.
+	NonProduction bool
 }
 
 type pastedStatus struct {
@@ -160,6 +162,7 @@ func (p *PastedRoutes) put(w http.ResponseWriter, r *http.Request, integration s
 	}
 	leftover, err := p.Keys.connect(r.Context(), pastedKey{
 		integration: integration, hook: conn.Setup, key: key, eventSecret: eventSecret, eventsURL: address, actor: p.Actor(r),
+		nonProduction: p.NonProduction,
 	})
 	p.finish(w, r, integration, leftover, err)
 }

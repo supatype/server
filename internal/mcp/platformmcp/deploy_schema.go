@@ -10,7 +10,7 @@ func schemaTools() []deployTool {
 			"List an environment's migration history: each migration's name, when it was applied, how (CLI or MCP), by which client and who pushed it.",
 			deployHints(true, false), migrationsRequest),
 		newDeployTool("plan_schema_change", "Plan a schema change",
-			"Plan a schema change to one environment. Send the changed schema files (or the whole tree with base null) and the source of any hook handler that is new or changed. It compiles them, diffs against the environment and stores a plan for 30 minutes: operations with a risk each, the SQL, hook changes and warnings. It applies nothing. A change that drops or rewrites data is refused unless allow_destructive is true, which you set only when the person asked for it: the plan then marks those operations destructive, and a person sees them on their own before approving production."+deployRules,
+			"Plan a schema change to one environment. Send the changed schema files (or the whole tree with base null) and the source of any hook handler that is new or changed. It compiles them, diffs against the environment and stores a plan for 30 minutes: operations with a risk each, the SQL, hook changes and warnings. It applies nothing. A change that drops or rewrites data is refused unless allow_destructive is true, which you set only when the person asked for it: the plan then marks those operations destructive, and a person sees them on their own before approving production. "+takePayments+deployRules,
 			deployHints(false, false), planRequest),
 		newDeployTool("apply_schema_plan", "Apply a schema plan",
 			"Apply a stored schema plan by id: the schema change, then its hook handlers. Preview and staging apply at once, a plan that drops or rewrites data only if it was made with allow_destructive; production answers approval_required until a person approves the plan in Studio. It refuses when the environment has moved since the plan was made, or the plan has expired (plan again)."+deployRules,
@@ -35,3 +35,7 @@ var schemaAdvice = map[string]string{
 	"compile_busy":         "A compile is already running for this project. Wait a minute and plan again.",
 	"data_not_restorable":  "Rolling this migration back would not bring back the data it removed, so it cannot be rolled back. Tell the user, and fix it forward with a new plan if they want the change undone.",
 }
+
+// takePayments tells the agent how a project takes payments, and that the key never goes through it.
+const takePayments = "To take payments with Stripe, add `export * from \"@supatype/stripe/schema\"` to the schema entry file and plan it, then apply once approved. " +
+	"After that a person connects Stripe in Studio, under Integrations. Never ask for a Stripe key in chat, and never put one in a file."

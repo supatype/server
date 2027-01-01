@@ -29,12 +29,18 @@ func (h setupHooks) Call(_ context.Context, function string, payload []byte) (ev
 	if h.err != nil {
 		return eventsync.HookAnswer{}, h.err
 	}
-	var req struct{ Action, Key, EventsURL string }
+	var req struct {
+		Action, Key, EventsURL string
+		NonProduction          bool
+	}
 	if err := json.Unmarshal(payload, &req); err != nil {
 		return eventsync.HookAnswer{}, err
 	}
 	if function == "acme-catch-up" {
 		return eventsync.HookAnswer{Rows: []byte(`{"cursor":"end","done":true}`)}, nil
+	}
+	if req.NonProduction {
+		return eventsync.HookAnswer{}, &eventsync.HookRefusal{Message: "not on a preview"}
 	}
 	return eventsync.HookAnswer{Rows: []byte(`{"eventSecret":"signs-` + req.Key + `","details":{"sentTo":"` + req.EventsURL + `"}}`)}, nil
 }
@@ -213,5 +219,15 @@ func TestOnlyAPublicHTTPSAddressCanReceiveEvents(t *testing.T) {
 		if got != want || !strings.HasSuffix(address, "/events/v1/acme") || strings.Contains(address, "//events") {
 			t.Errorf("%q = %q, %v", base, address, got)
 		}
+	}
+}
+
+// A setup hook hears that it runs on a staging or preview deployment, so it can turn a live key away.
+func TestASetupHookIsToldOfANonProductionDeployment(t *testing.T) {
+	s := pastedService(t, scratchDSN(t, true))
+	s.deps.NonProduction = true
+	rec := send(s, http.MethodPut, connectionPath, `{"key":"first"}`, asService)
+	if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), "not on a preview") {
+		t.Errorf("connect = %d %s", rec.Code, rec.Body)
 	}
 }

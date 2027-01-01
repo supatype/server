@@ -41,6 +41,7 @@ func integrationsDeps(cfg *config.Config, enc conf.DatabaseEncryptionConfigurati
 		LongHooks:            integrationHooks(cfg, held, inProcessDeno, longHookTimeout),
 		PublicURL:            publicURL,
 		Actor:                studioActor,
+		NonProduction:        cfg.NonProd.Bool(),
 		DSN:                  cfg.SQLDSN(),
 		ServiceRoleKey:       func() string { return cfg.ServiceRoleKey },
 		Schema:               cfg.SQLSchema,

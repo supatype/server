@@ -72,6 +72,8 @@ type Deps struct {
 	PublicURL string
 	// Actor names the Studio user a request acts for. Nil means no request names one.
 	Actor func(*http.Request) string
+	// NonProduction is true on a staging or preview deployment. A connection's setup hook is told.
+	NonProduction bool
 	// EventEvery is how often the event worker looks for due events. Zero means DefaultEventEvery.
 	EventEvery time.Duration
 	// PurgeEvery is how often the leader deletes events past their retention. Zero means

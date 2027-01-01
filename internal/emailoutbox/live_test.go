@@ -25,7 +25,7 @@ func TestLiveAWriteInPostgresSendsItsEmail(t *testing.T) {
 		alter table public.live_bookings replica identity full; alter table public.live_bookings alter notes set storage external`)
 
 	r := rigOn(t, dsn)
-	email := confirmed(`{"status":"confirmed","total":12.5}`, "create", "update")
+	email := confirmed(`{"status":"confirmed","total":{"gt":12,"lt":13},"name":{"empty":false}}`, "create", "update")
 	email.Details["notes"] = "notes"
 	r.manifest.Emails = proxy.Emails{"live_bookings": {"thanks": email}}
 	r.publish("thanks", "Thank you {{name}}")

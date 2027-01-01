@@ -70,6 +70,9 @@ type Email struct {
 	html, plain   *string
 }
 
+// pastLimits says that the limits do not apply: the email was tried already, or a person asked for it.
+func (e *Email) pastLimits() bool { return e.approved || e.cycleAttempts > 0 }
+
 // Detail is one email with what was written in it and every attempt.
 type Detail struct {
 	Email

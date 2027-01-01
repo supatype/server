@@ -82,6 +82,7 @@ func (s store) insert(ctx context.Context, seeds []seed, now time.Time) error {
 // not. One left at sending belongs to a server that stopped, because only the leader sends and it
 // finishes one before the next.
 func (s store) due(ctx context.Context, now time.Time, limit int, full bool) ([]Email, error) {
+	// Written out, so that each form can use its own index.
 	statuses := `('pending', 'sending', 'retrying', 'waiting')`
 	if full {
 		statuses = `('pending', 'sending', 'retrying')`
@@ -147,7 +148,9 @@ type ending struct {
 // recorded was not tried.
 var outcomes = map[string]string{StatusSent: "sent", StatusRetrying: "retry", StatusFailed: "failed"}
 
+// finish writes how an email left a pass, and says so on e.
 func (s store) finish(ctx context.Context, e *Email, end ending) error {
+	e.Status = end.status
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `update email.deliveries set status = $2, reason = nullif($3, ''),
 				provider_id = coalesce(nullif($4, ''), provider_id), next_attempt_at = $5,
@@ -184,22 +187,24 @@ func (s store) nthNewestSent(ctx context.Context, since time.Time, n int) (*time
 	return &at, nil
 }
 
-// hour counts what the project sent after since, and what waits for room now.
-func (s store) hour(ctx context.Context, since time.Time) (sent, waiting int, err error) {
-	err = s.pool.QueryRow(ctx, `select (select count(*) from email.deliveries where sent_at > $1),
-		(select count(*) from email.deliveries where status = 'waiting')`, since).Scan(&sent, &waiting)
-	if err != nil {
-		err = fmt.Errorf("emailoutbox: count the hour: %w", err)
-	}
-	return sent, waiting, err
+// waiting counts the emails that wait for room.
+func (s store) waiting(ctx context.Context) (int, error) {
+	return s.count(ctx, "status = 'waiting'")
+}
+
+// sentSince counts what the project sent after since.
+func (s store) sentSince(ctx context.Context, since time.Time) (int, error) {
+	return s.count(ctx, "sent_at > $1", since)
 }
 
 // sentTo counts one email sent to one address after since.
 func (s store) sentTo(ctx context.Context, since time.Time, name, recipient string) (int, error) {
+	return s.count(ctx, "sent_at > $1 and email = $2 and lower(recipient) = lower($3)", since, name, recipient)
+}
+
+func (s store) count(ctx context.Context, where string, args ...any) (int, error) {
 	var n int
-	err := s.pool.QueryRow(ctx, `select count(*) from email.deliveries
-		where sent_at > $1 and email = $2 and lower(recipient) = lower($3)`, since, name, recipient).Scan(&n)
-	if err != nil {
+	if err := s.pool.QueryRow(ctx, "select count(*) from email.deliveries where "+where, args...).Scan(&n); err != nil {
 		return 0, fmt.Errorf("emailoutbox: count: %w", err)
 	}
 	return n, nil

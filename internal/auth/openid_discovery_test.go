@@ -52,15 +52,13 @@ func TestBuildOpenIDConfiguration(t *testing.T) {
 	require.Equal(t, "https://issuer.example.com/oauth/authorize", got.AuthorizationEndpoint)
 }
 
-func TestDiscoveryAdvertisesMCPScopes(t *testing.T) {
+func TestDiscoveryAddsTheMCPScopesItIsGiven(t *testing.T) {
 	for _, canSign := range []bool{true, false} {
-		got := discoveryScopes(canSign)
+		got := discoveryScopes(canSign, []string{models.ScopeMCPRead})
 		require.Contains(t, got, models.ScopeMCPRead)
-		require.Contains(t, got, models.ScopeMCPWrite)
-		require.Contains(t, got, models.ScopeMCPDeploy)
+		require.NotContains(t, got, models.ScopeMCPDeploy)
 	}
 	require.NotContains(t, models.SupportedOAuthScopes, models.ScopeMCPRead, "the shared list is not mutated")
-	require.NotContains(t, models.SupportedOAuthScopes, models.ScopeMCPDeploy, "the shared list is not mutated")
 }
 
 func TestDiscoveryAdvertisesClientIDMetadataDocuments(t *testing.T) {

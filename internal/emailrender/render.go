@@ -113,13 +113,13 @@ func sharedSettings(settings map[string]any) map[string]any {
 	}
 }
 
-func (r *render) add(o *output, nodes []*node, data map[string]any, m mode) {
+func (r *render) draw(o *output, nodes []*node, data map[string]any, m mode) {
 	r.fill(nodes, data, func(p piece) { r.addPiece(o, p, m) })
 }
 
 func (r *render) addText(nodes []*node, data map[string]any) {
 	part := output{max: builtin.limits.OutputBytes}
-	r.add(&part, nodes, data, textMode)
+	r.draw(&part, nodes, data, textMode)
 	text := trimEdges(part.out.String())
 	if text == "" {
 		return
@@ -127,7 +127,7 @@ func (r *render) addText(nodes []*node, data map[string]any) {
 	if r.body.out.Len() > 0 {
 		text = "\n\n" + text
 	}
-	r.filler.add(&r.body, text)
+	r.add(&r.body, text)
 }
 
 func (r *render) block(entry any) {
@@ -150,9 +150,9 @@ func (r *render) block(entry any) {
 	}
 	data := maps.Clone(saved)
 	maps.Copy(data, r.shared)
-	r.add(&r.html, builtin.row.before, data, htmlMode)
-	r.add(&r.html, block.html, data, htmlMode)
-	r.add(&r.html, builtin.row.after, data, htmlMode)
+	r.draw(&r.html, builtin.row.before, data, htmlMode)
+	r.draw(&r.html, block.html, data, htmlMode)
+	r.draw(&r.html, builtin.row.after, data, htmlMode)
 	r.addText(block.text, data)
 }
 
@@ -189,14 +189,14 @@ func (r *render) addBlocks(blocks []Block) error {
 func (r *render) frame(list []any, subject string) {
 	data := maps.Clone(r.shared)
 	data["subject"] = filled(subject)
-	r.add(&r.html, builtin.frame.before, data, htmlMode)
+	r.draw(&r.html, builtin.frame.before, data, htmlMode)
 	for _, entry := range list {
 		if r.err != nil {
 			return
 		}
 		r.block(entry)
 	}
-	r.add(&r.html, builtin.frame.after, r.shared, htmlMode)
+	r.draw(&r.html, builtin.frame.after, r.shared, htmlMode)
 }
 
 // Render draws the email a design describes. The design is the stored JSON: a subject, settings and
@@ -228,4 +228,29 @@ func Render(design []byte, options Options) (Email, error) {
 		return Email{}, r.err
 	}
 	return Email{Subject: subject, HTML: r.html.out.String(), Text: r.body.out.String()}, nil
+}
+
+// Check says whether a design can be published for an email that may use tags: it draws with no
+// values, so an unknown block or merge tag, or a link that cannot be used, is refused before anything
+// is sent. Render falls back to Arial for a font it does not have, and Check names it.
+func Check(design []byte, tags []string) error {
+	if _, err := Render(design, Options{Tags: tags}); err != nil {
+		return err
+	}
+	var saved struct {
+		Settings struct {
+			Font any `json:"font"`
+		} `json:"settings"`
+	}
+	if err := json.Unmarshal(design, &saved); err != nil {
+		return &Error{KindBadDesign, "design"}
+	}
+	if saved.Settings.Font == nil {
+		return nil
+	}
+	name, _ := saved.Settings.Font.(string)
+	if _, known := builtin.fonts[name]; !known {
+		return &Error{KindBadDesign, "font"}
+	}
+	return nil
 }

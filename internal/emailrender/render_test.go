@@ -162,3 +162,32 @@ func TestSharedFilesAreTheRecordedOnes(t *testing.T) {
 		}
 	}
 }
+
+func TestCheckRefusesWhatCouldNotBeSent(t *testing.T) {
+	design := func(settings, blocks string) []byte {
+		return []byte(`{"subject":"Hi {{name}}","settings":` + settings + `,"blocks":[` + blocks + `]}`)
+	}
+	const fine = `{"type":"button","data":{"label":"Open {{name}}","link":"https://shop.test/o/{{id}}"}}`
+	for _, c := range []struct {
+		name             string
+		settings, blocks string
+		kind             Kind
+		detail           string
+	}{
+		{"a good design", `{"font":"georgia"}`, fine, "", ""},
+		{"no font", `{}`, fine, "", ""},
+		{"an unknown font", `{"font":"helvetica"}`, fine, KindBadDesign, "font"},
+		{"an unknown block", `{}`, `{"type":"video","data":{}}`, KindUnknownBlock, "video"},
+		{"a merge tag the email may not use", `{}`, `{"type":"text","data":{"text":"{{secret}}"}}`, KindUnknownMergeTag, "secret"},
+		{"a button with no link", `{}`, `{"type":"button","data":{"label":"Open"}}`, KindBadLink, ""},
+	} {
+		err := Check(design(c.settings, c.blocks), []string{"id", "name"})
+		var refused *Error
+		switch {
+		case c.kind == "" && err != nil:
+			t.Errorf("%s: %v", c.name, err)
+		case c.kind != "" && (!errors.As(err, &refused) || refused.Kind != c.kind || refused.Detail != c.detail):
+			t.Errorf("%s: %v, want %s: %s", c.name, err, c.kind, c.detail)
+		}
+	}
+}

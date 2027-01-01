@@ -133,7 +133,6 @@ var (
 	colorValue = regexp.MustCompile(`^#[0-9a-fA-F]{6}$`)
 	alignValue = regexp.MustCompile(`^(left|center|right)$`)
 	sizeValue  = regexp.MustCompile(`^[0-9]{1,4}$`)
-	editorMark = regexp.MustCompile(` data-supatype-[a-z-]+="[^"]*"`)
 )
 
 func argument(args []string, at int, fallback string) string {
@@ -200,7 +199,7 @@ func (f *filler) fill(nodes []*node, data map[string]any, emit func(piece)) {
 		}
 		switch n.kind {
 		case literalNode:
-			emit(piece{readyPiece, editorMark.ReplaceAllLiteralString(n.text, "")})
+			emit(piece{readyPiece, n.text})
 		case placeNode:
 			emit(f.place(n, data))
 		case ifNode:

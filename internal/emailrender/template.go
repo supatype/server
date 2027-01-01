@@ -37,6 +37,8 @@ type parser struct {
 }
 
 var (
+	// editorMark is what only an editor reads, so a template here drops it once, when it is parsed.
+	editorMark   = regexp.MustCompile(` data-supatype-[a-z-]+="[^"]*"`)
 	fieldPattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 	filterNames  = []string{"text", "lines", "url", "image", "color", "align", "size"}
 	arguments    = map[string][]*regexp.Regexp{
@@ -157,7 +159,7 @@ func (p *parser) literal(text string) error {
 	if strings.Contains(text, "}}") {
 		return refuse("}} without {{")
 	}
-	if text != "" {
+	if text = editorMark.ReplaceAllLiteralString(text, ""); text != "" {
 		p.add(&node{kind: literalNode, text: text})
 	}
 	return nil

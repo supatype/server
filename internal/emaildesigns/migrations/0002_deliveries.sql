@@ -13,7 +13,7 @@ create table email.deliveries (
   details         jsonb not null,
   recipient       text,
   status          text not null default 'pending'
-    check (status in ('pending', 'sending', 'retrying', 'sent', 'failed', 'held', 'recorded')),
+    check (status in ('pending', 'sending', 'retrying', 'waiting', 'sent', 'failed', 'held', 'recorded')),
   -- A person asked for this one, so the limits no longer apply to it.
   approved        boolean not null default false,
   design_version  integer,
@@ -33,7 +33,7 @@ create table email.deliveries (
   reason          text
 );
 create index deliveries_due on email.deliveries (seq)
-  where status in ('pending', 'sending', 'retrying');
+  where status in ('pending', 'sending', 'retrying', 'waiting');
 create index deliveries_by_email on email.deliveries (email, seq desc);
 create index deliveries_sent on email.deliveries (sent_at) where sent_at is not null;
 create index deliveries_sent_to on email.deliveries (email, lower(recipient), sent_at) where sent_at is not null;

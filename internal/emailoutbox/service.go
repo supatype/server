@@ -172,7 +172,11 @@ func (s *Service) Step(ctx context.Context) error {
 	if err := s.prune(ctx, st); err != nil {
 		return err
 	}
-	due, err := st.due(ctx, s.now(), batch)
+	full, err := s.hourIsFull(ctx, st)
+	if err != nil {
+		return err
+	}
+	due, err := st.due(ctx, s.now(), batch, full)
 	if err != nil {
 		return err
 	}
@@ -209,12 +213,18 @@ func (s *Service) handle(ctx context.Context, st store, e *Email) error {
 	if account.Off != "" {
 		return s.record(ctx, st, e, account.Off)
 	}
-	why, err := s.overLimit(ctx, st, e)
-	if err != nil {
-		return err
-	}
-	if why != "" {
-		return st.finish(ctx, e, ending{status: StatusHeld, reason: why, finished: s.now()})
+	// An email already tried, or that a person asked for, is past the limits.
+	if !e.approved && e.cycleAttempts == 0 {
+		why, err := s.overDay(ctx, st, e)
+		if err != nil {
+			return err
+		}
+		if why != "" {
+			return st.finish(ctx, e, ending{status: StatusHeld, reason: why, finished: s.now()})
+		}
+		if full, err := s.hourIsFull(ctx, st); err != nil || full {
+			return err
+		}
 	}
 	return s.attempt(ctx, st, e, account.Sender)
 }
@@ -231,28 +241,63 @@ func (s *Service) record(ctx context.Context, st store, e *Email, off string) er
 	return st.finish(ctx, e, ending{status: StatusRecorded, reason: off, finished: s.now()})
 }
 
-// overLimit says which limit stops an email, or "". An email already tried, or that a person asked
-// for, is past them.
-func (s *Service) overLimit(ctx context.Context, st store, e *Email) (string, error) {
-	if e.approved || e.cycleAttempts > 0 {
-		return "", nil
+// overDay says that an address already got an email as often as it may in a day, or "".
+func (s *Service) overDay(ctx context.Context, st store, e *Email) (string, error) {
+	_, decl, declared := s.deps.Manifest().EmailNamed(e.Name)
+	limit := decl.PerAddressPerDay
+	if limit <= 0 && decl.To.Env == "" {
+		limit = ToOnePersonPerDay
 	}
-	_, decl, _ := s.deps.Manifest().EmailNamed(e.Name)
-	if decl.To.Column != "" && e.Recipient != nil {
-		n, err := st.sentTo(ctx, s.now().Add(-24*time.Hour), e.Name, *e.Recipient)
-		if err != nil {
-			return "", err
-		}
-		if n >= ToOnePersonPerDay {
-			return fmt.Sprintf("this address already got this email %d times in a day", n), nil
-		}
+	to, refused := s.address(decl, e)
+	if !declared || refused != "" || limit <= 0 {
+		return "", nil // An email with no address is refused, with its reason, when it is drawn.
 	}
-	perHour := s.perHour()
-	n, err := st.sentSince(ctx, s.now().Add(-time.Hour))
-	if err != nil || perHour <= 0 || n < perHour {
+	n, err := st.sentTo(ctx, s.now().Add(-24*time.Hour), e.Name, to)
+	if err != nil || n < limit {
 		return "", err
 	}
-	return fmt.Sprintf("the project already sent %d emails in an hour, and its limit is %d", n, perHour), nil
+	return fmt.Sprintf("this address already got this email as often as it may in a day, which is %d", limit), nil
+}
+
+// hourIsFull says whether the project is at its hourly limit. If so, every email not tried yet is
+// marked as waiting.
+func (s *Service) hourIsFull(ctx context.Context, st store) (bool, error) {
+	if s.currentAccount().Off != "" {
+		return false, nil // Nothing is sent, so nothing waits for room.
+	}
+	limit := s.perHour()
+	room, err := s.roomAt(ctx, st, limit)
+	if err != nil || room == nil {
+		return false, err
+	}
+	return true, st.wait(ctx, fmt.Sprintf("the project reached its limit of %d emails an hour. This one goes out by itself when there is room", limit))
+}
+
+// roomAt is when a project at its hourly limit can send again, or nil when it can now.
+func (s *Service) roomAt(ctx context.Context, st store, limit int) (*time.Time, error) {
+	if limit <= 0 {
+		return nil, nil
+	}
+	sent, err := st.nthNewestSent(ctx, s.now().Add(-time.Hour), limit)
+	if err != nil || sent == nil {
+		return nil, err
+	}
+	room := sent.Add(time.Hour)
+	return &room, nil
+}
+
+// Hour is where the project stands against its hourly limit, for a person to read.
+func (s *Service) Hour(ctx context.Context) (Hour, error) {
+	st, err := s.store()
+	if err != nil {
+		return Hour{}, err
+	}
+	hour := Hour{Limit: s.perHour()}
+	if hour.Sent, hour.Waiting, err = st.hour(ctx, s.now().Add(-time.Hour)); err != nil {
+		return Hour{}, err
+	}
+	hour.RoomAt, err = s.roomAt(ctx, st, hour.Limit)
+	return hour, err
 }
 
 func (s *Service) perHour() int {
@@ -328,17 +373,11 @@ func (s *Service) compose(ctx context.Context, e *Email) (refused string, err er
 	if !ok {
 		return "the project no longer declares this email", nil
 	}
-	if decl.To.Env != "" {
-		to, set := s.deps.Secret(decl.To.Env)
-		to = strings.TrimSpace(to)
-		if !set || to == "" {
-			return fmt.Sprintf("the variable %s, which holds the address, is not set", decl.To.Env), nil
-		}
-		e.Recipient = &to
+	to, refused := s.address(decl, e)
+	if refused != "" {
+		return refused, nil
 	}
-	if e.Recipient == nil || *e.Recipient == "" {
-		return "the record has no address", nil
-	}
+	e.Recipient = &to
 	design, err := s.deps.Designs.Live(ctx, e.Name)
 	if errors.Is(err, emaildesigns.ErrNotPublished) {
 		return err.Error(), nil
@@ -347,6 +386,22 @@ func (s *Service) compose(ctx context.Context, e *Email) (refused string, err er
 		return "", err
 	}
 	return s.draw(e, decl, design), nil
+}
+
+// address is who an email goes to: the record's own address, kept when the email was queued, or the
+// fixed one as it is set now. refused says why there is none.
+func (s *Service) address(decl proxy.ModelEmail, e *Email) (to, refused string) {
+	if decl.To.Env == "" {
+		if e.Recipient == nil || *e.Recipient == "" {
+			return "", "the record has no address"
+		}
+		return *e.Recipient, ""
+	}
+	to, set := s.deps.Secret(decl.To.Env)
+	if to = strings.TrimSpace(to); !set || to == "" {
+		return "", fmt.Sprintf("the variable %s, which holds the address, is not set", decl.To.Env)
+	}
+	return to, ""
 }
 
 func (s *Service) draw(e *Email, decl proxy.ModelEmail, design emaildesigns.Published) (refused string) {
@@ -372,8 +427,8 @@ type Filter struct {
 	Before       int64
 }
 
-// SendAgain sends a finished email once more, or a held one for the first time, because a person
-// asked. The limits do not apply to it.
+// SendAgain sends a finished email once more, or a held or waiting one for the first time, because a
+// person asked. The limits do not apply to it.
 func (s *Service) SendAgain(ctx context.Context, id string) (Email, error) {
 	st, err := s.find(id)
 	if err != nil {

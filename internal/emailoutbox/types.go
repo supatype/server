@@ -13,21 +13,26 @@ import (
 	"time"
 )
 
-// Statuses of an email. Pending, sending and retrying are still on their way, the rest are finished.
+// Statuses of an email. Pending, sending, retrying and waiting are still on their way, the rest are
+// finished.
 const (
 	StatusPending  = "pending"
 	StatusSending  = "sending"
 	StatusRetrying = "retrying"
-	StatusSent     = "sent"
-	StatusFailed   = "failed"
-	// StatusHeld is an email over a limit. A person can still send it.
+	// StatusWaiting is an email past the project's hourly limit. It goes out by itself, oldest first,
+	// as the hour frees up, and a person can send it sooner.
+	StatusWaiting = "waiting"
+	StatusSent    = "sent"
+	StatusFailed  = "failed"
+	// StatusHeld is an email its address already got too often that day. A person can still send it.
 	StatusHeld = "held"
 	// StatusRecorded is an email this server may not send, such as in a preview or in local work.
 	StatusRecorded = "recorded"
 )
 
-// ToOnePersonPerDay is how many times one email is sent to one address in a day. A public form can
-// make a record with any address, and this keeps it from filling a stranger's inbox.
+// ToOnePersonPerDay is how many times one email is sent to one address in a day when it sets no number
+// of its own. A public form can make a record with any address, and this keeps it from filling a
+// stranger's inbox. A fixed address is the owner's own choice and has no limit unless the email sets one.
 const ToOnePersonPerDay = 5
 
 // Errors the admin API answers with.
@@ -72,6 +77,17 @@ type Detail struct {
 	Text       *string   `json:"text"`
 	ProviderID *string   `json:"providerId"`
 	AttemptLog []Attempt `json:"attemptLog"`
+}
+
+// Hour is where the project stands against its hourly limit.
+type Hour struct {
+	// Limit is how many emails it may send in an hour. Zero means any number.
+	Limit int `json:"limit"`
+	Sent  int `json:"sent"`
+	// Waiting is how many emails go out by themselves once there is room.
+	Waiting int `json:"waiting"`
+	// RoomAt is when the next one can go, and nil while there is room now.
+	RoomAt *time.Time `json:"roomAt"`
 }
 
 // Attempt is one try at sending one email.

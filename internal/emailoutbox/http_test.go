@@ -62,15 +62,18 @@ func TestTheAdminAPISaysWhatIsWrong(t *testing.T) {
 	assert.Equal(t, http.StatusNotFound, r.call("GET", unknown, nil))
 	assert.Equal(t, http.StatusNotFound, r.call("POST", unknown+"/send", nil))
 	assert.Equal(t, http.StatusNotFound, r.call("GET", "/nonsense", nil))
+	var hour struct{ Hour Hour }
+	require.Equal(t, http.StatusOK, r.call("GET", "/hour", &hour))
+	assert.Equal(t, Hour{Limit: 100}, hour.Hour)
 	r.designs.off = emaildesigns.ErrOff
-	for _, call := range [][2]string{{"GET", "/"}, {"GET", unknown}, {"POST", unknown + "/send"}} {
+	for _, call := range [][2]string{{"GET", "/"}, {"GET", "/hour"}, {"GET", unknown}, {"POST", unknown + "/send"}} {
 		assert.Equal(t, http.StatusServiceUnavailable, r.call(call[0], call[1], nil))
 	}
 	r.designs.off = nil
 	_, err := r.pool.Exec(context.Background(), "drop table email.delivery_attempts, email.deliveries")
 	require.NoError(t, err)
 	var body struct{ Error string }
-	for _, call := range [][2]string{{"GET", "/"}, {"GET", unknown}, {"POST", unknown + "/send"}} {
+	for _, call := range [][2]string{{"GET", "/"}, {"GET", "/hour"}, {"GET", unknown}, {"POST", unknown + "/send"}} {
 		assert.Equal(t, http.StatusInternalServerError, r.call(call[0], call[1], &body))
 		assert.Equal(t, "could not read or change the sent emails", body.Error)
 	}

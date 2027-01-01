@@ -182,7 +182,7 @@ func TestOneAddressGetsAnEmailFiveTimesADay(t *testing.T) {
 		if e.Status == StatusHeld {
 			held++
 			assert.Equal(t, "thanks", e.Name, "the owner chose the fixed address, so it has no such limit")
-			assert.Equal(t, "this address already got this email 5 times in a day", *e.Reason)
+			assert.Equal(t, "this address already got this email as often as it may in a day, which is 5", *e.Reason)
 		}
 	}
 	assert.Equal(t, 2, held)
@@ -195,21 +195,105 @@ func TestOneAddressGetsAnEmailFiveTimesADay(t *testing.T) {
 	assert.Equal(t, StatusSent, r.emails()[12].Status, "a person may send a held email")
 }
 
-func TestTheHourlyLimitHoldsTheRest(t *testing.T) {
+func TestAnEmailMaySetItsOwnDailyNumber(t *testing.T) {
 	r := newRig(t)
-	r.manifest.Limits = &proxy.RouteLimits{EmailsPerHour: 2}
-	for i := range 3 {
-		r.create("orders", fmt.Sprintf(`{"id":%d}`, i))
+	for table, name := range map[string]string{"bookings": "thanks", "orders": "newOrder"} {
+		email := r.manifest.Emails[table][name]
+		email.PerAddressPerDay = 1
+		r.manifest.Emails[table][name] = email
+	}
+	for range 2 {
+		r.create("bookings", ada)
+		r.create("orders", ada)
 	}
 	r.step()
-	require.Len(t, r.account.sent, 2)
-	assert.Equal(t, StatusHeld, r.emails()[2].Status)
-	assert.Equal(t, "the project already sent 2 emails in an hour, and its limit is 2", *r.emails()[2].Reason)
-	r.now = r.now.Add(time.Hour)
-	r.create("orders", `{"id":9}`)
+	all := r.emails()
+	assert.Equal(t, []string{StatusSent, StatusSent, StatusHeld, StatusHeld},
+		[]string{all[0].Status, all[1].Status, all[2].Status, all[3].Status}, "a fixed address has a limit once its email sets one")
+
+	r.now = r.now.Add(24 * time.Hour)
+	r.create("bookings", ada)
 	r.step()
-	assert.Len(t, r.account.sent, 3)
+	assert.Equal(t, StatusSent, r.emails()[4].Status, "a day later there is room again")
 }
+
+func (r *rig) statuses() []string {
+	out := []string{}
+	for _, e := range r.emails() {
+		out = append(out, e.Status)
+	}
+	return out
+}
+
+func TestEmailsPastTheHourlyLimitGoOutAsTheHourFreesUp(t *testing.T) {
+	r := newRig(t)
+	r.manifest.Limits = &proxy.RouteLimits{EmailsPerHour: 2}
+	start := r.now
+	r.create("orders", `{"id":1}`)
+	r.step()
+	r.now = start.Add(10 * time.Minute)
+	for id := 2; id <= 5; id++ {
+		r.create("orders", fmt.Sprintf(`{"id":%d}`, id))
+	}
+	r.step()
+	assert.Equal(t, []string{StatusSent, StatusSent, StatusWaiting, StatusWaiting, StatusWaiting}, r.statuses())
+	waiting := r.emails()[2]
+	assert.Equal(t, "the project reached its limit of 2 emails an hour. This one goes out by itself when there is room", *waiting.Reason)
+	assert.Nil(t, waiting.FinishedAt)
+
+	hour, err := r.svc.Hour(context.Background())
+	require.NoError(t, err)
+	assert.Equal(t, Hour{Limit: 2, Sent: 2, Waiting: 3, RoomAt: ptr(start.Add(time.Hour))}, hour)
+
+	r.now = start.Add(time.Hour - time.Second)
+	r.step()
+	require.Len(t, r.account.sent, 2, "no room yet")
+	r.now = start.Add(time.Hour)
+	r.create("orders", `{"id":6}`)
+	r.step()
+	assert.Equal(t, []string{StatusSent, StatusSent, StatusSent, StatusWaiting, StatusWaiting, StatusWaiting}, r.statuses(), "the oldest goes first")
+	assert.Nil(t, r.emails()[2].Reason)
+
+	r.manifest.Limits = &proxy.RouteLimits{EmailsPerHour: 50}
+	r.step()
+	assert.Len(t, r.account.sent, 6, "a higher limit lets the rest go at once")
+	hour, err = r.svc.Hour(context.Background())
+	require.NoError(t, err)
+	assert.Equal(t, Hour{Limit: 50, Sent: 5}, hour)
+}
+
+func TestTheHourlyLimitDoesNotStopARetryOrAPerson(t *testing.T) {
+	r := newRig(t)
+	r.manifest.Limits = &proxy.RouteLimits{EmailsPerHour: 1}
+	r.account.answers = []mailsend.Result{busy}
+	for id := 1; id <= 4; id++ {
+		r.create("orders", fmt.Sprintf(`{"id":%d}`, id))
+	}
+	r.step()
+	require.Equal(t, []string{StatusRetrying, StatusSent, StatusWaiting, StatusWaiting}, r.statuses())
+	_, err := r.svc.SendAgain(context.Background(), r.emails()[3].ID)
+	require.NoError(t, err)
+	r.now = r.now.Add(30 * time.Second)
+	r.step()
+	assert.Equal(t, []string{StatusSent, StatusSent, StatusWaiting, StatusSent}, r.statuses())
+
+	r.svc.UseAccount(Account{Off: "off"})
+	r.step()
+	assert.Equal(t, StatusRecorded, r.emails()[2].Status, "nothing waits for room on a server that sends nothing")
+}
+
+func TestNoHourlyLimitMeansAnyNumber(t *testing.T) {
+	r := newRig(t)
+	r.svc.deps.PerHour = 0
+	r.create("orders", ada)
+	r.step()
+	assert.Len(t, r.account.sent, 1)
+	hour, err := r.svc.Hour(context.Background())
+	require.NoError(t, err)
+	assert.Equal(t, Hour{Sent: 1}, hour)
+}
+
+func ptr[T any](v T) *T { return &v }
 
 func TestAServerThatMayNotSendRecordsTheEmail(t *testing.T) {
 	r := newRig(t)

@@ -19,13 +19,15 @@ const (
 // Handler is the admin API of sent emails, mounted at /admin/v1/emails/deliveries:
 //
 //	GET  /                 history, newest first (?email= &status= &limit= &before=)
+//	GET  /hour             what was sent this hour, the limit, and what waits for room
 //	GET  /{id}             one email with what was written in it and every attempt
-//	POST /{id}/send        send it again, or send one that was held
+//	POST /{id}/send        send it again, or send one that was held or waits
 //
 // It checks no credential: the gateway wraps it in the service-role check, as it does the designs'.
 func (s *Service) Handler() http.Handler {
 	r := chi.NewRouter()
 	r.Get("/", s.answer("deliveries", s.serveList))
+	r.Get("/hour", s.answer("hour", func(r *http.Request) (any, error) { return s.Hour(r.Context()) }))
 	r.Get("/{id}", s.answer("delivery", func(r *http.Request) (any, error) {
 		return s.Get(r.Context(), chi.URLParam(r, "id"))
 	}))

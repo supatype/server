@@ -78,18 +78,33 @@ func (s store) insert(ctx context.Context, seeds []seed, now time.Time) error {
 	return nil
 }
 
-// due is the emails ready for an attempt, oldest first. One left at sending belongs to a server that
-// stopped, because only the leader sends and it finishes one before the next.
-func (s store) due(ctx context.Context, now time.Time, limit int) ([]Email, error) {
-	return s.list(ctx, `where status in ('pending', 'sending', 'retrying')
+// due is the emails ready for an attempt, oldest first. While the hour is full, the waiting ones are
+// not. One left at sending belongs to a server that stopped, because only the leader sends and it
+// finishes one before the next.
+func (s store) due(ctx context.Context, now time.Time, limit int, full bool) ([]Email, error) {
+	statuses := `('pending', 'sending', 'retrying', 'waiting')`
+	if full {
+		statuses = `('pending', 'sending', 'retrying')`
+	}
+	return s.list(ctx, `where status in `+statuses+`
 		and (next_attempt_at is null or next_attempt_at <= $1) order by seq limit $2`, now, limit)
+}
+
+// wait marks every new email as waiting for the hour to free up.
+func (s store) wait(ctx context.Context, reason string) error {
+	_, err := s.pool.Exec(ctx, `update email.deliveries set status = 'waiting', reason = $1
+		where status = 'pending' and not approved`, reason)
+	if err != nil {
+		return fmt.Errorf("emailoutbox: wait: %w", err)
+	}
+	return nil
 }
 
 // claim counts an attempt and marks the email as being sent.
 func (s store) claim(ctx context.Context, e *Email, now time.Time) error {
 	err := s.pool.QueryRow(ctx, `update email.deliveries set status = 'sending', attempts = attempts + 1,
 			cycle_attempts = cycle_attempts + 1, next_attempt_at = null, last_attempt_at = $2
-		where id = $1 and status in ('pending', 'sending', 'retrying')
+		where id = $1 and status in ('pending', 'sending', 'retrying', 'waiting')
 		returning attempts, cycle_attempts`, e.ID, now).Scan(&e.Attempts, &e.cycleAttempts)
 	if err != nil {
 		return fmt.Errorf("emailoutbox: claim: %w", err)
@@ -154,19 +169,37 @@ func (s store) finish(ctx context.Context, e *Email, end ending) error {
 	})
 }
 
-// sentSince counts what the project sent after since.
-func (s store) sentSince(ctx context.Context, since time.Time) (int, error) {
-	return s.count(ctx, "sent_at > $1", since)
+// nthNewestSent is when the nth newest email since then was sent, or nil when fewer were.
+func (s store) nthNewestSent(ctx context.Context, since time.Time, n int) (*time.Time, error) {
+	var at time.Time
+	err := s.pool.QueryRow(ctx, `select sent_at from email.deliveries where sent_at > $1
+		order by sent_at desc offset $2 limit 1`, since, n-1).Scan(&at)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("emailoutbox: read the hour: %w", err)
+	}
+	at = at.UTC()
+	return &at, nil
+}
+
+// hour counts what the project sent after since, and what waits for room now.
+func (s store) hour(ctx context.Context, since time.Time) (sent, waiting int, err error) {
+	err = s.pool.QueryRow(ctx, `select (select count(*) from email.deliveries where sent_at > $1),
+		(select count(*) from email.deliveries where status = 'waiting')`, since).Scan(&sent, &waiting)
+	if err != nil {
+		err = fmt.Errorf("emailoutbox: count the hour: %w", err)
+	}
+	return sent, waiting, err
 }
 
 // sentTo counts one email sent to one address after since.
 func (s store) sentTo(ctx context.Context, since time.Time, name, recipient string) (int, error) {
-	return s.count(ctx, "sent_at > $1 and email = $2 and lower(recipient) = lower($3)", since, name, recipient)
-}
-
-func (s store) count(ctx context.Context, where string, args ...any) (int, error) {
 	var n int
-	if err := s.pool.QueryRow(ctx, "select count(*) from email.deliveries where "+where, args...).Scan(&n); err != nil {
+	err := s.pool.QueryRow(ctx, `select count(*) from email.deliveries
+		where sent_at > $1 and email = $2 and lower(recipient) = lower($3)`, since, name, recipient).Scan(&n)
+	if err != nil {
 		return 0, fmt.Errorf("emailoutbox: count: %w", err)
 	}
 	return n, nil

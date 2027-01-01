@@ -354,3 +354,21 @@ func TestTenantConfigCarriesWebhooks(t *testing.T) {
 		t.Fatalf("an unrelated tenant config changed the webhooks: %+v", base.Webhooks)
 	}
 }
+
+// A project's declared emails arrive the same way, replaced wholesale and copied.
+func TestTenantConfigCarriesEmails(t *testing.T) {
+	base := &proxy.RouteManifest{Emails: proxy.Emails{"drafts": {"old": {Model: "Draft"}}}}
+	tc := &TenantConfig{Emails: proxy.Emails{"posts": {"published": {Model: "Post", Events: []string{"create"}}}}}
+	tc.mergeRoutingInto(base)
+	if _, stale := base.Emails["drafts"]; stale || base.Emails["posts"]["published"].Model != "Post" {
+		t.Fatalf("emails were not replaced: %+v", base.Emails)
+	}
+	tc.Emails["posts"]["published"].Events[0] = "update"
+	if base.Emails["posts"]["published"].Events[0] != "create" {
+		t.Fatal("the manifest shares the tenant config's email events")
+	}
+	(&TenantConfig{Schema: "public"}).mergeRoutingInto(base)
+	if len(base.Emails) != 1 {
+		t.Fatalf("an unrelated tenant config changed the emails: %+v", base.Emails)
+	}
+}

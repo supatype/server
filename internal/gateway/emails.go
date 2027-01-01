@@ -1,0 +1,40 @@
+package gateway
+
+import (
+	"net/http"
+
+	"github.com/supatype/server/internal/config"
+	"github.com/supatype/server/internal/emaildesigns"
+	"github.com/supatype/server/internal/functions"
+	"github.com/supatype/server/internal/proxy"
+)
+
+// WithEmails gives the gateway the email design service the bootstrap built, so its admin routes are
+// mounted at /admin/v1/emails.
+func WithEmails(s *emaildesigns.Service) DepsOption {
+	return func(d *Deps) { d.Emails = s }
+}
+
+// emailsAdminRoute is the email designs' admin API, beside the webhooks one and judged the same way:
+// the service-role key, which Studio's proxy presents for an admin.
+func emailsAdminRoute() Route {
+	return Route{
+		Pattern: "/admin/v1/emails",
+		Verb:    MountAll,
+		When:    func(d *Deps) bool { return d.Emails != nil },
+		Build: func(d *Deps) http.Handler {
+			return functions.RequireServiceRoleMiddleware(d.Config)(d.Emails.Handler())
+		},
+		Log: "mux: email designs admin API mounted at /admin/v1/emails",
+	}
+}
+
+// newEmailsService builds the email design service for this process. The shared multi-tenant gateway
+// has no tenant database, so there it stays off.
+func newEmailsService(cfg *config.Config, manifest func() *proxy.RouteManifest, perTenant bool) *emaildesigns.Service {
+	dsn := cfg.SQLDSN()
+	if perTenant {
+		dsn = ""
+	}
+	return emaildesigns.New(emaildesigns.Deps{Manifest: orEmptyManifest(manifest), DSN: dsn})
+}

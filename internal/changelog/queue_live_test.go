@@ -634,3 +634,33 @@ func TestLiveTheNewestSaveIsTheLastOfItsTransaction(t *testing.T) {
 		t.Fatalf("lanes %+v, %v", lanes, err)
 	}
 }
+
+// Two replicas can overlap for a moment when the reader lock moves, and finish the same call.
+func TestLiveACallFinishedTwiceDoesNotSetTheSaveBack(t *testing.T) {
+	q, ctx := liveQueue(t), context.Background()
+	save, run := liveSave("0/10:a", 3)
+	if err := q.Put(ctx, save, run); err != nil {
+		t.Fatal(err)
+	}
+	first := nextCall(t, q, save.lane)
+	tx, err := q.db.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	other := NewPGQueue(tx)
+	for range 2 {
+		if err := other.Done(ctx, nextCall(t, other, save.lane), 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	late := make(chan error, 1)
+	go func() { late <- q.Done(ctx, first, 0) }()
+	time.Sleep(300 * time.Millisecond)
+	if err := errors.Join(tx.Commit(ctx), <-late); err != nil {
+		t.Fatal(err)
+	}
+	if c := nextCall(t, q, save.lane); c.part != 2 || c.unreadable != nil {
+		t.Fatalf("the save was set back: part %d, %v", c.part, c.unreadable)
+	}
+}

@@ -15,8 +15,10 @@ const chunkBytes = 32 << 10
 
 // packedHead is the line a packed call begins with: what it needs besides its body and its save.
 type packedHead struct {
-	DeliveryID string          `json:"deliveryId"`
-	RowKeys    json.RawMessage `json:"rowKeys,omitempty"`
+	DeliveryID string `json:"deliveryId"`
+	// Function is the one the call is for. Its save can be in the lane of another, to be sent after it.
+	Function string          `json:"function,omitempty"`
+	RowKeys  json.RawMessage `json:"rowKeys,omitempty"`
 }
 
 // packer compresses calls, one at a time, keeping its buffers between them.
@@ -28,7 +30,7 @@ type packer struct {
 // pack is a call as it is stored: its head, a newline and its body, compressed. The result is good
 // until the next call is packed.
 func (p *packer) pack(d Delivery) ([]byte, error) {
-	head, err := json.Marshal(packedHead{DeliveryID: d.DeliveryID, RowKeys: d.RowKeys})
+	head, err := json.Marshal(packedHead{DeliveryID: d.DeliveryID, Function: d.Function, RowKeys: d.RowKeys})
 	if err != nil {
 		return nil, err
 	}
@@ -72,6 +74,9 @@ func unpack(stored []byte, d *Delivery) error {
 		return fmt.Errorf("unpacking a queued call: %w", err)
 	}
 	d.DeliveryID, d.RowKeys, d.Body = head.DeliveryID, head.RowKeys, body
+	if head.Function != "" {
+		d.Function = head.Function
+	}
 	return nil
 }
 

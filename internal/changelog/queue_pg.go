@@ -198,7 +198,7 @@ const finishPart = `with save as (
 	update ` + hookSavesTable + ` set next_part = $2 + 1, missed = $3,
 		stored_bytes = stored_bytes - (select coalesce(sum(size), 0) from gone),
 		finished_at = case when $2 + 1 >= parts then now() end
-	where id in (select id from save)`
+	where id in (select id from save) and next_part = $2`
 
 // Done implements QueueStore.
 func (p *PGQueue) Done(ctx context.Context, c *queuedCall, missed int) error {

@@ -523,31 +523,32 @@ func (q *queue) route(ctx context.Context, owed []*series) ([]orderedCalls, erro
 	q.ready(ctx)
 	r := &routing{queue: q, direct: make([]orderedCalls, 0, len(owed)), held: map[table]bool{}}
 	for _, s := range owed {
-		if q.ready(ctx) && q.dealtWith(s) {
-			continue
-		}
-		queued, err := r.putOrWait(ctx, s)
+		done, err := r.putOrWait(ctx, s)
 		if err != nil {
 			return nil, err
 		}
-		if !queued {
+		if !done {
 			r.direct, r.held[s.table()] = append(r.direct, s), true
 		}
 	}
 	return r.direct, nil
 }
 
-// putOrWait stores a save that is large, or behind one that is still being sent. Any other, and one there
-// is no room for, is the caller's to send. While the queue cannot be used the save waits for the lane to
-// empty, or for the queue to work again.
-func (r *routing) putOrWait(ctx context.Context, s *series) (queued bool, err error) {
+// putOrWait stores a save that is large, or behind one that is still being sent, and reports whether
+// there is nothing more to do for it. Any other, and one there is no room for, is the caller's to send.
+// While the queue cannot be used the save waits for the lane to empty, or for the queue to work again.
+func (r *routing) putOrWait(ctx context.Context, s *series) (done bool, err error) {
 	for {
-		if r.ready(ctx) && (s.count() > directCalls || r.mustWait(s)) {
+		ready := r.ready(ctx)
+		if ready && r.dealtWith(s) {
+			return true, nil
+		}
+		if ready && (s.count() > directCalls || r.mustWait(s)) {
 			if err := r.sendAhead(ctx, s); err != nil {
 				return false, err
 			}
-			if queued, err = r.put(ctx, s); queued || err != nil {
-				return queued, err
+			if done, err = r.put(ctx, s); done || err != nil {
+				return done, err
 			}
 			if r.loaded {
 				return false, r.waitIdle(ctx, s)

@@ -686,3 +686,19 @@ func TestAWaitEndsWhenTheQueueWorksAgain(t *testing.T) {
 		t.Fatalf("%v left to send, %d stored", left, len(m.saves))
 	}
 }
+
+// A save behind one of another function is still for its own, whatever the hooks are by the time it goes.
+func TestACallKeepsItsOwnFunctionInAnotherLane(t *testing.T) {
+	var p packer
+	stored, err := p.pack(Delivery{DeliveryID: "a", Function: "on-delete", Body: []byte("{}")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := Delivery{Table: "posts", Event: modelhooks.EventAfterDelete, Function: "on-change"}
+	if err := unpack(stored, &c); err != nil {
+		t.Fatal(err)
+	}
+	if got := asConfigured(hooksOf("on-change", "on-delete").hooks, c).Function; got != "on-delete" {
+		t.Fatalf("sent to %s", got)
+	}
+}

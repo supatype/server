@@ -35,10 +35,20 @@ func (c *classification[T]) get(
 	resources *data.Resources,
 	derive func(ast []byte) (T, error),
 ) (T, bool) {
+	return c.getWithin(ctx, resources, c.ttl, derive)
+}
+
+// getWithin is get for a caller that needs an answer no older than maxAge.
+func (c *classification[T]) getWithin(
+	ctx context.Context,
+	resources *data.Resources,
+	maxAge time.Duration,
+	derive func(ast []byte) (T, error),
+) (T, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	if c.loaded && time.Since(c.loadedAt) < c.ttl {
+	if c.loaded && time.Since(c.loadedAt) < maxAge {
 		return c.value, true
 	}
 

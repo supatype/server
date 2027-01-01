@@ -123,6 +123,10 @@ func (h *hookHandler) serveCreate(w http.ResponseWriter, req *http.Request, kind
 func (h *hookHandler) beforeCreate(
 	w http.ResponseWriter, req *http.Request, target Target, args createArgs, body []byte, many bool, log *logrus.Entry, depth int,
 ) ([]byte, bool) {
+	if refusal := h.opts.refused(req, target); refusal != nil {
+		refusal.write(w)
+		return nil, false
+	}
 	// Validators run first, as for a REST write: they judge what arrived, not what a hook made of it.
 	if len(target.Validators) > 0 && !runValidators(w, req, target, args.data, h.opts, log, depth) {
 		return nil, false

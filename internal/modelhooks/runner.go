@@ -83,6 +83,9 @@ func (r *Runner) Before(req *http.Request, t Target, body []byte, filter string,
 // Field validators run first. A hook may rewrite the body, and a validator that ran afterwards would
 // be judging values the author never sent, while one that runs first judges exactly what arrived.
 func beforeChecks(req *http.Request, target Target, body []byte, filter string, opts Options, log *logrus.Entry, depth int) ([]byte, *Refusal) {
+	if refusal := opts.refused(req, target); refusal != nil {
+		return nil, refusal
+	}
 	if len(target.Validators) > 0 {
 		if refusal := validateFields(req, target, body, opts, log, depth); refusal != nil {
 			return nil, refusal

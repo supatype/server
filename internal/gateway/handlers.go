@@ -578,6 +578,7 @@ func newHookOptions(d *Deps) modelhooks.Options {
 		AfterRows:    newAfterRows(d),
 		BeforeCalled: noteBeforeHook,
 		Admit:        admitBody,
+		Refuse:       refuseHookedWrite(d),
 		Drafts: modelhooks.NewPostgRESTDrafts(
 			func(req *http.Request) string { return PostgRESTUpstream(d.ManifestFor(req), d.Config) },
 			d.RestSchema,

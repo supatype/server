@@ -67,12 +67,16 @@ func FromConfig(cfg *conf.GlobalConfiguration, ownAccount bool) Sender {
 	if !ownAccount || cfg.Mailer.WordingLocked {
 		return checked{unavailable{}}
 	}
+	return checked{account(cfg)}
+}
+
+func account(cfg *conf.GlobalConfiguration) Sender {
 	switch cfg.Mailer.MailerProvider {
 	case "console":
 		if cfg.IsDevMode() {
-			return checked{console{}}
+			return console{}
 		}
-		return checked{unavailable{}}
+		return unavailable{}
 	case "resend":
 		return resendFromConfig(cfg)
 	case "ses":

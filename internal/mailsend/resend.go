@@ -31,15 +31,15 @@ type resendAnswer struct {
 
 func resendFromConfig(cfg *conf.GlobalConfiguration) Sender {
 	if cfg.Mailer.ResendAPIKey == "" || cfg.Mailer.ResendFrom == "" {
-		return checked{unavailable{}}
+		return unavailable{}
 	}
-	return checked{&resendSender{
+	return &resendSender{
 		endpoint: resendclient.Endpoint,
 		apiKey:   cfg.Mailer.ResendAPIKey,
 		from:     cfg.Mailer.ResendFrom,
 		// A redirect is an answer, not somewhere to send the key.
 		client: &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
-	}}
+	}
 }
 
 func (s *resendSender) Send(ctx context.Context, m Message) Result {

@@ -34,18 +34,18 @@ func sesFromConfig(cfg *conf.GlobalConfiguration) Sender {
 	}
 	halfKey := (creds.AccessKeyID == "") != (creds.SecretAccessKey == "")
 	if cfg.Mailer.SESFrom == "" || halfKey {
-		return checked{unavailable{}}
+		return unavailable{}
 	}
 	client, err := sesclient.New(context.Background(), cfg.Mailer.SESFrom, creds)
 	if err != nil || !client.HasRegion() {
-		return checked{unavailable{}}
+		return unavailable{}
 	}
-	return checked{&sesSender{
+	return &sesSender{
 		client:  client,
 		secrets: []string{creds.SecretAccessKey, creds.AccessKeyID},
 		// One call is one attempt: the SDK's own retries could send the email again.
 		options: []func(*sesv2.Options){func(o *sesv2.Options) { o.RetryMaxAttempts = 1 }},
-	}}
+	}
 }
 
 func (s *sesSender) Send(ctx context.Context, m Message) Result {

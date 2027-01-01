@@ -44,7 +44,7 @@ type smtpSender struct {
 func smtpFromConfig(cfg *conf.GlobalConfiguration) Sender {
 	from, err := mail.ParseAddress(cfg.SMTP.FromAddress())
 	if cfg.SMTP.Host == "" || cfg.SMTP.Port <= 0 || err != nil {
-		return checked{unavailable{}}
+		return unavailable{}
 	}
 	s := &smtpSender{
 		host: cfg.SMTP.Host, port: cfg.SMTP.Port, user: cfg.SMTP.User, pass: cfg.SMTP.Pass,
@@ -54,7 +54,7 @@ func smtpFromConfig(cfg *conf.GlobalConfiguration) Sender {
 	if u, err := url.Parse(cfg.API.ExternalURL); err == nil {
 		s.hello = u.Hostname()
 	}
-	return checked{s}
+	return s
 }
 
 // Send classifies by the server's code: 4xx is retried and 5xx is final, as is a lost connection

@@ -11,7 +11,7 @@ import (
 
 var ctx = context.Background()
 
-func testStore(t *testing.T, check func(json.RawMessage) error, declared ...string) *Store {
+func testStore(t *testing.T, check func(string, json.RawMessage) error, declared ...string) *Store {
 	t.Helper()
 	names := map[string]bool{}
 	for _, n := range declared {
@@ -204,23 +204,18 @@ func TestAnUndeclaredNameIsReadableButNotChangeable(t *testing.T) {
 	if p, err := st.Live(ctx, "gone"); err != nil || p.Version != 1 {
 		t.Errorf("the kept design = %+v, %v", p, err)
 	}
-	states, err := st.States(ctx)
+	states, err := st.States(ctx, "")
 	if err != nil || states["gone"].DraftVersion != 1 {
 		t.Errorf("states = %+v, %v", states, err)
 	}
 }
 
-func TestTheInjectedCheckGuardsSaveAndPublish(t *testing.T) {
-	var refuse error
-	st := testStore(t, func(json.RawMessage) error { return refuse }, "confirmed")
-	save(t, st, "confirmed", 0, "fine")
-	refuse = errors.New("no such filter")
-	_, saveErr := st.SaveDraft(ctx, "confirmed", 1, design("x"), "")
-	_, publishErr := st.Publish(ctx, "confirmed", 1, "")
-	for _, err := range []error{saveErr, publishErr} {
-		if !errors.Is(err, ErrInvalidDesign) || !strings.Contains(err.Error(), "no such filter") {
-			t.Errorf("refused design = %v", err)
-		}
+func TestTheInjectedCheckGuardsPublishAndLeavesDraftsAlone(t *testing.T) {
+	st := testStore(t, func(name string, _ json.RawMessage) error { return errors.New("no such filter in " + name) }, "confirmed")
+	save(t, st, "confirmed", 0, "half finished")
+	_, err := st.Publish(ctx, "confirmed", 1, "")
+	if !errors.Is(err, ErrInvalidDesign) || !strings.Contains(err.Error(), "no such filter in confirmed") {
+		t.Errorf("refused design = %v", err)
 	}
 	if _, err := st.Live(ctx, "confirmed"); !errors.Is(err, ErrNotPublished) {
 		t.Errorf("a refused publish went live: %v", err)
@@ -251,7 +246,7 @@ func TestMigrationsRunTwiceAndOnTheGrantedLogin(t *testing.T) {
 
 func latest(t *testing.T, st *Store, name string) int {
 	t.Helper()
-	states, err := st.States(ctx)
+	states, err := st.States(ctx, name)
 	if err != nil {
 		t.Fatal(err)
 	}

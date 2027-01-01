@@ -255,7 +255,9 @@ func NewWithApp(ctx context.Context) (http.Handler, http.Handler, func(), error)
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
+		defer emails.Close()
 		emails.Run(ctx)
+		<-ctx.Done()
 	}()
 
 	var appHandler http.Handler

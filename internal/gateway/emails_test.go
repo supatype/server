@@ -1,12 +1,14 @@
 package gateway
 
 import (
+	"context"
 	"net/http"
 	"strings"
 	"testing"
 
 	"github.com/supatype/server/internal/config"
 	"github.com/supatype/server/internal/emaildesigns"
+	"github.com/supatype/server/internal/proxy"
 )
 
 func TestTheEmailsAdminAPIIsUnderAdminV1ForTheServiceRoleOnly(t *testing.T) {
@@ -33,9 +35,25 @@ func TestTheEmailsAdminAPIIsUnderAdminV1ForTheServiceRoleOnly(t *testing.T) {
 
 func TestTheEmailsServiceHasNoDatabaseOnTheSharedGateway(t *testing.T) {
 	cfg := &config.Config{DatabaseURL: "postgres://localhost:1/none"}
-	for _, perTenant := range []bool{true, false} {
-		if newEmailsService(cfg, nil, perTenant) == nil {
-			t.Fatalf("perTenant=%v built no service", perTenant)
+	declared := func() *proxy.RouteManifest {
+		return &proxy.RouteManifest{Emails: proxy.Emails{"bookings": {"confirmed": {Model: "Booking"}}}}
+	}
+	for perTenant, want := range map[bool]string{true: "no database connection", false: "they are starting"} {
+		_, err := newEmailsService(cfg, declared, perTenant).List(context.Background())
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("perTenant=%v: List = %v, want %q", perTenant, err, want)
 		}
+	}
+}
+
+func TestAnEmailMayOnlyPublishTheMergeTagsItDeclares(t *testing.T) {
+	check := emailCheck(func() *proxy.RouteManifest {
+		return &proxy.RouteManifest{Emails: proxy.Emails{"bookings": {"confirmed": {Model: "Booking", Details: map[string]string{"name": "name"}}}}}
+	})
+	if err := check("confirmed", []byte(`{"subject":"Hi {{name}}","settings":{},"blocks":[]}`)); err != nil {
+		t.Errorf("a declared detail: %v", err)
+	}
+	if err := check("confirmed", []byte(`{"subject":"Hi {{secret}}","settings":{},"blocks":[]}`)); err == nil {
+		t.Error("a detail that is not declared was let through")
 	}
 }

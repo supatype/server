@@ -20,24 +20,24 @@ const (
 
 var colourPattern = regexp.MustCompile(`^#[0-9a-fA-F]{6}$`)
 
-// The stored design. Pointers tell a missing key from an empty value.
+// The stored design. A nil field was missing or null, which an empty value is not.
 type storedDesign struct {
 	Subject  *string   `json:"subject"`
 	Settings *settings `json:"settings"`
-	Blocks   *[]*block `json:"blocks"`
+	Blocks   []*block  `json:"blocks"`
 }
 
 type settings struct {
 	Background *string `json:"background"`
-	// Font is one of the renderer's fixed list, which its own check enforces.
+	// Font is one of the renderer's fixed list, which its own check enforces when a design is published.
 	Font  *string `json:"font"`
 	Width *int    `json:"width"`
 }
 
 // block is one entry of a `Blocks<>` column: its name and its fields.
 type block struct {
-	Type string                      `json:"type"`
-	Data *map[string]json.RawMessage `json:"data"`
+	Type string                     `json:"type"`
+	Data map[string]json.RawMessage `json:"data"`
 }
 
 func invalid(format string, args ...any) error {
@@ -67,8 +67,8 @@ func checkShape(raw json.RawMessage) error {
 	if err := d.Settings.check(); err != nil {
 		return err
 	}
-	for i, b := range *d.Blocks {
-		if b == nil || b.Type == "" || b.Data == nil || *b.Data == nil {
+	for i, b := range d.Blocks {
+		if b == nil || b.Type == "" || b.Data == nil {
 			return invalid("block %d needs a type and data", i+1)
 		}
 	}

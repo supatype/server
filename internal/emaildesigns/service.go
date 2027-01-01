@@ -36,8 +36,8 @@ type Deps struct {
 	Manifest func() *proxy.RouteManifest
 	// DSN is the project database.
 	DSN string
-	// Check is the renderer's own check of a design, or nil.
-	Check func(json.RawMessage) error
+	// Check is the renderer's own check of a design before it is published, or nil.
+	Check func(name string, design json.RawMessage) error
 	// Tick is how often the manifest is read while the store is not open. Zero means one second.
 	Tick time.Duration
 	// Retry is how long to wait after the store failed to open. Zero means ten seconds.
@@ -66,7 +66,11 @@ func New(deps Deps) *Service {
 	if deps.Retry <= 0 {
 		deps.Retry = defaultRetry
 	}
-	return &Service{deps: deps, log: logrus.WithField("component", "emaildesigns"), reason: reasonStarting}
+	reason := reasonStarting
+	if deps.DSN == "" {
+		reason = reasonNoDSN
+	}
+	return &Service{deps: deps, log: logrus.WithField("component", "emaildesigns"), reason: reason}
 }
 
 func (s *Service) manifest() *proxy.RouteManifest {
@@ -103,7 +107,11 @@ func (s *Service) ready() (*Store, error) {
 }
 
 // Run waits for emails to be declared, then opens the store, trying again until it can or ctx ends.
+// With no database to open it returns at once.
 func (s *Service) Run(ctx context.Context) {
+	if s.deps.DSN == "" {
+		return
+	}
 	wait := time.Duration(0)
 	for s.opened() == nil {
 		select {
@@ -119,10 +127,6 @@ func (s *Service) Run(ctx context.Context) {
 }
 
 func (s *Service) open(ctx context.Context) bool {
-	if s.deps.DSN == "" {
-		s.off(reasonNoDSN, nil)
-		return false
-	}
 	st, err := OpenStore(ctx, s.deps.DSN, Rules{Declared: s.declared, Check: s.deps.Check})
 	switch {
 	case serverdb.IsSchemaMissing(err):
@@ -191,7 +195,7 @@ func (s *Service) List(ctx context.Context) ([]Summary, error) {
 	if err != nil {
 		return nil, err
 	}
-	states, err := st.States(ctx)
+	states, err := st.States(ctx, "")
 	if err != nil {
 		return nil, err
 	}
@@ -211,7 +215,7 @@ func (s *Service) find(ctx context.Context, name string) (*Store, Summary, error
 	if err != nil {
 		return nil, Summary{}, err
 	}
-	states, err := st.States(ctx)
+	states, err := st.States(ctx, name)
 	if err != nil {
 		return nil, Summary{}, err
 	}

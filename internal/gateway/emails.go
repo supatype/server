@@ -1,10 +1,14 @@
 package gateway
 
 import (
+	"encoding/json"
+	"maps"
 	"net/http"
+	"slices"
 
 	"github.com/supatype/server/internal/config"
 	"github.com/supatype/server/internal/emaildesigns"
+	"github.com/supatype/server/internal/emailrender"
 	"github.com/supatype/server/internal/functions"
 	"github.com/supatype/server/internal/proxy"
 )
@@ -36,5 +40,15 @@ func newEmailsService(cfg *config.Config, manifest func() *proxy.RouteManifest, 
 	if perTenant {
 		dsn = ""
 	}
-	return emaildesigns.New(emaildesigns.Deps{Manifest: orEmptyManifest(manifest), DSN: dsn})
+	held := orEmptyManifest(manifest)
+	return emaildesigns.New(emaildesigns.Deps{Manifest: held, DSN: dsn, Check: emailCheck(held)})
+}
+
+// emailCheck refuses to publish a design that could not be drawn for its email: the merge tags it may
+// use are the details the project declares.
+func emailCheck(manifest func() *proxy.RouteManifest) func(string, json.RawMessage) error {
+	return func(name string, design json.RawMessage) error {
+		_, declared, _ := manifest().EmailNamed(name)
+		return emailrender.Check(design, slices.Collect(maps.Keys(declared.Details)))
+	}
 }

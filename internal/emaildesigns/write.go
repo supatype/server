@@ -36,18 +36,24 @@ func (s *Store) Restore(ctx context.Context, name string, n int, by string) (Ver
 	})
 }
 
-// admit is every check a design passes on its way in or out to the sender.
+// admit is every check a saved design passes.
 func (s *Store) admit(name string, design json.RawMessage) error {
 	if !s.rules.Declared(name) {
 		return ErrNotDeclared
 	}
-	if err := checkShape(design); err != nil {
+	return checkShape(design)
+}
+
+// admitLive is every check a design passes before it can be sent.
+func (s *Store) admitLive(name string, design json.RawMessage) error {
+	if err := s.admit(name, design); err != nil {
 		return err
 	}
-	if s.rules.Check != nil {
-		if err := s.rules.Check(design); err != nil {
-			return invalid("%v", err)
-		}
+	if s.rules.Check == nil {
+		return nil
+	}
+	if err := s.rules.Check(name, design); err != nil {
+		return invalid("%v", err)
 	}
 	return nil
 }
@@ -145,8 +151,7 @@ func (s *Store) Publish(ctx context.Context, name string, n int, by string) (Pub
 		if err != nil {
 			return err
 		}
-		// Checked again: the renderer may refuse now what it took when this was saved.
-		if err := s.admit(name, v.Design); err != nil {
+		if err := s.admitLive(name, v.Design); err != nil {
 			return err
 		}
 		out, err = setLive(ctx, tx, name, v, by)

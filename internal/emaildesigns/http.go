@@ -192,18 +192,9 @@ func (s *Service) serveHistory(r *http.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	limit := min(queryInt(r, "limit", defaultPage), maxPage)
-	versions, err := st.History(r.Context(), name, limit, queryInt(r, "before", 0))
+	limit := min(utilities.PositiveQueryInt(r, "limit", defaultPage), maxPage)
+	versions, err := st.History(r.Context(), name, limit, utilities.PositiveQueryInt(r, "before", 0))
 	return map[string]any{"versions": versions}, err
-}
-
-// queryInt is a positive query parameter, or fallback.
-func queryInt(r *http.Request, name string, fallback int) int {
-	v, err := strconv.Atoi(r.URL.Query().Get(name))
-	if err != nil || v <= 0 {
-		return fallback
-	}
-	return v
 }
 
 func serveVersion(st *Store, r *http.Request) (any, error) {

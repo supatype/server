@@ -32,8 +32,9 @@ func Migrations() (serverdb.MigrationSet, error) {
 type Rules struct {
 	// Declared says whether the project declares an email of this name right now.
 	Declared func(name string) bool
-	// Check is the renderer's own check of a design. Nil means the shape check alone.
-	Check func(json.RawMessage) error
+	// Check is the renderer's own check of a design, made when it is published. A draft needs only the
+	// right shape, so that half finished work can be saved. Nil means the shape check alone.
+	Check func(name string, design json.RawMessage) error
 }
 
 // Store reads and writes the designs.
@@ -79,12 +80,12 @@ func (s *Store) Live(ctx context.Context, name string) (Published, error) {
 	return p, nil
 }
 
-// States is where every stored email stands, by name.
-func (s *Store) States(ctx context.Context) (map[string]State, error) {
+// States is where the stored email called only stands, by name, or every one when only is empty.
+func (s *Store) States(ctx context.Context, only string) (map[string]State, error) {
 	rows, err := s.pool.Query(ctx, `select d.name, coalesce(max(v.version), 0), d.live_version,
 			d.published_at, d.published_by, d.updated_at
 		from email.designs d left join email.design_versions v on v.name = d.name
-		group by d.name`)
+		where $1 = '' or d.name = $1 group by d.name`, only)
 	if err != nil {
 		return nil, fmt.Errorf("emaildesigns: list: %w", err)
 	}

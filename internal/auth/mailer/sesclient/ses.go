@@ -54,6 +54,9 @@ func New(ctx context.Context, fromAddress string, creds Credentials) (*Client, e
 	}, nil
 }
 
+// HasRegion reports whether a region was named or found. No send works without one.
+func (c *Client) HasRegion() bool { return c.ses.Options().Region != "" }
+
 // Mail implements mailer.Client. The body is sent as the HTML part.
 // headers and typ are accepted for interface compatibility but not forwarded.
 func (c *Client) Mail(
@@ -64,6 +67,13 @@ func (c *Client) Mail(
 	headers map[string][]string,
 	typ string,
 ) error {
+	_, err := c.Send(ctx, to, subject, body, "")
+	return err
+}
+
+// Send sends one email with an HTML part, a text part or both, and returns SES's message id. With
+// both empty it sends an empty HTML part.
+func (c *Client) Send(ctx context.Context, to, subject, html, text string, optFns ...func(*sesv2.Options)) (string, error) {
 	input := &sesv2.SendEmailInput{
 		FromEmailAddress: aws.String(c.from),
 		Destination: &types.Destination{
@@ -71,22 +81,30 @@ func (c *Client) Mail(
 		},
 		Content: &types.EmailContent{
 			Simple: &types.Message{
-				Subject: &types.Content{
-					Data:    aws.String(subject),
-					Charset: aws.String("UTF-8"),
-				},
-				Body: &types.Body{
-					Html: &types.Content{
-						Data:    aws.String(body),
-						Charset: aws.String("UTF-8"),
-					},
-				},
+				Subject: utf8Content(subject),
+				Body:    bodyParts(html, text),
 			},
 		},
 	}
 
-	if _, err := c.ses.SendEmail(ctx, input); err != nil {
-		return fmt.Errorf("ses: SendEmail: %w", err)
+	out, err := c.ses.SendEmail(ctx, input, optFns...)
+	if err != nil {
+		return "", fmt.Errorf("ses: SendEmail: %w", err)
 	}
-	return nil
+	return aws.ToString(out.MessageId), nil
+}
+
+func bodyParts(html, text string) *types.Body {
+	parts := &types.Body{}
+	if html != "" || text == "" {
+		parts.Html = utf8Content(html)
+	}
+	if text != "" {
+		parts.Text = utf8Content(text)
+	}
+	return parts
+}
+
+func utf8Content(data string) *types.Content {
+	return &types.Content{Data: aws.String(data), Charset: aws.String("UTF-8")}
 }

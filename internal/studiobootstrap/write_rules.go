@@ -103,9 +103,7 @@ func tablesOpenedByHand(ctx context.Context, resources *data.Resources) ([]strin
 	if err != nil {
 		return nil, err
 	}
-	rows, err := pool.Query(ctx, openedByHandSQL)
-	if err != nil {
-		return nil, err
-	}
+	// A query that failed hands its error to CollectRows.
+	rows, _ := pool.Query(ctx, openedByHandSQL)
 	return pgx.CollectRows(rows, pgx.RowTo[string])
 }

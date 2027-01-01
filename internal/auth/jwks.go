@@ -132,7 +132,7 @@ func buildOpenIDConfiguration(config *conf.GlobalConfiguration, issuer string) O
 		SubjectTypesSupported:                      []string{"public"},
 		IDTokenSigningAlgValuesSupported:           idTokenAlgs,
 		TokenEndpointAuthMethodsSupported:          []string{"client_secret_basic", "client_secret_post", "none"},
-		CodeChallengeMethodsSupported:              []string{"S256", "plain"},
+		CodeChallengeMethodsSupported:              []string{"S256"},
 		ClientIDMetadataDocumentSupported:          true,
 		AuthorizationResponseIssParameterSupported: true,
 		ScopesSupported:                            discoveryScopes(canSignIDTokens),

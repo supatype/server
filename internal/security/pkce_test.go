@@ -23,11 +23,12 @@ func TestVerifyPKCEChallenge(t *testing.T) {
 			wantErr:             false,
 		},
 		{
-			name:                "valid plain PKCE",
+			name:                "plain is refused even when it matches",
 			codeChallenge:       "test-challenge",
 			codeChallengeMethod: "plain",
 			codeVerifier:        "test-challenge",
-			wantErr:             false,
+			wantErr:             true,
+			errMsg:              "code challenge method not supported",
 		},
 		{
 			name:                "invalid S256 verifier",
@@ -43,7 +44,7 @@ func TestVerifyPKCEChallenge(t *testing.T) {
 			codeChallengeMethod: "plain",
 			codeVerifier:        "wrong-challenge",
 			wantErr:             true,
-			errMsg:              "code challenge does not match",
+			errMsg:              "code challenge method not supported",
 		},
 		{
 			name:                "invalid challenge method",
@@ -61,11 +62,12 @@ func TestVerifyPKCEChallenge(t *testing.T) {
 			wantErr:             false,
 		},
 		{
-			name:                "case insensitive plain method",
+			name:                "plain is refused in any case",
 			codeChallenge:       "test-challenge",
 			codeChallengeMethod: "PLAIN",
 			codeVerifier:        "test-challenge",
-			wantErr:             false,
+			wantErr:             true,
+			errMsg:              "code challenge method not supported",
 		},
 		{
 			name:                "empty verifier with S256",
@@ -81,7 +83,7 @@ func TestVerifyPKCEChallenge(t *testing.T) {
 			codeChallengeMethod: "plain",
 			codeVerifier:        "",
 			wantErr:             true,
-			errMsg:              "code challenge does not match",
+			errMsg:              "code challenge method not supported",
 		},
 		{
 			name:                "empty challenge with S256",
@@ -97,14 +99,15 @@ func TestVerifyPKCEChallenge(t *testing.T) {
 			codeChallengeMethod: "plain",
 			codeVerifier:        "test-challenge",
 			wantErr:             true,
-			errMsg:              "code challenge does not match",
+			errMsg:              "code challenge method not supported",
 		},
 		{
 			name:                "both empty with plain",
 			codeChallenge:       "",
 			codeChallengeMethod: "plain",
 			codeVerifier:        "",
-			wantErr:             false,
+			wantErr:             true,
+			errMsg:              "code challenge method not supported",
 		},
 	}
 

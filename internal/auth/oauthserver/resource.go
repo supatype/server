@@ -61,19 +61,6 @@ func checkResource(resource, userAud string, cfg *conf.OAuthServerConfiguration)
 	return checkResourceAllowed(resource, cfg.AllowedResources)
 }
 
-// checkResourcePKCE requires S256 when a resource is requested. A token bound to a resource is
-// accepted by a third party server, so the code behind it must not be exchangeable by anyone who
-// saw a plain challenge. Requests without a resource may still use plain.
-func checkResourcePKCE(resource, codeChallengeMethod string) error {
-	if resource == "" {
-		return nil
-	}
-	if !strings.EqualFold(codeChallengeMethod, "s256") {
-		return &authorizeError{code: oAuth2ErrorInvalidRequest, message: "code_challenge_method must be 'S256' when resource is requested"}
-	}
-	return nil
-}
-
 // checkOpenIDSigning refuses the openid scope when the project signs with a shared secret. An ID
 // token needs an asymmetric key, so the request would otherwise succeed up to the consent screen and
 // fail with a 500 at the token exchange. A signing key that cannot be read is refused the same way.

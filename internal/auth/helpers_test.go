@@ -55,12 +55,17 @@ func TestIsValidPKCEParams(t *testing.T) {
 			expected:        nil,
 		},
 		{
-			challengeMethod: "test",
+			challengeMethod: "s256",
 			challenge:       "testtesttesttesttesttesttesttesttesttesttesttesttesttesttesttest",
 			expected:        nil,
 		},
 		{
 			challengeMethod: "test",
+			challenge:       "testtesttesttesttesttesttesttesttesttesttesttesttesttesttesttest",
+			expected:        apierrors.NewBadRequestError(apierrors.ErrorCodeValidationFailed, InvalidPKCEMethodErrorMessage),
+		},
+		{
+			challengeMethod: "s256",
 			challenge:       "",
 			expected:        apierrors.NewBadRequestError(apierrors.ErrorCodeValidationFailed, InvalidPKCEParamsErrorMessage),
 		},

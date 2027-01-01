@@ -75,6 +75,7 @@ type rig struct {
 	it    spec.Integration
 	store *fakeStore
 	known fakeConnected
+	held  HeldSecret
 }
 
 func newRig(t *testing.T) *rig {
@@ -85,7 +86,7 @@ func (g *rig) serve(name string, body string, mutate func(*http.Request)) (int, 
 	g.t.Helper()
 	set := &spec.Set{Integrations: map[string]spec.Integration{g.it.Name: g.it}}
 	secrets := fakeSecrets{"ACME_SECRET": testSecret}
-	h := Handler(func() *spec.Set { return set }, func() Inserter { return g.store }, secrets, g.known)
+	h := Handler(func() *spec.Set { return set }, func() Inserter { return g.store }, secrets, g.known, WithHeldSecret(g.held))
 	mux := http.NewServeMux()
 	mux.Handle("POST /events/v1/{integration}", h)
 	req := httptest.NewRequest(http.MethodPost, "/events/v1/"+name, strings.NewReader(body))
@@ -356,5 +357,29 @@ func TestAnUnknownStyleAnswers404(t *testing.T) {
 	g.it.Events.Signature.Style = "rot13"
 	if code, out := g.serve("acme", goodBody, nil); code != 404 || out["code"] != "unknown_integration" {
 		t.Errorf("answer = %d %v", code, out)
+	}
+}
+
+func TestASecretHeldWithTheConnectionIsTheOnlyOneThatOpensTheDoor(t *testing.T) {
+	const held = "held-with-the-connection"
+	signedWith := func(secret string) func(*http.Request) {
+		return func(r *http.Request) { r.Header.Set(sigHeader, sign(secret, goodBody)) }
+	}
+	for name, tc := range map[string]struct {
+		held   HeldSecret
+		secret string
+		want   int
+	}{
+		"held":                    {func(context.Context, string) (string, bool, error) { return held, true, nil }, held, 200},
+		"held, setting left over": {func(context.Context, string) (string, bool, error) { return held, true, nil }, testSecret, 401},
+		"none held, setting used": {func(context.Context, string) (string, bool, error) { return "", false, nil }, testSecret, 200},
+		"held but cannot be read": {func(context.Context, string) (string, bool, error) { return "", false, errors.New("locked") }, testSecret, 503},
+		"none held, forged":       {func(context.Context, string) (string, bool, error) { return "", false, nil }, held, 401},
+	} {
+		g := newRig(t)
+		g.held = tc.held
+		if code, out := g.serve("acme", goodBody, signedWith(tc.secret)); code != tc.want || len(g.store.rows) != map[bool]int{true: 1}[tc.want == 200] {
+			t.Errorf("%s = %d %v, stored %d", name, code, out, len(g.store.rows))
+		}
 	}
 }

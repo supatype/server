@@ -42,6 +42,7 @@ type Store interface {
 	LockConnection(ctx context.Context, integration, tenant string, wait bool) (store.ConnectionLock, error)
 	MergeSessionValues(ctx context.Context, integration, tenant string, values map[string]any) error
 	ActiveTenantsHolding(ctx context.Context, integration, name, value string) ([]string, error)
+	RemovePasted(ctx context.Context, was *store.Connection) (bool, error)
 }
 
 // Manager hands out keys: stored ones, opened from the connection table, and static ones, read from
@@ -168,7 +169,7 @@ func (m *Manager) Has(ctx context.Context, integration, tenant string) (bool, er
 }
 
 // Save seals and stores a key for an integration and tenant, replacing any earlier one. The key and
-// the optional renewal secret are sealed against the row's id, so each is bound to its row.
+// the optional renewal and event secrets are sealed against the row's id, so each is bound to its row.
 func (m *Manager) Save(ctx context.Context, in SaveRequest) (*store.Connection, error) {
 	row, err := m.put(ctx, in)
 	if err == nil && m.connected != nil {
@@ -185,8 +186,9 @@ func (m *Manager) put(ctx context.Context, in SaveRequest) (*store.Connection, e
 		Scopes:           in.Scopes,
 		KeyExpiresAt:     in.KeyExpiresAt,
 		RenewalExpiresAt: in.RenewalExpiresAt,
+		Pasted:           in.Pasted,
 		Seal: func(rowID string) (store.Sealed, error) {
-			return m.sealAll(rowID, in.Key, in.Renewal)
+			return m.sealAll(rowID, in)
 		},
 	})
 }
@@ -201,21 +203,30 @@ type SaveRequest struct {
 	Renewal          string
 	KeyExpiresAt     *time.Time
 	RenewalExpiresAt *time.Time
+	// EventSecret signs the service's events. It and Pasted are set for a pasted key only.
+	EventSecret string
+	Pasted      *store.PastedDetails
 }
 
-func (m *Manager) sealAll(rowID, key, renewal string) (store.Sealed, error) {
+func (m *Manager) sealAll(rowID string, in SaveRequest) (store.Sealed, error) {
 	var out store.Sealed
-	sealedKey, err := m.cipher.Seal(rowID, PurposeKey, []byte(key))
-	if err != nil {
-		return out, err
-	}
-	out.Key = &sealedKey
-	if renewal != "" {
-		sealedRenewal, err := m.cipher.Seal(rowID, PurposeRenewal, []byte(renewal))
-		if err != nil {
-			return out, err
+	for _, part := range []struct {
+		purpose, plain string
+		optional       bool
+		to             **string
+	}{
+		{PurposeKey, in.Key, false, &out.Key},
+		{PurposeRenewal, in.Renewal, true, &out.Renewal},
+		{PurposeEventSecret, in.EventSecret, true, &out.EventSecret},
+	} {
+		if part.optional && part.plain == "" {
+			continue
 		}
-		out.Renewal = &sealedRenewal
+		sealed, err := m.cipher.Seal(rowID, part.purpose, []byte(part.plain))
+		if err != nil {
+			return store.Sealed{}, err
+		}
+		*part.to = &sealed
 	}
 	if id := m.cipher.KeyID(); id != "" {
 		out.KeyID = &id

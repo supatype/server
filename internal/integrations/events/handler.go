@@ -41,15 +41,23 @@ type handler struct {
 	store     func() Inserter
 	secrets   spec.Secrets
 	connected Connected
+	held      HeldSecret
 	log       *logrus.Entry
 	now       func() time.Time
 }
+
+// HeldSecret reads the signing secret kept with an integration's connection. It reports false when
+// none is kept, and the definition's own setting is used then.
+type HeldSecret func(ctx context.Context, integration string) (string, bool, error)
 
 // Option adds an optional part to the handler.
 type Option func(*handler)
 
 // WithClock sets the clock the timestamp signature style reads. The default is time.Now.
 func WithClock(now func() time.Time) Option { return func(h *handler) { h.now = now } }
+
+// WithHeldSecret makes a secret kept with the connection the one events are checked against.
+func WithHeldSecret(held HeldSecret) Option { return func(h *handler) { h.held = held } }
 
 // Handler serves POST /events/v1/{integration}. The route pattern must name the path value
 // "integration". store is read per request so the service can hand it over once it is open.
@@ -72,9 +80,9 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		utilities.WriteCodeMessage(w, http.StatusNotFound, "unknown_integration", "no such integration")
 		return
 	}
-	secrets, err := ev.Signature.Secret.Values(h.secrets)
+	secrets, err := h.signingSecrets(r.Context(), name, ev)
 	if err != nil {
-		h.log.WithField("integration", name).Error("event secret is not set")
+		h.log.WithField("integration", name).WithError(err).Error("no event secret to check the signature with")
 		utilities.WriteCodeMessage(w, http.StatusServiceUnavailable, "secret_missing", "the signing secret is not set on this server")
 		return
 	}
@@ -87,6 +95,21 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.accept(w, r, it, ev, raw)
+}
+
+// signingSecrets are the secrets a delivery may be signed with. One kept with the connection is the
+// only one: a setting left behind from before must not keep opening the door.
+func (h *handler) signingSecrets(ctx context.Context, name string, ev *spec.Events) ([]string, error) {
+	if h.held != nil {
+		secret, ok, err := h.held(ctx, name)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			return []string{secret}, nil
+		}
+	}
+	return ev.Signature.Secret.Values(h.secrets)
 }
 
 // definition finds the integration and its events part. A style this server does not build is

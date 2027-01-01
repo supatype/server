@@ -23,7 +23,7 @@ var SignatureStyles = []string{"hmac-base64", "hmac-hex", "timestamp-hmac-hex"}
 
 // Names the compiled JSON may use. Kinds the server does not build yet still validate.
 var (
-	obtainKinds       = []string{"token-exchange", "oauth-code", "static"}
+	obtainKinds       = []string{"token-exchange", "oauth-code", "static", ObtainPasted}
 	budgetStyles      = []string{"body", "headers", "back-off"}
 	verifyAlgs        = []string{"HS256", "RS256", "ES256"}
 	pageStyles        = []string{PageGraphQLCursor, PageIDCursor, PageLinkHeader, PageSingle}
@@ -88,6 +88,7 @@ func (it Integration) Validate(name string) error {
 	add(it.Events.validate())
 	add(it.validateEventTenant())
 	add(it.Connection.validate())
+	add(it.validatePasted())
 	add(it.validateErasure())
 	return errors.Join(errs...)
 }
@@ -256,6 +257,35 @@ func (c *Connection) validate() error {
 		return fmt.Errorf("connection.budget: unknown style %q", c.Budget.Style)
 	}
 	return c.Session.validate()
+}
+
+// minCatchUpSeconds keeps a catch-up from reading a whole account over and over.
+const minCatchUpSeconds = 3600
+
+// validatePasted checks a connection whose key a person pastes. The project has one such key, so
+// there is no tenant, and the setup hook is what makes sure the key is right before it is kept.
+func (it Integration) validatePasted() error {
+	c := it.Connection
+	if c == nil {
+		return nil
+	}
+	if c.Obtain != ObtainPasted {
+		if c.Setup != "" || c.CatchUp != nil {
+			return errors.New("connection: setup and catchUp need obtain pasted")
+		}
+		return nil
+	}
+	switch {
+	case c.Setup == "":
+		return errors.New("connection: obtain pasted needs a setup hook")
+	case it.TenantPattern != "":
+		return errors.New("connection: obtain pasted holds one key for the project, so tenantPattern does not apply")
+	case c.CatchUp != nil && c.CatchUp.Handler == "":
+		return errors.New("connection.catchUp needs a handler")
+	case c.CatchUp != nil && c.CatchUp.EverySeconds < minCatchUpSeconds:
+		return fmt.Errorf("connection.catchUp.everySeconds must be at least %d", minCatchUpSeconds)
+	}
+	return nil
 }
 
 // SessionClaimPrefix starts every key of a session's claims: the values land in app_metadata only.

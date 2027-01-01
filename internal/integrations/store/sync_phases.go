@@ -9,9 +9,9 @@ import (
 
 var errSweepNotRunning = errors.New("integrations store: start sweep: the sync row is not running")
 
-// PeriodicPhases are the phases that repeat on a clock after the first copy: the nightly changes and
-// the weekly sweep.
-var PeriodicPhases = []string{PhaseChanges, PhaseSweep}
+// PeriodicPhases are the phases that repeat on a clock: the nightly changes and the weekly sweep that
+// follow a first copy, and the catch-up a hook does.
+var PeriodicPhases = []string{PhaseChanges, PhaseSweep, PhaseCatchUp}
 
 const (
 	// followUpSQL adds the periodic row of a model for every tenant whose first copy is done. A row that
@@ -22,11 +22,11 @@ const (
 		 where f.integration = $1 and f.source_table = $2 and f.phase = 'first_copy' and f.status = 'idle'
 		on conflict (integration, tenant, source_table, phase) do nothing`
 
-	// completePhaseSQL ends a periodic run: the row waits for its next turn, keeping the high-water mark
-	// of a changes run in cursor.
+	// completePhaseSQL ends a periodic run: the row waits for its next turn, keeping in cursor the
+	// high-water mark of a changes run, or the place a catch-up starts from next time.
 	completePhaseSQL = `update integrations.sync_state
 		set status = 'due', due_at = $5, cursor = nullif($6::text, ''), attempts = 0, last_error = null,
-		    run_id = null, updated_at = now()
+		    run_id = null, completed_at = now(), updated_at = now()
 		where integration = $1 and tenant = $2 and source_table = $3 and phase = $4 and status = 'running'`
 
 	touchSyncSQL = `update integrations.sync_state set updated_at = now()

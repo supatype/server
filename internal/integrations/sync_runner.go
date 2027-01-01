@@ -21,15 +21,17 @@ type syncWorker interface {
 // pacing client, so the tenant's key and budget apply to every call.
 func (s *Service) buildSyncer(st *store.Store, pacer *pacing.Client) *eventsync.Runner {
 	return eventsync.NewRunner(eventsync.RunnerConfig{
-		Store:  st,
-		Phases: st,
-		DB:     st.Pool(),
-		Set:    s.Set,
-		Caller: pacer,
-		Values: st,
-		Schema: s.deps.Schema,
-		Now:    s.deps.Now,
-		Log:    s.log,
+		Store:    st,
+		Phases:   st,
+		CatchUps: st,
+		Hooks:    s.deps.LongHooks,
+		DB:       st.Pool(),
+		Set:      s.Set,
+		Caller:   pacer,
+		Values:   st,
+		Schema:   s.deps.Schema,
+		Now:      s.deps.Now,
+		Log:      s.log,
 	})
 }
 

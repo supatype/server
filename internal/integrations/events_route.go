@@ -10,13 +10,22 @@ import (
 // eventsRoute is POST /events/v1/{integration}: the signature is the only authentication, so it
 // asks for nothing but a ready feature.
 func (s *Service) eventsRoute() http.HandlerFunc {
-	inner := events.Handler(s.Set, s.eventStore, s.deps.Secrets, s.deps.Connected, events.WithClock(s.deps.Now))
+	inner := events.Handler(s.Set, s.eventStore, s.deps.Secrets, s.deps.Connected, events.WithClock(s.deps.Now), events.WithHeldSecret(s.heldEventSecret))
 	return func(w http.ResponseWriter, r *http.Request) {
 		if !s.admit(w) {
 			return
 		}
 		inner.ServeHTTP(w, r)
 	}
+}
+
+// heldEventSecret is the signing secret kept with a pasted connection.
+func (s *Service) heldEventSecret(ctx context.Context, integration string) (string, bool, error) {
+	m := s.Connections()
+	if m == nil {
+		return "", false, nil
+	}
+	return m.EventSecret(ctx, integration)
 }
 
 // Has says whether a tenant has a stored connection for an integration that was not removed (a

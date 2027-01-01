@@ -24,6 +24,30 @@ type HookAnswer struct {
 	Rows json.RawMessage
 }
 
+// HookRefusal is a hook saying no, with the reason it gave for a person to read. It is an
+// ErrHookRejected.
+type HookRefusal struct {
+	Function string
+	Status   int
+	Message  string
+}
+
+func (e *HookRefusal) Error() string {
+	return fmt.Sprintf("%s: hook %s answered %d", ErrHookRejected, e.Function, e.Status)
+}
+
+// Is makes errors.Is(err, ErrHookRejected) hold.
+func (e *HookRefusal) Is(target error) bool { return target == ErrHookRejected }
+
+// hookMessage is the message of a refusal body, empty when it has none.
+func hookMessage(body []byte) string {
+	var said struct {
+		Message string `json:"message"`
+	}
+	_ = json.Unmarshal(body, &said)
+	return said.Message
+}
+
 // ErrHookRejected is a hook refusing an event (a 4xx). Trying again will not change its mind.
 var ErrHookRejected = errors.New("the hook rejected the event")
 
@@ -64,7 +88,7 @@ func (d DispatcherCaller) Call(ctx context.Context, function string, payload []b
 	case modelhooks.OutcomeReplace:
 		return HookAnswer{Rows: out.Body}, nil
 	case modelhooks.OutcomeReject:
-		return HookAnswer{}, fmt.Errorf("%w: hook %s answered %d", ErrHookRejected, function, out.Status)
+		return HookAnswer{}, &HookRefusal{Function: function, Status: out.Status, Message: hookMessage(out.Body)}
 	}
 	return HookAnswer{}, fmt.Errorf("hook %s did not answer", function)
 }

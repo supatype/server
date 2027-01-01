@@ -191,6 +191,9 @@ func (f *fakeStore) GetConnection(_ context.Context, integration, tenant string)
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls++
+	if err := f.failLocked("get"); err != nil {
+		return nil, err
+	}
 	if r, ok := f.rows[integration+"|"+tenant]; ok {
 		return r, nil
 	}
@@ -209,6 +212,9 @@ func (f *fakeStore) PutConnection(_ context.Context, in store.PutConnection) (*s
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls++
+	if err := f.failLocked("put"); err != nil {
+		return nil, err
+	}
 	sealed, err := in.Seal(rowID)
 	if err != nil {
 		return nil, err
@@ -217,6 +223,13 @@ func (f *fakeStore) PutConnection(_ context.Context, in store.PutConnection) (*s
 		ID: rowID, Integration: in.Integration, Tenant: in.Tenant, State: store.ConnectionActive,
 		KeyKind: in.KeyKind, Scopes: in.Scopes, KeySealed: sealed.Key, KeyExpiresAt: in.KeyExpiresAt,
 		RenewalSealed: sealed.Renewal, RenewalExpiresAt: in.RenewalExpiresAt, KeyID: sealed.KeyID,
+		EventSecretSealed: sealed.EventSecret,
+	}
+	if in.Pasted != nil {
+		r.Details, r.SetupState, r.ConnectedBy = in.Pasted.Details, in.Pasted.SetupState, &in.Pasted.ConnectedBy
+	}
+	if was := f.rows[in.Integration+"|"+in.Tenant]; was != nil && was.KeySealed != nil {
+		r.Replaced = was
 	}
 	f.rows[in.Integration+"|"+in.Tenant] = r
 	return r, nil

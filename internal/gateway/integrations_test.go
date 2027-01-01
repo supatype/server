@@ -12,8 +12,10 @@ import (
 	"github.com/supatype/server/internal/conf"
 	"github.com/supatype/server/internal/config"
 	"github.com/supatype/server/internal/integrations/connections"
+	eventsync "github.com/supatype/server/internal/integrations/sync"
 	"github.com/supatype/server/internal/modelhooks"
 	"github.com/supatype/server/internal/proxy"
+	"github.com/supatype/server/internal/studioauth"
 )
 
 // testEncryption is a database encryption setting with a usable key, built at run time.
@@ -39,7 +41,7 @@ func TestIntegrationsDepsCarryTheDatabaseEncryption(t *testing.T) {
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			deps, err := integrationsDeps(&config.Config{}, testEncryption(tc.encrypt), nil, false, false)
+			deps, err := integrationsDeps(&config.Config{}, testEncryption(tc.encrypt), "", nil, false, false)
 			if err != nil {
 				t.Fatalf("integrationsDeps: %v", err)
 			}
@@ -56,14 +58,14 @@ func TestIntegrationsDepsCarryTheDatabaseEncryption(t *testing.T) {
 
 // With encryption on a key is sealed, with it off nothing is stored plain.
 func TestIntegrationsCipherSealsOnlyWhenEncryptionIsOn(t *testing.T) {
-	on, err := integrationsDeps(&config.Config{}, testEncryption(true), nil, false, false)
+	on, err := integrationsDeps(&config.Config{}, testEncryption(true), "", nil, false, false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := on.Cipher.Seal("row", "purpose", []byte("secret-value")); err != nil {
 		t.Fatalf("Seal with encryption on: %v", err)
 	}
-	off, err := integrationsDeps(&config.Config{}, testEncryption(false), nil, false, false)
+	off, err := integrationsDeps(&config.Config{}, testEncryption(false), "", nil, false, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -76,7 +78,7 @@ func TestIntegrationsCipherSealsOnlyWhenEncryptionIsOn(t *testing.T) {
 func TestNewIntegrationsServiceRefusesAnUnusableEncryption(t *testing.T) {
 	enc := testEncryption(true)
 	enc.EncryptionKeyID = ""
-	svc, err := newIntegrationsService(&config.Config{}, enc, nil, false, false)
+	svc, err := newIntegrationsService(&config.Config{}, enc, "", nil, false, false)
 	if err == nil || svc != nil {
 		t.Fatalf("got %v, %v; want an error and no service", svc, err)
 	}
@@ -86,7 +88,7 @@ func TestNewIntegrationsServiceRefusesAnUnusableEncryption(t *testing.T) {
 }
 
 func TestNewIntegrationsServiceBuildsTheService(t *testing.T) {
-	svc, err := newIntegrationsService(&config.Config{}, testEncryption(true), nil, false, false)
+	svc, err := newIntegrationsService(&config.Config{}, testEncryption(true), "", nil, false, false)
 	if err != nil || svc == nil {
 		t.Fatalf("got %v, %v; want a service", svc, err)
 	}
@@ -102,7 +104,7 @@ func TestIntegrationsDepsCarryAHookRunnerOnTheHookWorker(t *testing.T) {
 	}))
 	defer worker.Close()
 	cfg := &config.Config{FunctionsWorkerURL: worker.URL, JWTSecret: "s", ServiceRoleKey: "service-role-key"}
-	deps, err := integrationsDeps(cfg, testEncryption(false), func() *proxy.RouteManifest { return &proxy.RouteManifest{} }, false, false)
+	deps, err := integrationsDeps(cfg, testEncryption(false), "", func() *proxy.RouteManifest { return &proxy.RouteManifest{} }, false, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -119,12 +121,31 @@ func TestIntegrationsDepsCarryAHookRunnerOnTheHookWorker(t *testing.T) {
 
 func TestIntegrationsDepsCarryTheAddressGuardSetting(t *testing.T) {
 	for _, allow := range []bool{false, true} {
-		deps, err := integrationsDeps(&config.Config{IntegrationsAllowPrivateAddresses: allow}, testEncryption(false), nil, false, false)
+		deps, err := integrationsDeps(&config.Config{IntegrationsAllowPrivateAddresses: allow}, testEncryption(false), "", nil, false, false)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if deps.AllowPrivateAddresses != allow {
 			t.Errorf("AllowPrivateAddresses = %v, want %v", deps.AllowPrivateAddresses, allow)
 		}
+	}
+}
+
+// A connection's setup and catch-up hooks get longer than a hook for one event, and the address and
+// the person a request acts for reach the service.
+func TestIntegrationsDepsCarryWhatAPastedConnectionNeeds(t *testing.T) {
+	deps, err := integrationsDeps(&config.Config{}, testEncryption(true), "https://shop.example.com", nil, false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	long, _ := deps.LongHooks.(eventsync.DispatcherCaller)
+	short, _ := deps.Hooks.(eventsync.DispatcherCaller)
+	if long.TimeoutMs != 60_000 || short.TimeoutMs != 0 || deps.PublicURL != "https://shop.example.com" {
+		t.Errorf("long %d, short %d, address %q", long.TimeoutMs, short.TimeoutMs, deps.PublicURL)
+	}
+	req := httptest.NewRequest(http.MethodPut, "/", nil)
+	req.Header.Set(studioauth.StudioActorHeader, "user-7")
+	if got := deps.Actor(req); got != "user-7" {
+		t.Errorf("actor = %q", got)
 	}
 }

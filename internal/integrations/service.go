@@ -65,6 +65,13 @@ type Deps struct {
 	// Hooks runs the hook functions an integration's transform and handlers name. Nil means none can
 	// run: an event that needs one fails and is retried until one is wired in.
 	Hooks eventsync.HookCaller
+	// LongHooks runs the setup and catch-up hooks of a connection, which call the outside service many
+	// times and so need longer than a hook for one event. Nil means none can run.
+	LongHooks eventsync.HookCaller
+	// PublicURL is the project's public API address, where outside services send their events.
+	PublicURL string
+	// Actor names the Studio user a request acts for. Nil means no request names one.
+	Actor func(*http.Request) string
 	// EventEvery is how often the event worker looks for due events. Zero means DefaultEventEvery.
 	EventEvery time.Duration
 	// PurgeEvery is how often the leader deletes events past their retention. Zero means
@@ -158,6 +165,9 @@ func New(deps Deps) *Service {
 	deps.SyncEvery = orDefault(deps.SyncEvery, DefaultSyncEvery)
 	deps.EventRetention = orDefault(deps.EventRetention, config.DefaultIntegrationsEventRetention)
 	deps.FailedEventRetention = orDefault(deps.FailedEventRetention, config.DefaultIntegrationsFailedEventRetention)
+	if deps.Actor == nil {
+		deps.Actor = func(*http.Request) string { return "" }
+	}
 	if deps.Now == nil {
 		deps.Now = time.Now
 	}
@@ -403,6 +413,14 @@ func (s *Service) Handler() http.Handler {
 	mux.HandleFunc("POST /events/v1/{integration}", s.eventsRoute())
 	mux.HandleFunc("POST /integrations/v1/connections/{integration}/key", s.handout)
 	mux.HandleFunc("POST /integrations/v1/connections/{integration}/reset", s.resetConnection)
+	connection := s.pasted(func(p *connections.PastedRoutes) http.HandlerFunc { return p.ServeHTTP })
+	for _, method := range []string{http.MethodGet, http.MethodPut, http.MethodDelete} {
+		mux.HandleFunc(method+" /integrations/v1/connections/{integration}", connection)
+	}
+	mux.HandleFunc("GET /integrations/v1/connections",
+		s.pasted(func(p *connections.PastedRoutes) http.HandlerFunc { return p.List }))
+	mux.HandleFunc("POST /integrations/v1/connections/{integration}/catch-up",
+		s.pasted(func(p *connections.PastedRoutes) http.HandlerFunc { return p.CatchUp }))
 	mux.HandleFunc("POST /integrations/v1/events/replay", s.replay)
 	mux.HandleFunc("POST /integrations/v1/first-copy", s.firstCopy)
 	mux.HandleFunc("POST /integrations/v1/first-copy/retry", s.retryCopies)

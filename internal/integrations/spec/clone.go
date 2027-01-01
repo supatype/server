@@ -133,6 +133,11 @@ func (c *Connection) clone() *Connection {
 		out.Renew = &renew
 	}
 	out.Key = cloneRef(c.Key)
+	out.Display = slices.Clone(c.Display)
+	if c.CatchUp != nil {
+		catchUp := *c.CatchUp
+		out.CatchUp = &catchUp
+	}
 	if c.Budget != nil {
 		budget := *c.Budget
 		out.Budget = &budget

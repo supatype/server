@@ -39,6 +39,7 @@ import (
 	"github.com/supatype/server/internal/outerhealth"
 	"github.com/supatype/server/internal/platform"
 	"github.com/supatype/server/internal/proxy"
+	"github.com/supatype/server/internal/publicenv"
 	"github.com/supatype/server/internal/reloader"
 	"github.com/supatype/server/internal/security"
 	"github.com/supatype/server/internal/sessioncheck"
@@ -338,7 +339,7 @@ func NewWithApp(ctx context.Context) (http.Handler, http.Handler, func(), error)
 	// Integrations: migrates its tables and then serves. A check that fails turns it off and answers
 	// 503 on its routes; only a database encryption setting it cannot use stops the server, as one the
 	// auth side cannot use does. Stops with ctx; drain waits for it.
-	integ, err := newIntegrationsService(srvCfg, authCfg.Security.DBEncryption, live.Served, dm != nil, perTenantManifest)
+	integ, err := newIntegrationsService(srvCfg, authCfg.Security.DBEncryption, publicenv.PublicURL(srvCfg.SupatypeURL, authCfg.API.ExternalURL), live.Served, dm != nil, perTenantManifest)
 	if err != nil {
 		return fail(fmt.Errorf("serve: %w", err))
 	}

@@ -57,7 +57,7 @@ type ConnectionLock interface {
 	SetState(ctx context.Context, state string) error
 	// SetKeySwap writes the key swap bookkeeping alone.
 	SetKeySwap(ctx context.Context, swap KeySwap) error
-	// Remove marks the row removed and clears both sealed columns. Nothing else is deleted.
+	// Remove marks the row removed and clears every sealed column and what was kept beside a pasted key.
 	Remove(ctx context.Context) error
 	Commit(ctx context.Context) error
 	// Rollback is safe to call after Commit and is meant for defer.
@@ -184,7 +184,7 @@ func (l *pgLock) SetKeySwap(ctx context.Context, swap KeySwap) error {
 func (l *pgLock) Remove(ctx context.Context) error {
 	if _, err := l.tx.Exec(ctx,
 		`update integrations.connections set state = $2, key_sealed = null, key_expires_at = null,
-			renewal_sealed = null, renewal_expires_at = null, key_id = null, updated_at = now()
+			renewal_sealed = null, renewal_expires_at = null, key_id = null, `+clearPasted+`, updated_at = now()
 		 where id = $1::uuid`,
 		l.row.ID, ConnectionRemoved); err != nil {
 		return fmt.Errorf("integrations store: remove connection: %w", err)

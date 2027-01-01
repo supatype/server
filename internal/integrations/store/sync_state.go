@@ -12,6 +12,7 @@ const (
 	PhaseFirstCopy = "first_copy"
 	PhaseChanges   = "changes"
 	PhaseSweep     = "sweep"
+	PhaseCatchUp   = "catch_up"
 )
 
 // Sync states, as the sync_state.status column holds them.

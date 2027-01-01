@@ -60,6 +60,10 @@ type RunnerConfig struct {
 	Schema string
 	// Phases is the store of the nightly changes and the weekly sweep. Nil turns both off.
 	Phases PhaseStore
+	// CatchUps is the store of the catch-ups a hook does, and Hooks what calls that hook. Nil turns
+	// them off.
+	CatchUps CatchUpStore
+	Hooks    HookCaller
 	// Limit is how many tenants are copied at once; Lease is see DefaultCopyLease.
 	Limit int
 	Lease time.Duration
@@ -127,6 +131,7 @@ func (r *Runner) OnNewTenant(ctx context.Context, integration, tenant string) {
 		r.cfg.Log.WithFields(logrus.Fields{"integration": integration, "tenant": tenant, "status": "unrecorded"}).
 			Error("the first copy could not be scheduled")
 	}
+	r.startCatchUp(ctx, integration, tenant)
 }
 
 // ScheduleFirstCopy is what OnNewTenant does, with the failure returned: it makes the first copy of
@@ -167,6 +172,7 @@ func (r *Runner) copyTables(integration string) []string {
 func (r *Runner) Tick(ctx context.Context) (bool, error) {
 	return r.cfg.Store.WithLeader(ctx, func(ctx context.Context) error {
 		r.reconcileSources(ctx)
+		r.ensureCatchUps(ctx)
 		r.schedule(ctx)
 		return r.drain(ctx)
 	})
@@ -252,13 +258,15 @@ func (r *Runner) work(ctx context.Context, row store.SyncRow) (passResult, error
 		return r.changesRow(ctx, row)
 	case store.PhaseSweep:
 		return r.sweepRow(ctx, row)
+	case store.PhaseCatchUp:
+		return r.catchUpRow(ctx, row)
 	}
 	pages, err := r.copyRow(ctx, row)
 	return passResult{pages: pages}, err
 }
 
-// resumable says whether a pass of the phase picks up at the page it stopped at. Only the first copy
-// does: a changes pass saves its mark at the end and a sweep starts over, so for those a page read
+// resumable says whether a pass of the phase picks up at the page it stopped at. The first copy and a
+// catch-up do: a changes pass saves its mark at the end and a sweep starts over, so for those a page read
 // before a failure is not progress.
 func resumable(phase string) bool {
 	return phase != store.PhaseChanges && phase != store.PhaseSweep
@@ -296,6 +304,8 @@ func (r *Runner) finishPass(ctx context.Context, row store.SyncRow, res passResu
 		return r.cfg.Phases.CompletePhase(ctx, row.SyncKey, r.cfg.Now().Add(r.cfg.ChangesEvery), res.mark)
 	case store.PhaseSweep:
 		return r.cfg.Phases.CompletePhase(ctx, row.SyncKey, r.cfg.Now().Add(r.cfg.SweepEvery), "")
+	case store.PhaseCatchUp:
+		return r.cfg.Phases.CompletePhase(ctx, row.SyncKey, r.cfg.Now().Add(r.catchUpEvery(row.Integration)), res.mark)
 	}
 	return r.cfg.Store.FinishSync(ctx, row.SyncKey)
 }
@@ -309,12 +319,12 @@ func (r *Runner) outcome(ctx context.Context, row store.SyncRow, res passResult,
 	case errors.Is(err, errStopped):
 		return "stopped", r.deferTo(ctx, row, r.cfg.Now().Add(reauthDelay), attempts, err)
 	case isPermanent(err):
-		return "failed", r.cfg.Store.FailSync(ctx, row.SyncKey, reasonOf(err))
+		return "failed", r.giveUp(ctx, row, reasonOf(err))
 	case errors.As(err, &we):
 		return "waiting", r.deferTo(ctx, row, r.cfg.Now().Add(delayFor(attempts, err)), attempts, err)
 	case attempts+1 >= maxCopyAttempts:
 		reason := "gave up after " + strconv.Itoa(attempts+1) + " attempts: " + reasonOf(err)
-		return "failed", r.cfg.Store.FailSync(ctx, row.SyncKey, reason)
+		return "failed", r.giveUp(ctx, row, reason)
 	}
 	return "retry", r.deferTo(ctx, row, r.cfg.Now().Add(delayFor(attempts+1, err)), attempts+1, err)
 }

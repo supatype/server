@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -58,7 +59,7 @@ func TestClaimingPeriodicPhasesPassesThePhasesAndTheLease(t *testing.T) {
 	if err != nil || len(got) != 1 || got[0].Phase != PhaseChanges || got[0].Cursor != "2026-12-01T00:00:00Z" {
 		t.Fatalf("claim = %v, %v", got, err)
 	}
-	if phases := s.calls[0].args[2].([]string); len(phases) != 2 || phases[0] != PhaseChanges || phases[1] != PhaseSweep {
+	if phases := s.calls[0].args[2].([]string); !slices.Equal(phases, []string{PhaseChanges, PhaseSweep, PhaseCatchUp}) {
 		t.Errorf("phases = %v", phases)
 	}
 }

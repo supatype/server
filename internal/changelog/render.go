@@ -3,9 +3,15 @@ package changelog
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 
 	"github.com/jackc/pgx/v5"
 )
+
+// errSessionLost is a render that failed because its connection is gone, rather than because the rows
+// cannot be rendered.
+var errSessionLost = errors.New("the database session was lost")
 
 // pgRenderer renders rows with Postgres itself, so a hook sees each value exactly as PostgREST
 // would return it for the same row.
@@ -42,5 +48,9 @@ func renderQuery(schema, table string) string {
 // query, as one error. json.RawMessage keeps every value's bytes exactly as Postgres wrote them.
 func (p pgRenderer) render(ctx context.Context, schema, table string, rows []map[string]json.RawMessage) ([]map[string]json.RawMessage, error) {
 	result, _ := p.conn.Query(ctx, renderQuery(schema, table), rows)
-	return pgx.CollectRows(result, pgx.RowTo[map[string]json.RawMessage])
+	out, err := pgx.CollectRows(result, pgx.RowTo[map[string]json.RawMessage])
+	if err != nil && p.conn.IsClosed() {
+		return nil, fmt.Errorf("%w: %w", errSessionLost, err)
+	}
+	return out, err
 }

@@ -81,6 +81,8 @@ func Handler(dir string, spa bool, cache CacheOpts) http.Handler {
 			serveCredited(w, r, dir, filepath.FromSlash(strings.TrimPrefix(path, "/")+"index.html")):
 		case isDir && hasIndex:
 			fs.ServeHTTP(w, r)
+		case isDir && signInDiscoveryPath(path):
+			serveReservedMiss(w)
 		case isDir:
 			// Without an index.html, http.FileServer would list the directory, and
 			// the SPA fallback would answer a bundle path with the app shell.
@@ -121,7 +123,7 @@ func directoryIndex(dir, urlPath string) (isDir, hasIndex bool) {
 
 // serveMiss answers a path with no file behind it.
 func serveMiss(w http.ResponseWriter, r *http.Request, dir string, spa bool, cache CacheOpts) {
-	if reservedAppPrefix(r.URL.Path) {
+	if reservedAppPrefix(r.URL.Path) || signInDiscoveryPath(r.URL.Path) {
 		serveReservedMiss(w)
 		return
 	}
@@ -457,7 +459,20 @@ func reservedAppPrefix(urlPath string) bool {
 	return false
 }
 
-// serveReservedMiss answers a miss under a service prefix with a JSON 404 that no cache keeps.
+// signInDiscoveryPath reports whether urlPath is where an OAuth or OpenID client looks for sign-in
+// metadata (/.well-known/oauth-* and /.well-known/openid-configuration). A site with no file there
+// has no such metadata, and a page would be read as a broken document.
+func signInDiscoveryPath(urlPath string) bool {
+	rest, ok := strings.CutPrefix(urlPath, "/.well-known/")
+	if !ok {
+		return false
+	}
+	name, _, _ := strings.Cut(rest, "/")
+	return strings.HasPrefix(name, "oauth-") || name == "openid-configuration"
+}
+
+// serveReservedMiss answers a miss under a service prefix or a sign-in discovery address with a
+// JSON 404 that no cache keeps.
 func serveReservedMiss(w http.ResponseWriter) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Type", "application/json")

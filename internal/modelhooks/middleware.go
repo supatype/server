@@ -51,6 +51,8 @@ type HookConfigEntry struct {
 	Function      string
 	TimeoutMs     int
 	OnUnavailable string
+	// RowsPerCall is the most rows one after-hook call carries, zero for the default.
+	RowsPerCall int
 }
 
 // Options configures Middleware.

@@ -144,7 +144,7 @@ func TestSenderSavesADeliveryWhoseRetriesRanOut(t *testing.T) {
 	store := &memStore{}
 	s := testSender(downCaller("down"), 1)
 	s.dead = store
-	if err := s.sendAll(context.Background(), []Delivery{sampleDelivery("down", "0/1:public.orders:insert")}); err != nil {
+	if err := s.sendAll(context.Background(), singles(sampleDelivery("down", "0/1:public.orders:insert"))); err != nil {
 		t.Fatal(err)
 	}
 	got := store.all()
@@ -165,7 +165,7 @@ func TestSenderDoesNotSaveWhatTheHookAnswered(t *testing.T) {
 	c := &scriptedCaller{script: map[string][]modelhooks.OutcomeKind{"no": {modelhooks.OutcomeReject}}}
 	s := testSender(c, 1)
 	s.dead = store
-	if err := s.sendAll(context.Background(), []Delivery{sampleDelivery("no", "a"), sampleDelivery("fine", "b")}); err != nil {
+	if err := s.sendAll(context.Background(), singles(sampleDelivery("no", "a"), sampleDelivery("fine", "b"))); err != nil {
 		t.Fatal(err)
 	}
 	if n := len(store.all()); n != 0 {
@@ -177,7 +177,7 @@ func TestSenderKeepsGoingWhenTheStoreFails(t *testing.T) {
 	store := &memStore{saveErr: errors.New("relation does not exist")}
 	s := testSender(downCaller("down"), 1)
 	s.dead = store
-	if err := s.sendAll(context.Background(), []Delivery{sampleDelivery("down", "a")}); err != nil {
+	if err := s.sendAll(context.Background(), singles(sampleDelivery("down", "a"))); err != nil {
 		t.Fatalf("a store that fails must not stop the slot moving: %v", err)
 	}
 }
@@ -189,7 +189,7 @@ func TestSenderDoesNotSaveWhenShutdownCutItShort(t *testing.T) {
 	s.backoff = func(int) time.Duration { return time.Hour }
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 	defer cancel()
-	if err := s.sendAll(ctx, []Delivery{sampleDelivery("down", "a")}); err == nil {
+	if err := s.sendAll(ctx, singles(sampleDelivery("down", "a"))); err == nil {
 		t.Fatal("a shutdown mid-retry must be reported")
 	}
 	if n := len(store.all()); n != 0 {
@@ -222,7 +222,7 @@ func TestATimeoutCountsAsAFailedAttempt(t *testing.T) {
 	d := sampleDelivery("slow", "a")
 	d.View = modelhooks.HookConfigView{TimeoutMs: 20}
 	started := time.Now()
-	if err := s.sendAll(context.Background(), []Delivery{d}); err != nil {
+	if err := s.sendAll(context.Background(), singles(d)); err != nil {
 		t.Fatal(err)
 	}
 	if time.Since(started) > 5*time.Second {
@@ -241,7 +241,7 @@ func TestAHookWithNoTimeoutGetsTheAfterHookDefault(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go func() { <-c.started; cancel() }()
-	_ = s.sendAll(ctx, []Delivery{sampleDelivery("fn", "a")})
+	_ = s.sendAll(ctx, singles(sampleDelivery("fn", "a")))
 	assertLimit(t, <-c.deadlines, AfterHookTimeout)
 }
 
@@ -386,5 +386,17 @@ func TestListIsOrderedAndBounded(t *testing.T) {
 	next, _ := svc.List(context.Background(), ListFilter{After: page[len(page)-1].ID}.Bounded())
 	if len(next) != 10 || next[0].ID != int64(MaxListLimit+1) {
 		t.Fatalf("the next page continues after the last id, got %d", len(next))
+	}
+}
+
+func TestReplayStopsWhenItsTimeIsSpent(t *testing.T) {
+	svc, store := replayRig(t, &recordingCaller{}, "d1", "d2")
+	svc.budget = 0
+	report, err := svc.Replay(context.Background(), Selector{Function: "fn"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(report.Results) != 0 || !report.More || len(store.all()) != 2 {
+		t.Fatalf("a replay out of time leaves the rest and says there are more: %+v", report)
 	}
 }

@@ -46,14 +46,28 @@ func defaultBackoff(attempt int) time.Duration {
 	return min(d, 10*time.Second)
 }
 
-// sendAll delivers every call and returns once each has answered or been given up on.
+// orderedCalls is one save's calls to one hook, read back one at a time and sent in order.
+type orderedCalls interface {
+	count() int
+	delivery(i int) (Delivery, error)
+}
+
+// giveUpAfter is how many calls of one save in a row may use up their attempts before the rest go to
+// the dead letters untried. A hook that is down, or too slow for its calls, would otherwise hold every
+// other hook back for minutes a call, and a save can be hundreds of calls. One that cannot be kept
+// there is tried like any other, so no call is dropped without having been made.
+const giveUpAfter = 3
+
+// sendAll delivers every save's calls and returns once each has answered or been given up on. Saves
+// go out side by side, and the calls of one save in order.
 //
-// An error means the context ended first, so some call may not have been made, and the caller must
-// not move the slot past these changes.
-func (s *sender) sendAll(ctx context.Context, ds []Delivery) error {
+// An error means some call may not have been made, because the context ended or the call could not be
+// read back, and the caller must not move the slot past these changes.
+func (s *sender) sendAll(ctx context.Context, owed []orderedCalls) error {
 	slots := make(chan struct{}, max(s.workers, 1))
+	errs := make([]error, len(owed))
 	var wg sync.WaitGroup
-	for _, d := range ds {
+	for i, calls := range owed {
 		select {
 		case slots <- struct{}{}:
 		case <-ctx.Done():
@@ -61,50 +75,98 @@ func (s *sender) sendAll(ctx context.Context, ds []Delivery) error {
 			return ctx.Err()
 		}
 		wg.Add(1)
-		go func(d Delivery) {
+		go func() {
 			defer wg.Done()
 			defer func() { <-slots }()
-			s.sendOne(ctx, d)
-		}(d)
+			errs[i] = s.sendSeries(ctx, calls)
+		}()
 	}
 	wg.Wait()
-	return ctx.Err()
+	return errors.Join(append(errs, ctx.Err())...)
 }
 
-// sendOne calls one hook, retrying while it does not answer.
-func (s *sender) sendOne(ctx context.Context, d Delivery) {
-	log := Log().WithFields(logrus.Fields{
+// sendSeries makes one save's calls in order. A call that gives up does not stop the ones after it,
+// until giveUpAfter in a row have.
+func (s *sender) sendSeries(ctx context.Context, calls orderedCalls) error {
+	missed := 0
+	for i := range calls.count() {
+		if ctx.Err() != nil {
+			return nil
+		}
+		d, err := calls.delivery(i)
+		if err != nil {
+			return err
+		}
+		if missed >= giveUpAfter && s.keepUntried(ctx, d) {
+			continue
+		}
+		if s.sendOne(ctx, d) {
+			missed = 0
+		} else {
+			missed++
+		}
+	}
+	return nil
+}
+
+func deliveryLog(d Delivery) *logrus.Entry {
+	return Log().WithFields(logrus.Fields{
 		"event":       d.Event,
 		"function":    d.Function,
 		"delivery_id": d.DeliveryID,
 	})
+}
+
+// sendOne calls one hook, retrying while it does not answer, and reports whether it did.
+func (s *sender) sendOne(ctx context.Context, d Delivery) bool {
+	log := deliveryLog(d)
 	var reason string
 	for attempt := 0; attempt < s.attempts; attempt++ {
 		if attempt > 0 && !sleep(ctx, s.backoff(attempt-1)) {
-			return
+			return false
 		}
 		var done bool
 		if reason, done = attemptOnce(ctx, s.call, s.resolve, d, log); done {
-			return
+			return true
 		}
 		log.WithFields(logrus.Fields{"attempt": attempt + 1, "reason": reason}).Warn("after hook did not answer")
 	}
 	if ctx.Err() == nil {
-		s.giveUp(ctx, d, reason, log)
+		s.giveUp(ctx, d, s.attempts, reason)
 	}
+	return false
+}
+
+// keepUntried keeps a delivery that was never made as a dead letter, and reports whether it could.
+func (s *sender) keepUntried(ctx context.Context, d Delivery) bool {
+	if s.dead == nil {
+		return false
+	}
+	reason := fmt.Sprintf("not tried: the %d calls before it in this save did not answer", giveUpAfter)
+	if err := s.keep(ctx, d, 0, reason); err != nil {
+		deliveryLog(d).WithError(err).Warn("an untried delivery could not be kept as a dead letter, so it is sent")
+		return false
+	}
+	deliveryLog(d).WithField("reason", reason).Error("the delivery is kept as a dead letter and can be replayed")
+	return true
+}
+
+// keep saves one dead letter, even when the delivery's own context has ended.
+func (s *sender) keep(ctx context.Context, d Delivery, attempts int, reason string) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), deadLetterWrite)
+	defer cancel()
+	return s.dead.Save(ctx, newDeadLetter(d, attempts, reason))
 }
 
 // giveUp keeps a delivery whose attempts ran out as a dead letter, so the slot can move on without
 // losing it. A store that fails leaves the delivery lost, as it was before dead letters, and says so.
-func (s *sender) giveUp(ctx context.Context, d Delivery, reason string, log *logrus.Entry) {
-	log = log.WithField("attempts", s.attempts)
+func (s *sender) giveUp(ctx context.Context, d Delivery, attempts int, reason string) {
+	log := deliveryLog(d).WithFields(logrus.Fields{"attempts": attempts, "reason": reason})
 	if s.dead == nil {
 		log.Error("after hook gave up; this change was not delivered")
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), deadLetterWrite)
-	defer cancel()
-	if err := s.dead.Save(ctx, newDeadLetter(d, s.attempts, reason)); err != nil {
+	if err := s.keep(ctx, d, attempts, reason); err != nil {
 		log.WithError(err).Error("after hook gave up and the dead letter could not be saved; this change was not delivered")
 		return
 	}

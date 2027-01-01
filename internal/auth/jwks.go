@@ -85,7 +85,7 @@ func (a *API) WellKnownOpenID(w http.ResponseWriter, r *http.Request) error {
 // discoveryScopes lists the scopes the server will grant. openid is left out when ID tokens cannot
 // be signed, so a client reading the document is not invited to ask for it. The shared list is
 // copied, never edited in place.
-func discoveryScopes(canSignIDTokens bool) []string {
+func discoveryScopes(canSignIDTokens bool, mcpScopes []string) []string {
 	scopes := make([]string, 0, len(models.SupportedOAuthScopes)+3)
 	for _, scope := range models.SupportedOAuthScopes {
 		if scope == models.ScopeOpenID && !canSignIDTokens {
@@ -93,10 +93,7 @@ func discoveryScopes(canSignIDTokens bool) []string {
 		}
 		scopes = append(scopes, scope)
 	}
-	// The server grants the MCP scopes for the resources whose policy lists them, so a client
-	// reading this document is told about them all, including the platform MCP's deploy scope.
-	scopes = append(scopes, models.ScopeMCPRead, models.ScopeMCPWrite, models.ScopeMCPDeploy)
-	return scopes
+	return append(scopes, mcpScopes...)
 }
 
 // buildOpenIDConfiguration builds the discovery document of issuer for a configuration.
@@ -132,10 +129,10 @@ func buildOpenIDConfiguration(config *conf.GlobalConfiguration, issuer string) O
 		SubjectTypesSupported:                      []string{"public"},
 		IDTokenSigningAlgValuesSupported:           idTokenAlgs,
 		TokenEndpointAuthMethodsSupported:          []string{"client_secret_basic", "client_secret_post", "none"},
-		CodeChallengeMethodsSupported:              []string{"S256", "plain"},
+		CodeChallengeMethodsSupported:              []string{"S256"},
 		ClientIDMetadataDocumentSupported:          true,
 		AuthorizationResponseIssParameterSupported: true,
-		ScopesSupported:                            discoveryScopes(canSignIDTokens),
+		ScopesSupported:                            discoveryScopes(canSignIDTokens, oauthserver.GrantableMCPScopes(&config.OAuthServer)),
 
 		// OIDC Standard Claims
 		ClaimsSupported: []string{

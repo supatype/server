@@ -43,6 +43,7 @@ It can:
   - `GET /admin/v1/hooks/dead-letters` -> after-hook deliveries whose retries ran out (`function`, `table`, `after`, `limit`); oldest first, without payloads
   - `POST /admin/v1/hooks/dead-letters/replay` -> call the hook again with the same delivery id; body `{"ids":[..]}` or `{"function":"name"}`, at most 100 per call
   - `POST /admin/v1/hooks/dead-letters/discard` -> drop dead letters; same body
+  - An after hook is called once for each table and operation in a transaction, or several times in order when there are more rows than its `rowsPerCall` (100 by default, 1,000 at most) or more than 1 MiB of them. Each such call is its own dead letter when it fails. A save too large for memory is held in a temporary file while it is sent, in the directory `TMPDIR` names. Leave room there for twice the largest save: while it is full the save cannot be read, and every hook waits until there is room
 - `/studio-config` -> Studio config payload
 - `/sql` -> SQL runner endpoint
 - `/supatype-env.json`, `/supatype-env.js` -> the public API address, anon key and the site's public values (see `SUPATYPE_PUBLIC_ENV`)

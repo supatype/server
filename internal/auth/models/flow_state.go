@@ -57,27 +57,21 @@ type CodeChallengeMethod int
 
 const (
 	SHA256 CodeChallengeMethod = iota
-	Plain
 )
 
 func (codeChallengeMethod CodeChallengeMethod) String() string {
-	switch codeChallengeMethod {
-	case SHA256:
+	if codeChallengeMethod == SHA256 {
 		return "s256"
-	case Plain:
-		return "plain"
 	}
 	return ""
 }
 
+// ParseCodeChallengeMethod reads a code_challenge_method. S256 is the only one accepted, in any case.
 func ParseCodeChallengeMethod(codeChallengeMethod string) (CodeChallengeMethod, error) {
-	switch strings.ToLower(codeChallengeMethod) {
-	case "s256":
+	if strings.EqualFold(codeChallengeMethod, "s256") {
 		return SHA256, nil
-	case "plain":
-		return Plain, nil
 	}
-	return 0, fmt.Errorf("unsupported code_challenge method %q", codeChallengeMethod)
+	return 0, fmt.Errorf("unsupported code_challenge_method %q: only S256 is accepted", codeChallengeMethod)
 }
 
 type FlowType int

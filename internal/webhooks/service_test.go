@@ -250,3 +250,23 @@ func TestResendStartsAFreshCycle(t *testing.T) {
 		t.Fatalf("resent delivery = %+v, %v", deliveries, err)
 	}
 }
+
+// A save too large for one hand-over comes in several, and its changes are numbered through them, so
+// two of its rows never share an event id and a hand-over read again adds nothing.
+func TestALargeSavesHandOversNumberItsChanges(t *testing.T) {
+	pool, _ := scratchWebhookPool(t)
+	ctx := context.Background()
+	svc := New(Deps{Manifest: testManifest, Leader: fakeLeader{}, Sender: &fakeSender{}, Secret: testSecret})
+	svc.Attach(NewStore(pool))
+	insert := changelog.WebhookChange{Schema: "public", Table: "posts", Op: "insert", Row: map[string]json.RawMessage{"id": json.RawMessage("1")}}
+	for _, first := range []int{0, 2, 2} {
+		txn := changelog.WebhookTxn{CommitLSN: "0/10", First: first, Changes: []changelog.WebhookChange{insert, insert}}
+		if err := svc.Fold(ctx, []changelog.WebhookTxn{txn}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var n int
+	if err := pool.QueryRow(ctx, "select count(distinct event_id) from integrations.webhook_deliveries").Scan(&n); err != nil || n != 4 {
+		t.Fatalf("%d deliveries for 4 rows, %v", n, err)
+	}
+}

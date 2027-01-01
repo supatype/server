@@ -124,6 +124,7 @@ func Handler(d Deps) (http.Handler, error) {
 	mux := http.NewServeMux()
 	mux.Handle(Path, e)
 	mux.Handle(MetadataPath, http.HandlerFunc(e.metadata))
+	mux.Handle(MetadataPath+"/{$}", http.HandlerFunc(e.metadata))
 	return mux, nil
 }
 

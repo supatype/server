@@ -14,6 +14,8 @@ const (
 	MinCodeChallengeLength        = 43
 	MaxCodeChallengeLength        = 128
 	InvalidPKCEParamsErrorMessage = "PKCE flow requires code_challenge_method and code_challenge"
+	// InvalidPKCEMethodErrorMessage answers a code_challenge_method other than S256.
+	InvalidPKCEMethodErrorMessage = "code_challenge_method must be 'S256'"
 )
 
 var codeChallengePattern = regexp.MustCompile("^[a-zA-Z._~0-9-]+$")
@@ -64,7 +66,22 @@ func isImplicitFlow(flowType models.FlowType) bool {
 	return flowType == models.ImplicitFlow
 }
 
+// checkCodeChallengeMethod refuses a named method other than S256. An empty one is left to the
+// caller, which knows whether a challenge came with it.
+func checkCodeChallengeMethod(codeChallengeMethod string) error {
+	if codeChallengeMethod == "" {
+		return nil
+	}
+	if _, err := models.ParseCodeChallengeMethod(codeChallengeMethod); err != nil {
+		return apierrors.NewBadRequestError(apierrors.ErrorCodeValidationFailed, InvalidPKCEMethodErrorMessage)
+	}
+	return nil
+}
+
 func validatePKCEParams(codeChallengeMethod, codeChallenge string) error {
+	if err := checkCodeChallengeMethod(codeChallengeMethod); err != nil {
+		return err
+	}
 	switch true {
 	case (codeChallenge == "") != (codeChallengeMethod == ""):
 		return apierrors.NewBadRequestError(apierrors.ErrorCodeValidationFailed, InvalidPKCEParamsErrorMessage)

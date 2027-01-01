@@ -202,10 +202,11 @@ func TestASetupHookSaysNoOrDoesNotAnswer(t *testing.T) {
 
 func TestOnlyAPublicHTTPSAddressCanReceiveEvents(t *testing.T) {
 	for base, want := range map[string]bool{
-		"https://shop.example.com": true, "https://shop.example.com/": true, "https://203.0.113.9": true,
+		"https://shop.example.com": true, "https://shop.example.com/": true, "https://8.8.8.8": true,
 		"http://shop.example.com": false, "https://localhost:54321": false, "https://kong": false, "": false,
 		"https://app.localhost": false, "https://Mac.local.": false, "https://10.0.0.4": false, "https://127.0.0.1": false,
 		"https://[::1]": false, "https://[fd00::1]": false, "https://192.168.1.2": false, "https://100.64.0.1:x": false,
+		"https://100.64.0.1": false, "https://203.0.113.9": false,
 	} {
 		s := newTestService(t, Deps{PublicURL: base})
 		address, got := s.eventsURL("acme")

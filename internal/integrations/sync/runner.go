@@ -316,6 +316,8 @@ func (r *Runner) outcome(ctx context.Context, row store.SyncRow, res passResult,
 	switch {
 	case err == nil:
 		return "done", r.finishPass(ctx, row, res)
+	case errors.Is(err, store.ErrNotRunning):
+		return "replaced", nil
 	case errors.Is(err, errStopped):
 		return "stopped", r.deferTo(ctx, row, r.cfg.Now().Add(reauthDelay), attempts, err)
 	case isPermanent(err):

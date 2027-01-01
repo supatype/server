@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"testing"
 	"time"
 )
@@ -128,7 +129,10 @@ func TestACatchUpRunsKeepsItsPlaceAndStartsOverForANewKey(t *testing.T) {
 	if err := s.RestartCatchUp(ctx, "acme", ""); err != nil {
 		t.Fatal(err)
 	}
-	// What the cut-short run still writes must not move the new one.
+	// The run that was going is told to stop, and what it still writes must not move the new one.
+	if err := s.SaveSyncProgress(ctx, rows[0].SyncKey, "old page"); !errors.Is(err, ErrNotRunning) {
+		t.Errorf("a replaced run was let go on: %v", err)
+	}
 	if err := s.CompletePhase(ctx, rows[0].SyncKey, time.Now().Add(time.Hour), "old place"); err != nil {
 		t.Fatal(err)
 	}

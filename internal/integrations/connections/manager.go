@@ -209,27 +209,31 @@ type SaveRequest struct {
 }
 
 func (m *Manager) sealAll(rowID string, in SaveRequest) (store.Sealed, error) {
-	var out store.Sealed
-	for _, part := range []struct {
-		purpose, plain string
-		optional       bool
-		to             **string
-	}{
-		{PurposeKey, in.Key, false, &out.Key},
-		{PurposeRenewal, in.Renewal, true, &out.Renewal},
-		{PurposeEventSecret, in.EventSecret, true, &out.EventSecret},
-	} {
-		if part.optional && part.plain == "" {
-			continue
-		}
-		sealed, err := m.cipher.Seal(rowID, part.purpose, []byte(part.plain))
-		if err != nil {
-			return store.Sealed{}, err
-		}
-		*part.to = &sealed
+	key, err := m.cipher.Seal(rowID, PurposeKey, []byte(in.Key))
+	if err != nil {
+		return store.Sealed{}, err
+	}
+	out := store.Sealed{Key: &key}
+	if out.Renewal, err = m.sealOptional(rowID, PurposeRenewal, in.Renewal); err != nil {
+		return store.Sealed{}, err
+	}
+	if out.EventSecret, err = m.sealOptional(rowID, PurposeEventSecret, in.EventSecret); err != nil {
+		return store.Sealed{}, err
 	}
 	if id := m.cipher.KeyID(); id != "" {
 		out.KeyID = &id
 	}
 	return out, nil
+}
+
+// sealOptional is nil when there is nothing to seal.
+func (m *Manager) sealOptional(rowID, purpose, plain string) (*string, error) {
+	if plain == "" {
+		return nil, nil
+	}
+	sealed, err := m.cipher.Seal(rowID, purpose, []byte(plain))
+	if err != nil {
+		return nil, err
+	}
+	return &sealed, nil
 }

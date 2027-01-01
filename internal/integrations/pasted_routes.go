@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/supatype/server/internal/cimd"
 	"github.com/supatype/server/internal/integrations/connections"
 	eventsync "github.com/supatype/server/internal/integrations/sync"
 	"github.com/supatype/server/internal/utilities"
@@ -80,7 +81,7 @@ var localNames = []string{".localhost", ".local", ".internal", ".test", ".home.a
 
 func isPublicHost(host string) bool {
 	if ip, err := netip.ParseAddr(host); err == nil {
-		return ip.IsGlobalUnicast() && !ip.IsPrivate()
+		return cimd.PublicIP(ip)
 	}
 	host = strings.ToLower(strings.TrimSuffix(host, "."))
 	for _, end := range localNames {

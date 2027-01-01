@@ -67,8 +67,9 @@ func (r *Runner) ensureCatchUps(ctx context.Context) {
 	if r.cfg.CatchUps == nil {
 		return
 	}
-	for name := range r.cfg.Set().Integrations {
-		if catchUpOf(r.cfg.Set(), name) == nil {
+	set := r.cfg.Set()
+	for name := range set.Integrations {
+		if catchUpOf(set, name) == nil {
 			continue
 		}
 		if err := r.cfg.CatchUps.EnsureCatchUp(ctx, name); err != nil && ctx.Err() == nil {
@@ -82,8 +83,7 @@ func (r *Runner) logUnscheduled(integration string) {
 		Error("a catch-up could not be scheduled")
 }
 
-// catchUpRow calls the integration's catch-up hook until it says the run is done, saving its place
-// after every call, so a run that is cut short carries on where it stopped.
+// catchUpRow runs the integration's catch-up from the connection's saved place.
 func (r *Runner) catchUpRow(ctx context.Context, row store.SyncRow) (passResult, error) {
 	res := passResult{mark: row.Cursor}
 	declared := catchUpOf(r.cfg.Set(), row.Integration)
@@ -98,9 +98,16 @@ func (r *Runner) catchUpRow(ctx context.Context, row store.SyncRow) (passResult,
 		return res, err
 	}
 	req := catchUpRequest{Integration: row.Integration, Events: r.cfg.Set().Topics(row.Integration), State: state}
+	return r.catchUpPages(ctx, row, declared.Handler, req)
+}
+
+// catchUpPages calls the catch-up hook until it says the run is done, saving its place after every
+// call, so a run that is cut short carries on where it stopped.
+func (r *Runner) catchUpPages(ctx context.Context, row store.SyncRow, handler string, req catchUpRequest) (passResult, error) {
+	res := passResult{mark: row.Cursor}
 	for {
 		req.Cursor = res.mark
-		answer, err := r.catchUpPage(ctx, declared.Handler, req)
+		answer, err := r.catchUpPage(ctx, handler, req)
 		if err != nil {
 			return res, err
 		}

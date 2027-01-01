@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"reflect"
 	"testing"
 	"time"
@@ -175,6 +176,16 @@ func TestACatchUpStopsWhenItsPlaceCannotBeSavedOrItIsGone(t *testing.T) {
 	none.tick(t)
 	if none.row.reason != errNoHooks.Error() {
 		t.Errorf("row = %+v", none.row)
+	}
+}
+
+func TestACatchUpWhoseKeyWasReplacedOrRemovedStopsAndChangesNothing(t *testing.T) {
+	g := newCatchUpRig(t, "p1", `{"cursor":"p2"}`, `{"cursor":"p3","done":true}`)
+	g.st.saveErr = fmt.Errorf("wrapped: %w", store.ErrNotRunning)
+	due := g.row.due
+	g.tick(t)
+	if len(g.hooks.calls) != 1 || g.row.reason != "" || g.row.Cursor != "p1" || !g.row.due.Equal(due) {
+		t.Errorf("calls %d, row %+v", len(g.hooks.calls), g.row)
 	}
 }
 

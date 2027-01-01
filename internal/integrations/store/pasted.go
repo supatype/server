@@ -17,6 +17,7 @@ type pastedColumns struct {
 	details, state json.RawMessage
 	by             *string
 	at             *time.Time
+	site           *string
 }
 
 // columns are the values to write. A key that was not pasted clears every one of them.
@@ -33,6 +34,9 @@ func (p *PastedDetails) columns() pastedColumns {
 	}
 	if p.ConnectedBy != "" {
 		out.by = &p.ConnectedBy
+	}
+	if p.SiteAddress != "" {
+		out.site = &p.SiteAddress
 	}
 	now := time.Now()
 	out.at = &now
@@ -65,6 +69,19 @@ func (s *Store) RemovePasted(ctx context.Context, was *Connection) (bool, error)
 		return false, fmt.Errorf("integrations store: commit removal: %w", err)
 	}
 	return true, nil
+}
+
+// SetSiteAddress changes the site address of a pasted connection and nothing else. It reports false
+// when no key is connected.
+func (s *Store) SetSiteAddress(ctx context.Context, integration, tenant, address string) (bool, error) {
+	tag, err := s.pool.Exec(ctx,
+		`update integrations.connections set site_address = $1, updated_at = now()
+		  where integration = $2 and tenant = $3 and state = $4 and key_kind = 'pasted' and key_sealed is not null`,
+		address, integration, tenant, ConnectionActive)
+	if err != nil {
+		return false, fmt.Errorf("integrations store: set site address: %w", err)
+	}
+	return tag.RowsAffected() > 0, nil
 }
 
 const (

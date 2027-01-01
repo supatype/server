@@ -138,6 +138,9 @@ type Connection struct {
 	// Display is what Studio shows a person who is about to paste a key: the service's name, where to
 	// make the key and what it must be allowed to do. The server passes it on and never reads it.
 	Display json.RawMessage `json:"display,omitempty"`
+	// SiteAddress asks the person for the address of the project's own site, which the service sends
+	// people back to. Functions get it with the key.
+	SiteAddress bool `json:"siteAddress,omitempty"`
 }
 
 // ObtainPasted is the obtain style of a key a person pastes into Studio.

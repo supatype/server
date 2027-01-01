@@ -341,6 +341,9 @@ func (e *errStore) MergeSessionValues(context.Context, string, string, map[strin
 	return e.err
 }
 func (*errStore) RemovePasted(context.Context, *store.Connection) (bool, error) { return false, nil }
+func (*errStore) SetSiteAddress(context.Context, string, string, string) (bool, error) {
+	return false, nil
+}
 
 func (e *errStore) ActiveTenantsHolding(context.Context, string, string, string) ([]string, error) {
 	return nil, e.err

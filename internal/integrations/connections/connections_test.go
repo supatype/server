@@ -227,6 +227,11 @@ func (f *fakeStore) PutConnection(_ context.Context, in store.PutConnection) (*s
 	}
 	if in.Pasted != nil {
 		r.Details, r.SetupState, r.ConnectedBy = in.Pasted.Details, in.Pasted.SetupState, &in.Pasted.ConnectedBy
+		if site := in.Pasted.SiteAddress; site != "" {
+			r.SiteAddress = &site
+		} else if was := f.rows[in.Integration+"|"+in.Tenant]; was != nil {
+			r.SiteAddress = was.SiteAddress
+		}
 	}
 	if was := f.rows[in.Integration+"|"+in.Tenant]; was != nil && was.KeySealed != nil {
 		r.Replaced = was

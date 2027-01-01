@@ -270,8 +270,8 @@ func (it Integration) validatePasted() error {
 		return nil
 	}
 	if c.Obtain != ObtainPasted {
-		if c.Setup != "" || c.CatchUp != nil {
-			return errors.New("connection: setup and catchUp need obtain pasted")
+		if c.Setup != "" || c.CatchUp != nil || c.SiteAddress {
+			return errors.New("connection: setup, catchUp and siteAddress need obtain pasted")
 		}
 		return nil
 	}

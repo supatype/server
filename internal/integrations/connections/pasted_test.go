@@ -96,6 +96,7 @@ func newPastedRig(t *testing.T, c *Cipher, secrets mapSecrets) *pastedRig {
 	g.mux = http.NewServeMux()
 	g.mux.Handle("/integrations/v1/connections/{integration}", routes)
 	g.mux.HandleFunc("POST /integrations/v1/connections/{integration}/catch-up", routes.CatchUp)
+	g.mux.HandleFunc("PUT /integrations/v1/connections/{integration}/site-address", routes.SetSiteAddress)
 	g.mux.HandleFunc("GET /integrations/v1/connections/{$}", routes.List)
 	return g
 }
@@ -188,7 +189,7 @@ func TestTheEventSecretComesFromTheConnectionOrNotAtAll(t *testing.T) {
 
 func TestOnlyTheServiceRoleReachesAPastedConnection(t *testing.T) {
 	g := newPastedRig(t, onCipher(t), nil)
-	for _, tc := range [][2]string{{"GET", "acme"}, {"PUT", "acme"}, {"DELETE", "acme"}, {"POST", "acme/catch-up"}, {"GET", ""}} {
+	for _, tc := range [][2]string{{"GET", "acme"}, {"PUT", "acme"}, {"DELETE", "acme"}, {"POST", "acme/catch-up"}, {"PUT", "acme/site-address"}, {"GET", ""}} {
 		req := httptest.NewRequest(tc[0], "/integrations/v1/connections/"+tc[1], strings.NewReader(`{"key":"k"}`))
 		rec := httptest.NewRecorder()
 		g.mux.ServeHTTP(rec, req)

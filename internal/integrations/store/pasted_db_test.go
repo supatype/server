@@ -177,3 +177,31 @@ func TestWhatSetupKeptIsReadBackUntilTheKeyGoes(t *testing.T) {
 		t.Error("a store that cannot be read gave no error")
 	}
 }
+
+func TestASiteAddressOutlivesAReplacedKeyAndNotARemovedOne(t *testing.T) {
+	s := migratedStore(t)
+	ctx := context.Background()
+	if changed, err := s.SetSiteAddress(ctx, "acme", "", "https://a.test"); changed || err != nil {
+		t.Errorf("with no connection: %v %v", changed, err)
+	}
+	putPasted(t, s, "one", &PastedDetails{SiteAddress: "https://a.test"})
+	if c := putPasted(t, s, "two", &PastedDetails{}); c.SiteAddress == nil || *c.SiteAddress != "https://a.test" {
+		t.Errorf("after a replacement: %v", c.SiteAddress)
+	}
+	if changed, err := s.SetSiteAddress(ctx, "acme", "", "https://b.test"); !changed || err != nil {
+		t.Fatalf("change: %v %v", changed, err)
+	}
+	c, err := s.GetConnection(ctx, "acme", "")
+	if err != nil || *c.SiteAddress != "https://b.test" || *c.KeySealed != "two" {
+		t.Errorf("changed = %+v, %v", c, err)
+	}
+	if _, err := s.RemovePasted(ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	if c, err = s.GetConnection(ctx, "acme", ""); err != nil || c.SiteAddress != nil {
+		t.Errorf("after a removal: %v %v", c.SiteAddress, err)
+	}
+	if changed, err := s.SetSiteAddress(ctx, "acme", "", "https://c.test"); changed || err != nil {
+		t.Errorf("on a removed connection: %v %v", changed, err)
+	}
+}

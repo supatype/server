@@ -57,7 +57,10 @@ type setupAnswer struct {
 // pastedKey is a key a person asked to connect.
 type pastedKey struct {
 	integration, hook, key, eventSecret, eventsURL, actor string
-	nonProduction                                         bool
+	// siteAddress is empty to keep the one the connection already has. asksSite is an integration that
+	// cannot do without one.
+	siteAddress             string
+	asksSite, nonProduction bool
 }
 
 // PastedKeys connects, replaces and disconnects the keys people paste.
@@ -77,6 +80,9 @@ func (p *PastedKeys) connect(ctx context.Context, in pastedKey) (leftover bool, 
 	if !p.m.EncryptionOn() {
 		return false, ErrEncryptionKeyMissing
 	}
+	if err := p.needsSite(ctx, in); err != nil {
+		return false, err
+	}
 	answer, err := p.callConnect(ctx, in)
 	if err != nil {
 		return false, err
@@ -91,6 +97,22 @@ func (p *PastedKeys) connect(ctx context.Context, in pastedKey) (leftover bool, 
 		return false, nil
 	}
 	return p.undoRow(ctx, in.hook, row.Replaced) != nil, nil
+}
+
+// needsSite refuses a first key that comes without the site address its integration asks for. A key
+// that replaces another needs none: the connection keeps the address it has.
+func (p *PastedKeys) needsSite(ctx context.Context, in pastedKey) error {
+	if !in.asksSite || in.siteAddress != "" {
+		return nil
+	}
+	row, err := p.m.pastedRow(ctx, in.integration)
+	if err != nil {
+		return err
+	}
+	if row == nil {
+		return errSiteAddressNeeded
+	}
+	return nil
 }
 
 func (p *PastedKeys) callConnect(ctx context.Context, in pastedKey) (setupAnswer, error) {
@@ -133,7 +155,7 @@ func (a setupAnswer) check(key string) error {
 func (p *PastedKeys) save(ctx context.Context, in pastedKey, a setupAnswer) (*store.Connection, error) {
 	return p.m.Save(ctx, SaveRequest{
 		Integration: in.integration, Tenant: noTenant, KeyKind: "pasted", Key: in.key, EventSecret: a.EventSecret,
-		Pasted: &store.PastedDetails{Details: a.Details, SetupState: a.State, ConnectedBy: in.actor},
+		Pasted: &store.PastedDetails{Details: a.Details, SetupState: a.State, ConnectedBy: in.actor, SiteAddress: in.siteAddress},
 	})
 }
 

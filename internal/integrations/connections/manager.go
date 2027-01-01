@@ -31,6 +31,8 @@ type Key struct {
 	ExpiresAt *time.Time // nil when it does not expire or the expiry is unknown
 	Scopes    []string
 	Kind      string // the connection's obtain style
+	// SiteAddress is the project's own site, given beside a pasted key. Empty when none was.
+	SiteAddress string
 }
 
 // Store is what the manager needs from the connection table.
@@ -43,6 +45,7 @@ type Store interface {
 	MergeSessionValues(ctx context.Context, integration, tenant string, values map[string]any) error
 	ActiveTenantsHolding(ctx context.Context, integration, name, value string) ([]string, error)
 	RemovePasted(ctx context.Context, was *store.Connection) (bool, error)
+	SetSiteAddress(ctx context.Context, integration, tenant, address string) (bool, error)
 }
 
 // Manager hands out keys: stored ones, opened from the connection table, and static ones, read from
@@ -122,7 +125,15 @@ func (m *Manager) Current(ctx context.Context, integration, tenant string) (Key,
 	if err != nil {
 		return Key{}, err
 	}
-	return Key{Value: value, ExpiresAt: row.KeyExpiresAt, Scopes: row.Scopes, Kind: row.KeyKind}, nil
+	return Key{Value: value, ExpiresAt: row.KeyExpiresAt, Scopes: row.Scopes, Kind: row.KeyKind, SiteAddress: textOr(row.SiteAddress)}, nil
+}
+
+// textOr is the text of a column that may be null, empty when it is.
+func textOr(column *string) string {
+	if column == nil {
+		return ""
+	}
+	return *column
 }
 
 // openKey opens the key stored on a row. A row with none is ErrNoConnection; one that cannot be

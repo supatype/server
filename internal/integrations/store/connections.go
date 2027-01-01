@@ -49,6 +49,8 @@ type Connection struct {
 	// ConnectedBy is the Studio user who pasted the key, and ConnectedAt when.
 	ConnectedBy *string
 	ConnectedAt *time.Time
+	// SiteAddress is the project's own site, given beside a pasted key. Nil when none was.
+	SiteAddress *string
 	CreatedAt   time.Time
 	UpdatedAt   time.Time
 	// Replaced is the row a PutConnection wrote over, when that row held a key. It is read under the
@@ -104,11 +106,13 @@ type PastedDetails struct {
 	Details     json.RawMessage
 	SetupState  json.RawMessage
 	ConnectedBy string
+	// SiteAddress is the project's own site. Empty keeps the one the connection already has.
+	SiteAddress string
 }
 
 const connectionColumns = `id::text, integration, tenant, state, key_kind, scopes, key_sealed, key_expires_at,
 	renewal_sealed, renewal_expires_at, key_id, last_renewed_at, key_swap, session_values,
-	event_secret_sealed, details, setup_state, connected_by, connected_at, created_at, updated_at`
+	event_secret_sealed, details, setup_state, connected_by, connected_at, site_address, created_at, updated_at`
 
 func scanConnection(row pgx.Row) (*Connection, error) {
 	var (
@@ -117,7 +121,7 @@ func scanConnection(row pgx.Row) (*Connection, error) {
 	)
 	err := row.Scan(&c.ID, &c.Integration, &c.Tenant, &c.State, &c.KeyKind, &c.Scopes, &c.KeySealed,
 		&c.KeyExpiresAt, &c.RenewalSealed, &c.RenewalExpiresAt, &c.KeyID, &c.LastRenewedAt, &c.KeySwap,
-		&values, &c.EventSecretSealed, &c.Details, &c.SetupState, &c.ConnectedBy, &c.ConnectedAt, &c.CreatedAt, &c.UpdatedAt)
+		&values, &c.EventSecretSealed, &c.Details, &c.SetupState, &c.ConnectedBy, &c.ConnectedAt, &c.SiteAddress, &c.CreatedAt, &c.UpdatedAt)
 	if err != nil {
 		return nil, err
 	}
@@ -156,7 +160,7 @@ func (s *Store) HasConnection(ctx context.Context, integration, tenant string) (
 }
 
 // clearPasted empties the columns only a pasted connection fills.
-const clearPasted = `event_secret_sealed = null, details = '{}', setup_state = '{}', connected_by = null, connected_at = null`
+const clearPasted = `event_secret_sealed = null, details = '{}', setup_state = '{}', connected_by = null, connected_at = null, site_address = null`
 
 // ResetConnection marks an integration tenant's connection removed and clears its sealed secrets,
 // so the next token-exchange sign-in obtains and stores a fresh key. It reports whether a connection
@@ -216,12 +220,13 @@ func (s *Store) PutConnection(ctx context.Context, in PutConnection) (*Connectio
 	row := tx.QueryRow(ctx,
 		`update integrations.connections set
 			event_secret_sealed = $10, details = $11, setup_state = $12, connected_by = $13, connected_at = $14,
+			site_address = case when $14::timestamptz is not null then coalesce($15, site_address) end,
 			state = $2, key_kind = $3, scopes = $4, key_sealed = $5, key_expires_at = $6,
 			renewal_sealed = $7, renewal_expires_at = $8, key_id = $9, last_renewed_at = now(), key_swap = null, updated_at = now()
 		 where id = $1::uuid returning `+connectionColumns,
 		rowID, ConnectionActive, in.KeyKind, scopes, sealed.Key, in.KeyExpiresAt,
 		sealed.Renewal, in.RenewalExpiresAt, sealed.KeyID,
-		sealed.EventSecret, pasted.details, pasted.state, pasted.by, pasted.at)
+		sealed.EventSecret, pasted.details, pasted.state, pasted.by, pasted.at, pasted.site)
 	c, err := scanConnection(row)
 	if err != nil {
 		return nil, fmt.Errorf("integrations store: write connection: %w", err)

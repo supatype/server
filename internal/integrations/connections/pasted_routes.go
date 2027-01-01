@@ -61,6 +61,10 @@ type pastedStatus struct {
 	CatchUp     *catchUpStatus `json:"catchUp,omitempty"`
 	// Leftover says the service still holds what an earlier key set up, to be removed there by hand.
 	Leftover bool `json:"leftover,omitempty"`
+	// AsksSiteAddress is an integration that needs the address of the project's site, and SiteAddress
+	// the one it was given.
+	AsksSiteAddress bool   `json:"asksSiteAddress,omitempty"`
+	SiteAddress     string `json:"siteAddress,omitempty"`
 }
 
 type catchUpStatus struct {
@@ -118,6 +122,34 @@ func (p *PastedRoutes) CatchUp(w http.ResponseWriter, r *http.Request) {
 	p.finish(w, r, integration, false, p.CatchUps.CatchUpNow(r.Context(), integration, noTenant))
 }
 
+// SetSiteAddress serves PUT /integrations/v1/connections/{integration}/site-address: change the address
+// of the project's site and leave the key alone.
+func (p *PastedRoutes) SetSiteAddress(w http.ResponseWriter, r *http.Request) {
+	integration, conn, ok := p.admitted(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		SiteAddress string `json:"siteAddress"`
+	}
+	if !readPastedBody(w, r, &body, "siteAddress") {
+		return
+	}
+	p.finish(w, r, integration, false, p.Keys.changeSite(r.Context(), integration, conn, body.SiteAddress))
+}
+
+// readPastedBody reads a small JSON body, or answers 400 naming the field it needs. The decoder's own
+// error can quote the body, so it is not passed on.
+func readPastedBody(w http.ResponseWriter, r *http.Request, into any, field string) bool {
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxPastedBody))
+	dec.DisallowUnknownFields()
+	if dec.Decode(into) == nil {
+		return true
+	}
+	utilities.WriteCodeMessage(w, http.StatusBadRequest, "invalid_request", "the body must be JSON with a \""+field+"\"")
+	return false
+}
+
 func (p *PastedRoutes) isService(w http.ResponseWriter, r *http.Request) bool {
 	if modes.ServiceRoleBearer(r, p.ServiceKey()) {
 		return true
@@ -140,31 +172,48 @@ func (p *PastedRoutes) admitted(w http.ResponseWriter, r *http.Request) (string,
 }
 
 func (p *PastedRoutes) put(w http.ResponseWriter, r *http.Request, integration string, conn spec.Connection) {
+	in, ok := p.readKey(w, r, integration, conn)
+	if !ok {
+		return
+	}
+	if address, reachable := p.EventsURL(integration); reachable {
+		in.eventsURL = address
+	}
+	in.integration, in.hook, in.actor = integration, conn.Setup, p.Actor(r)
+	in.asksSite, in.nonProduction = conn.SiteAddress, p.NonProduction
+	leftover, err := p.Keys.connect(r.Context(), in)
+	p.finish(w, r, integration, leftover, err)
+}
+
+// readKey reads what a person sent, or answers with what is wrong with it.
+func (p *PastedRoutes) readKey(w http.ResponseWriter, r *http.Request, integration string, conn spec.Connection) (pastedKey, bool) {
 	var body struct {
 		Key         string `json:"key"`
 		EventSecret string `json:"eventSecret"`
+		SiteAddress string `json:"siteAddress"`
 	}
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxPastedBody))
-	dec.DisallowUnknownFields()
-	// The decoder's own error can quote the body, so it is not passed on.
-	if dec.Decode(&body) != nil {
-		utilities.WriteCodeMessage(w, http.StatusBadRequest, "invalid_request", `the body must be JSON with a "key"`)
-		return
+	if !readPastedBody(w, r, &body, "key") {
+		return pastedKey{}, false
 	}
-	key, eventSecret := strings.TrimSpace(body.Key), strings.TrimSpace(body.EventSecret)
-	if !isOneWord(key) || (eventSecret != "" && !isOneWord(eventSecret)) {
+	in := pastedKey{key: strings.TrimSpace(body.Key), eventSecret: strings.TrimSpace(body.EventSecret)}
+	if !isOneWord(in.key) || (in.eventSecret != "" && !isOneWord(in.eventSecret)) {
 		utilities.WriteCodeMessage(w, http.StatusBadRequest, "bad_key", "That does not look like a key. Copy it again and paste the whole of it.")
-		return
+		return pastedKey{}, false
 	}
-	address, reachable := p.EventsURL(integration)
-	if !reachable {
-		address = ""
+	var err error
+	if in.siteAddress, err = askedSite(conn, body.SiteAddress); err != nil {
+		p.refuse(w, integration, err)
+		return pastedKey{}, false
 	}
-	leftover, err := p.Keys.connect(r.Context(), pastedKey{
-		integration: integration, hook: conn.Setup, key: key, eventSecret: eventSecret, eventsURL: address, actor: p.Actor(r),
-		nonProduction: p.NonProduction,
-	})
-	p.finish(w, r, integration, leftover, err)
+	return in, true
+}
+
+// askedSite is the site address sent beside a key, empty when none was sent or none is asked for.
+func askedSite(conn spec.Connection, typed string) (string, error) {
+	if !conn.SiteAddress || strings.TrimSpace(typed) == "" {
+		return "", nil
+	}
+	return siteAddress(typed)
 }
 
 // isOneWord is true for printable text with no space in it, which every key is.
@@ -193,7 +242,7 @@ func (p *PastedRoutes) status(ctx context.Context, integration string) (pastedSt
 	if err != nil {
 		return pastedStatus{}, err
 	}
-	out := pastedStatus{Integration: integration, Display: conn.Display, EncryptionOn: p.Keys.m.EncryptionOn()}
+	out := pastedStatus{Integration: integration, Display: conn.Display, EncryptionOn: p.Keys.m.EncryptionOn(), AsksSiteAddress: conn.SiteAddress}
 	out.EventsURL, out.EventsReachable = p.EventsURL(integration)
 	row, err := p.Keys.m.pastedRow(ctx, integration)
 	if err != nil {
@@ -204,17 +253,12 @@ func (p *PastedRoutes) status(ctx context.Context, integration string) (pastedSt
 		return out, nil
 	}
 	out.Connected, out.Details, out.ConnectedAt = true, row.Details, row.ConnectedAt
-	if row.ConnectedBy != nil {
-		out.ConnectedBy = *row.ConnectedBy
-	}
+	out.ConnectedBy, out.SiteAddress = textOr(row.ConnectedBy), textOr(row.SiteAddress)
 	run, err := p.CatchUps.CatchUp(ctx, integration, noTenant)
 	if err != nil || run == nil {
 		return out, err
 	}
-	out.CatchUp = &catchUpStatus{Status: run.Status, NextAt: run.NextAt, CompletedAt: run.CompletedAt}
-	if run.LastError != nil {
-		out.CatchUp.LastError = *run.LastError
-	}
+	out.CatchUp = &catchUpStatus{Status: run.Status, NextAt: run.NextAt, CompletedAt: run.CompletedAt, LastError: textOr(run.LastError)}
 	return out, nil
 }
 
@@ -242,6 +286,10 @@ func (p *PastedRoutes) refuse(w http.ResponseWriter, integration string, err err
 		if no.Message != "" {
 			message = shorten(no.Message)
 		}
+	case errors.Is(err, errSiteAddress):
+		status, code, message = http.StatusBadRequest, "bad_site_address", "That does not look like the address of a site. It should look like https://shop.example.com"
+	case errors.Is(err, errSiteAddressNeeded):
+		status, code, message = http.StatusBadRequest, "site_address_needed", "Give the address of your site too. People are sent back there."
 	case errors.Is(err, ErrNotConfigured), errors.Is(err, ErrNotPasted):
 		status, code, message = http.StatusNotFound, "integration_not_found", "This project has no integration of that name that takes a key."
 	case errors.Is(err, ErrNoConnection):

@@ -38,4 +38,4 @@ var schemaAdvice = map[string]string{
 
 // takePayments tells the agent how a project takes payments, and that the key never goes through it.
 const takePayments = "To take payments with Stripe, add `export * from \"@supatype/stripe/schema\"` to the schema entry file and plan it, then apply once approved. " +
-	"After that a person connects Stripe in Studio, under Integrations. Never ask for a Stripe key in chat, and never put one in a file."
+	"After that a person connects Stripe in Studio, under Integrations, and gives the address of their site there, which is where buyers are sent back to. Never ask for a Stripe key in chat, and never put one in a file."

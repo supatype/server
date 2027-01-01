@@ -90,6 +90,8 @@ type handoutResponse struct {
 	Budget    *handoutBudget `json:"budget"`
 	// Tenant is the tenant the key belongs to: the one asked for, or the one a match resolved to.
 	Tenant string `json:"tenant"`
+	// SiteAddress is the project's own site, when a person gave it beside the key.
+	SiteAddress string `json:"siteAddress,omitempty"`
 }
 
 func (h *handout) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -241,7 +243,7 @@ func (h *handout) writeKey(w http.ResponseWriter, integration, tenant string, co
 	if err != nil {
 		return writeHandoutError(w, http.StatusInternalServerError, "internal_error", "the connection's key header cannot be built")
 	}
-	out := handoutResponse{Key: key.Value, BaseURL: base, Header: handoutHeader{Name: name, Value: value}, Tenant: tenant}
+	out := handoutResponse{Key: key.Value, BaseURL: base, Header: handoutHeader{Name: name, Value: value}, Tenant: tenant, SiteAddress: key.SiteAddress}
 	if key.ExpiresAt != nil {
 		s := key.ExpiresAt.UTC().Format(time.RFC3339)
 		out.ExpiresAt = &s

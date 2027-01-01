@@ -425,6 +425,8 @@ func (s *Service) Handler() http.Handler {
 	for _, method := range []string{http.MethodGet, http.MethodPut, http.MethodDelete} {
 		mux.HandleFunc(method+" /integrations/v1/connections/{integration}", connection)
 	}
+	mux.HandleFunc("PUT /integrations/v1/connections/{integration}/site-address",
+		s.pasted(func(p *connections.PastedRoutes) http.HandlerFunc { return p.SetSiteAddress }))
 	mux.HandleFunc("GET /integrations/v1/connections",
 		s.pasted(func(p *connections.PastedRoutes) http.HandlerFunc { return p.List }))
 	mux.HandleFunc("POST /integrations/v1/connections/{integration}/catch-up",

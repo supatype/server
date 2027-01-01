@@ -42,6 +42,20 @@ const (
 // later save waits behind them, so the function never gets an older row after a newer one.
 type lane struct{ schema, table, function string }
 
+// table is a table of the project's.
+type table struct{ schema, name string }
+
+// place is where a save is among those of its table: where it committed in the change log, and which of
+// its transaction's kinds of write to the table it is.
+type place struct {
+	lsn  uint64
+	kind int
+}
+
+func (p place) before(other place) bool {
+	return p.lsn < other.lsn || (p.lsn == other.lsn && p.kind < other.kind)
+}
+
 var (
 	// errQueueFull means a save does not fit in what the queue may hold.
 	errQueueFull = errors.New("the queue of large saves is full")
@@ -55,9 +69,12 @@ var (
 type laneState struct {
 	lane
 	waiting bool
-	// stored is the commit position of the newest save stored for it.
-	stored uint64
+	// stored is the newest save stored for it.
+	stored place
 }
+
+// of is the table the lane is for.
+func (l lane) of() table { return table{l.schema, l.table} }
 
 // queuedSave is a save on its way into the queue.
 type queuedSave struct {
@@ -65,6 +82,8 @@ type queuedSave struct {
 	// key names the save, the same whenever it is read again.
 	key       string
 	commitLSN string
+	// kind is the save's place.kind.
+	kind      int
 	operation string
 	event     string
 	depth     int
@@ -74,7 +93,9 @@ type queuedSave struct {
 // queuedCall is the next call a lane owes.
 type queuedCall struct {
 	saveID int64
-	part   int
+	// key is the save's. A database restored from a backup can give another save the same id.
+	key  string
+	part int
 	// missed is how many calls of the save in a row went unanswered before this one.
 	missed int
 	// unreadable says why the stored call cannot be made, and is nil for one that can.
@@ -140,8 +161,8 @@ type queue struct {
 	// waits for them up to holdUntil.
 	loaded              bool
 	askAgain, holdUntil time.Time
-	// stored is the commit position of the newest save stored for each lane.
-	stored map[lane]uint64
+	// stored is the newest save stored for each table, as of when the lanes were read and since.
+	stored map[table]place
 	// owed is the last count, made at counted, and pruned is when finished saves were last cleared.
 	owed            Backlog
 	counted, pruned time.Time
@@ -151,7 +172,7 @@ func newQueue(store QueueStore, s *sender, hooks func() map[string]modelhooks.Ta
 	return &queue{
 		store: store, sender: s, hooks: hooks, patience: queuePatience,
 		slots: make(chan struct{}, queueWorkers), slow: make(chan struct{}, queueWorkers),
-		running: map[lane]bool{}, unrecorded: map[lane][]sentCall{}, stored: map[lane]uint64{},
+		running: map[lane]bool{}, unrecorded: map[lane][]sentCall{}, stored: map[table]place{},
 	}
 }
 
@@ -194,8 +215,13 @@ func (q *queue) ready(ctx context.Context) bool {
 		q.unread(err)
 		return false
 	}
+	// What is remembered is dropped: the database may have been restored to an earlier moment since, and
+	// then the change log counts from there again.
+	q.stored = map[table]place{}
 	for _, l := range lanes {
-		q.stored[l.lane] = max(q.stored[l.lane], l.stored)
+		if t := l.of(); q.stored[t].before(l.stored) {
+			q.stored[t] = l.stored
+		}
 		if l.waiting {
 			q.wake(l.lane)
 		}
@@ -274,16 +300,6 @@ func (q *queue) sending() bool {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	return len(q.running) > 0
-}
-
-// waitIdle returns once a lane has nothing left to send.
-func (q *queue) waitIdle(ctx context.Context, l lane) error {
-	for q.busy(l) {
-		if !sleep(ctx, idlePoll) {
-			return ctx.Err()
-		}
-	}
-	return nil
 }
 
 // emptied takes a lane off the running ones, unless it was given more since it last looked.
@@ -430,11 +446,11 @@ func (q *queue) configured() map[string]modelhooks.TableHooksView {
 }
 
 // asConfigured is a stored call as the hook is set up now: with the longer timeout set since for one that
-// was too slow, and to the function the hook has been pointed at since. A hook that is gone from the
-// manifest keeps the function it was stored with.
+// was too slow, and to the function the hook has been pointed at since, once none of the table's hooks is
+// the one it was stored with. A hook that is gone from the manifest keeps its function.
 func asConfigured(hooks map[string]modelhooks.TableHooksView, d Delivery) Delivery {
 	now := hooks[d.Table][d.Event]
-	if now.Function != "" {
+	if now.Function != "" && !names(hooks[d.Table], d.Function) {
 		d.Function = now.Function
 	}
 	d.View.TimeoutMs = currentTimeout(hooks, d)
@@ -450,74 +466,138 @@ func currentTimeout(hooks map[string]modelhooks.TableHooksView, d Delivery) int 
 	return d.View.TimeoutMs
 }
 
-// wantsQueue reports whether a save goes through the queue: it is large, or one before it in its lane
-// is still being sent and the hook did not ask to go ahead of it, or it may be stored already.
-func (q *queue) wantsQueue(s *series) bool {
-	return s.count() > directCalls || q.mustWait(s) || (s.position() > 0 && s.position() == q.stored[s.lane()])
+// laneOf is the lane a save goes in: its hook's own, or the lane of a function the table's hooks no longer
+// name, while that is being sent. What such a lane holds goes to the function named now, so a save for
+// that function belongs behind it.
+func (q *queue) laneOf(s *series) lane {
+	own := s.lane()
+	if q == nil || q.busy(own) {
+		return own
+	}
+	hooks := q.configured()
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	for l := range q.running {
+		if l.schema == own.schema && l.table == own.table && !names(hooks[l.table], l.function) {
+			return l
+		}
+	}
+	return own
 }
 
+// names reports whether any of a table's hooks is the function.
+func names(hooks modelhooks.TableHooksView, function string) bool {
+	for _, h := range hooks {
+		if h.Function == function {
+			return true
+		}
+	}
+	return false
+}
+
+// mustWait reports whether a save has to go behind one still being sent.
 func (q *queue) mustWait(s *series) bool {
-	return !s.group.cfg.SkipLargeSaves && q.busy(s.lane())
+	return !s.group.cfg.SkipLargeSaves && q.busy(q.laneOf(s))
+}
+
+// dealtWith reports whether a save, read again, was sent or stored before. Whatever is ahead of a save
+// of the same table has been sent or stored by the time the save is stored, whichever function it is
+// for, so that holds of everything up to the newest one stored.
+func (q *queue) dealtWith(s *series) bool {
+	at := s.place()
+	return at.lsn > 0 && !q.stored[s.table()].before(at)
+}
+
+// routing is one batch on its way through the queue.
+type routing struct {
+	*queue
+	// direct is what is left to send now, and held the tables it holds saves of.
+	direct []orderedCalls
+	held   map[table]bool
 }
 
 // route stores the saves that belong in the queue, sends those that must go before them, and returns
 // the rest, to be sent now.
-//
-// Whatever is ahead of a save in its lane has been sent or stored by the time the save is stored. So
-// when the change log is read again from further back, a save older than the newest one stored for its
-// lane is known to be dealt with, and is not sent after it.
 func (q *queue) route(ctx context.Context, owed []*series) ([]orderedCalls, error) {
-	ready := q.ready(ctx)
-	direct := make([]orderedCalls, 0, len(owed))
-	held := map[lane]bool{}
+	// Asked even when nothing is owed, so what an earlier session left is picked up.
+	q.ready(ctx)
+	r := &routing{queue: q, direct: make([]orderedCalls, 0, len(owed)), held: map[table]bool{}}
 	for _, s := range owed {
-		l := s.lane()
-		if ready && s.position() > 0 && s.position() < q.stored[l] {
+		if q.ready(ctx) && q.dealtWith(s) {
 			continue
 		}
-		wants := ready && q.wantsQueue(s)
-		if wants && held[l] {
-			if err := q.sender.sendAll(ctx, direct); err != nil {
-				return nil, err
-			}
-			direct, held = nil, map[lane]bool{}
-		}
-		queued, err := q.putOrWait(ctx, s, wants)
+		queued, err := r.putOrWait(ctx, s)
 		if err != nil {
 			return nil, err
 		}
 		if !queued {
-			direct, held[l] = append(direct, s), true
+			r.direct, r.held[s.table()] = append(r.direct, s), true
 		}
 	}
-	return direct, nil
+	return r.direct, nil
 }
 
-// putOrWait stores a save that belongs in the queue. One that does not, or could not be stored, is the
-// caller's to send once those ahead of it in its lane are gone.
-func (q *queue) putOrWait(ctx context.Context, s *series, wants bool) (queued bool, err error) {
-	if wants {
-		if queued, err = q.put(ctx, s); queued || err != nil {
-			return queued, err
+// putOrWait stores a save that is large, or behind one that is still being sent. Any other, and one there
+// is no room for, is the caller's to send. While the queue cannot be used the save waits for the lane to
+// empty, or for the queue to work again.
+func (r *routing) putOrWait(ctx context.Context, s *series) (queued bool, err error) {
+	for {
+		if r.ready(ctx) && (s.count() > directCalls || r.mustWait(s)) {
+			if err := r.sendAhead(ctx, s); err != nil {
+				return false, err
+			}
+			if queued, err = r.put(ctx, s); queued || err != nil {
+				return queued, err
+			}
+			if r.loaded {
+				return false, r.waitIdle(ctx, s)
+			}
+		}
+		if !r.mustWait(s) {
+			return false, nil
+		}
+		if !sleep(ctx, idlePoll) {
+			return false, ctx.Err()
 		}
 	}
-	if q.mustWait(s) {
-		return false, q.waitIdle(ctx, s.lane())
+}
+
+// sendAhead sends what is held when any of it is of the same table as a save about to be stored.
+func (r *routing) sendAhead(ctx context.Context, s *series) error {
+	if !r.held[s.table()] {
+		return nil
 	}
-	return false, nil
+	if err := r.sender.sendAll(ctx, r.direct); err != nil {
+		return err
+	}
+	r.direct, r.held = nil, map[table]bool{}
+	return nil
+}
+
+// waitIdle returns once nothing is left to send ahead of a save.
+func (q *queue) waitIdle(ctx context.Context, s *series) error {
+	for q.mustWait(s) {
+		if !sleep(ctx, idlePoll) {
+			return ctx.Err()
+		}
+	}
+	return nil
 }
 
 // put stores one save and reports whether it could. A small save waits for room behind the one it
 // follows. An error means the batch has to be read again.
 func (q *queue) put(ctx context.Context, s *series) (bool, error) {
-	err := q.store.Put(ctx, s.queued(), s)
+	save := s.queued()
+	save.lane = q.laneOf(s)
+	err := q.store.Put(ctx, save, s)
 	for errors.Is(err, errQueueFull) && s.count() <= directCalls && q.mustWait(s) && sleep(ctx, roomPoll) {
-		err = q.store.Put(ctx, s.queued(), s)
+		save.lane = q.laneOf(s)
+		err = q.store.Put(ctx, save, s)
 	}
 	switch {
 	case err == nil:
-		q.stored[s.lane()] = s.position()
-		q.wake(s.lane())
+		q.stored[s.table()] = s.place()
+		q.wake(save.lane)
 		return true, nil
 	case ctx.Err() != nil:
 		return false, ctx.Err()

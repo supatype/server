@@ -77,6 +77,9 @@ type group struct {
 	shape                    modelhooks.TableShape
 	// section is which of the transaction's sections holds the changes.
 	section int
+	// kind counts the sections of the same table before this one. Unlike section, it stays the same when
+	// the hooks of another table change between two reads.
+	kind int
 }
 
 // plan is what a committed transaction owes, before its rows are read back.
@@ -94,11 +97,16 @@ func (b builder) plan(txn *Txn) plan {
 	}
 	p.who = b.identity(txn.Actor)
 	skipTable := b.requestPathTable(txn.Actor)
+	kinds := map[table]int{}
 	for i, s := range txn.Sections {
+		t := table{s.Schema, s.Table}
+		kind := kinds[t]
+		kinds[t]++
 		if s.Table == skipTable {
 			continue
 		}
 		if g := b.newGroup(i, s); g != nil {
+			g.kind = kind
 			p.groups = append(p.groups, g)
 		}
 	}

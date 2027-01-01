@@ -48,7 +48,7 @@ func (m *memQueue) Lanes(context.Context) ([]laneState, error) {
 	var out []laneState
 	for _, s := range m.saves {
 		at, _ := ParseLSN(s.commitLSN)
-		out = append(out, laneState{s.lane, s.next < len(s.calls), at})
+		out = append(out, laneState{s.lane, s.next < len(s.calls), place{at, s.kind}})
 	}
 	return out, m.failing("lanes")
 }
@@ -176,8 +176,14 @@ func seriesOf(t *testing.T, skip bool, rows ...int) []*series {
 	b.hooks["posts"][modelhooks.EventAfterChange] = hook
 	var txns []stubTxn
 	for _, n := range rows {
-		txns = append(txns, stubTxn{lsn: fmt.Sprintf("0/%X", lastLSN.Add(1)), changes: inserts(n, 1)})
+		txns = append(txns, stubTxn{lsn: nextLSN(), changes: inserts(n, 1)})
 	}
+	return seriesFrom(t, b, txns...)
+}
+
+// seriesFrom is the saves the transactions owe under a builder's hooks.
+func seriesFrom(t *testing.T, b builder, txns ...stubTxn) []*series {
+	t.Helper()
 	calls := newSpool()
 	t.Cleanup(calls.close)
 	owed, err := b.series(context.Background(), batchOf(t, txns...), nil, calls)
@@ -185,6 +191,30 @@ func seriesOf(t *testing.T, skip bool, rows ...int) []*series {
 		t.Fatal(err)
 	}
 	return owed
+}
+
+func nextLSN() string { return fmt.Sprintf("0/%X", lastLSN.Add(1)) }
+
+// changed is n rows of posts changed by the operation.
+func changed(op string, n int) []Change {
+	out := inserts(n, 1)
+	for i := range out {
+		out[i].Op, out[i].Old = op, out[i].Row
+		if op == "delete" {
+			out[i].Row = nil
+		}
+	}
+	return out
+}
+
+// hooksOf sends posts' changes to one function and its deletes to another, at a row a call.
+func hooksOf(change, del string) builder {
+	b := withRowsPerCall(1)
+	b.hooks["posts"] = modelhooks.TableHooksView{
+		modelhooks.EventAfterChange: {Function: change, RowsPerCall: 1},
+		modelhooks.EventAfterDelete: {Function: del, RowsPerCall: 1},
+	}
+	return b
 }
 
 func eventually(t *testing.T, what string, ok func() bool) {
@@ -483,7 +513,9 @@ func TestASmallSaveWaitsForRoomBehindALargeOne(t *testing.T) {
 	m, call := &memQueue{fail: map[string][]error{}}, &heldCaller{hold: make(chan struct{})}
 	q, ctx := startQueue(t, m, call)
 	routed(t, q, ctx, seriesOf(t, false, 11))
+	m.mu.Lock()
 	m.fail["put"] = []error{errQueueFull}
+	m.mu.Unlock()
 	if left := routed(t, q, ctx, seriesOf(t, false, 1)); len(left) != 0 || len(m.saves) != 2 {
 		t.Fatalf("%v left to send, %d stored", left, len(m.saves))
 	}
@@ -502,14 +534,17 @@ func TestAHookThatMovedIsSentWhereItIsNow(t *testing.T) {
 }
 
 func TestAWaitOnTheQueueEndsWithTheSession(t *testing.T) {
-	q, _ := startQueue(t, &memQueue{}, &heldCaller{hold: make(chan struct{})})
+	m := &memQueue{fail: map[string][]error{}}
+	q, _ := startQueue(t, m, &heldCaller{hold: make(chan struct{})})
 	routed(t, q, q.ctx, seriesOf(t, false, 11))
 	ended, cancel := context.WithCancel(context.Background())
 	cancel()
-	if err := q.waitIdle(ended, posts); !errors.Is(err, context.Canceled) {
+	if err := q.waitIdle(ended, seriesOf(t, false, 1)[0]); !errors.Is(err, context.Canceled) {
 		t.Errorf("waiting: %v", err)
 	}
-	q.store = &memQueue{fail: map[string][]error{"put": {errors.New("cut off")}}}
+	m.mu.Lock()
+	m.fail["put"] = []error{errors.New("cut off")}
+	m.mu.Unlock()
 	if _, err := q.put(ended, seriesOf(t, false, 11)[0]); !errors.Is(err, context.Canceled) {
 		t.Errorf("storing: %v", err)
 	}
@@ -550,5 +585,104 @@ func TestHooksThatDoNotAnswerLeaveTheSlotsToTheOthers(t *testing.T) {
 	missed = 0
 	if more, err := q.turn(ctx, posts, &missed); !more || err != nil || len(call.sent()) != 1 {
 		t.Fatalf("a hook that answers waited behind ones that do not: %v, %v", more, err)
+	}
+}
+
+// A database restored to an earlier moment counts its change log from there again, so what was stored
+// before says nothing about the saves that follow.
+func TestARestoredDatabaseForgetsWhatWasStored(t *testing.T) {
+	m := &memQueue{}
+	q, ctx := startQueue(t, m, &heldCaller{})
+	early := seriesOf(t, false, 1)
+	routed(t, q, ctx, seriesOf(t, false, 11))
+	eventually(t, "the lane empties", func() bool { return !q.busy(posts) })
+	m.mu.Lock()
+	m.saves = nil
+	m.mu.Unlock()
+	q.loaded = false
+	if left := routed(t, q, ctx, early); len(left) != 1 {
+		t.Fatal("a save of the restored database was skipped")
+	}
+}
+
+func TestATransactionReadAgainRepeatsNoneOfItsSaves(t *testing.T) {
+	call := &heldCaller{}
+	q, ctx := startQueue(t, &memQueue{}, call)
+	owed := seriesFrom(t, withRowsPerCall(1), stubTxn{lsn: nextLSN(), changes: append(changed("insert", 1), changed("update", 11)...)})
+	for range 2 {
+		if left := routed(t, q, ctx, owed); len(left) != 0 {
+			t.Fatalf("left to send: %v", left)
+		}
+		eventually(t, "the lane empties", func() bool { return !q.busy(posts) })
+	}
+	if n := len(call.sent()); n != 12 {
+		t.Fatalf("%d calls, want each of the 12 once", n)
+	}
+}
+
+// The function a save is for can change between two reads, so a save is not to be taken for dealt with
+// because one of another function was stored after it.
+func TestASaveForAnotherFunctionOfTheTableGoesFirstToo(t *testing.T) {
+	call := &heldCaller{}
+	q, ctx := startQueue(t, &memQueue{}, call)
+	txns := []stubTxn{{lsn: nextLSN(), changes: changed("update", 1)}, {lsn: nextLSN(), changes: changed("delete", 11)}}
+	if left := routed(t, q, ctx, seriesFrom(t, hooksOf("on-change", "on-delete"), txns...)); len(left) != 0 {
+		t.Fatalf("the change is still to be sent with the delete stored: %v", left)
+	}
+	eventually(t, "the lane empties", func() bool { return !q.sending() })
+	left := routed(t, q, ctx, seriesFrom(t, hooksOf("on-delete", "moved"), txns...))
+	eventually(t, "the lanes empty", func() bool { return !q.sending() })
+	if len(left) != 0 || len(call.sent()) != 12 {
+		t.Fatalf("read again with the hooks moved: %v to send, %d calls made", left, len(call.sent()))
+	}
+}
+
+// Taking a hook away from another table moves that table's changes out of the batch. It must not make a
+// save that was never sent look like one that was.
+func TestASavesPlaceIsAmongThoseOfItsOwnTable(t *testing.T) {
+	notes := changed("insert", 1)
+	notes[0].Table = "notes"
+	own := append(changed("insert", 1), changed("update", 1)...)
+	with := seriesFrom(t, withRowsPerCall(1), stubTxn{lsn: "0/9", changes: append(notes, own...)})
+	without := seriesFrom(t, withRowsPerCall(1), stubTxn{lsn: "0/9", changes: own})
+	for i := range 2 {
+		if a, b := with[i].place(), without[i].place(); a != b || a.kind != i {
+			t.Errorf("save %d is at %+v with the other table and %+v without", i, a, b)
+		}
+	}
+}
+
+func TestASaveWaitsBehindOneMovedToItsFunction(t *testing.T) {
+	m, call := &memQueue{}, &heldCaller{hold: make(chan struct{})}
+	q, ctx := startQueue(t, m, call)
+	var hooks atomic.Pointer[builder]
+	q.hooks = func() map[string]modelhooks.TableHooksView { return hooks.Load().hooks }
+	before := hooksOf("old", "on-delete")
+	hooks.Store(&before)
+	large := seriesFrom(t, before, stubTxn{lsn: nextLSN(), changes: changed("update", 11)})
+	routed(t, q, ctx, large)
+	moved := hooksOf("new", "on-delete")
+	hooks.Store(&moved)
+	later := seriesFrom(t, moved, stubTxn{lsn: nextLSN(), changes: changed("update", 1)})
+	if left := routed(t, q, ctx, later); len(left) != 0 {
+		t.Fatal("it went to the function ahead of what was moved there")
+	}
+	if got := m.saves[1].lane.function; got != "old" {
+		t.Fatalf("it is in the lane of %q, which is sent beside the one it should follow", got)
+	}
+	close(call.hold)
+	eventually(t, "everything is sent", func() bool { return !q.sending() })
+}
+
+func TestAWaitEndsWhenTheQueueWorksAgain(t *testing.T) {
+	m, call := &memQueue{fail: map[string][]error{}}, &heldCaller{hold: make(chan struct{})}
+	q, ctx := startQueue(t, m, call)
+	defer close(call.hold)
+	routed(t, q, ctx, seriesOf(t, false, 11))
+	q.loaded, q.askAgain, q.holdUntil = false, time.Now().Add(50*time.Millisecond), time.Time{}
+	short, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if left := routed(t, q, short, seriesOf(t, false, 1)); len(left) != 0 || len(m.saves) != 2 {
+		t.Fatalf("%v left to send, %d stored", left, len(m.saves))
 	}
 }

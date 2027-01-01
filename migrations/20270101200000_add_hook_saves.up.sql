@@ -11,6 +11,9 @@
 -- rows at once. A part is deleted once its call has answered or is a dead letter. The save's own row
 -- stays for a day after that, so a change log read again after a crash does not send the save again.
 --
+-- kind tells apart the saves one transaction made of one table: its inserts, its updates and so on, in
+-- the order it made them.
+--
 -- cluster is the system identifier of the server the save was made on. A copy of the database made by
 -- dump and restore has another, and leaves the original's saves alone.
 
@@ -20,6 +23,7 @@ create table if not exists {{ index .Options "Namespace" }}.hook_saves (
 	cluster bigint not null,
 	save_key text not null,
 	commit_lsn pg_lsn not null,
+	kind integer not null default 0,
 	schema_name text not null,
 	table_name text not null,
 	operation text not null,

@@ -266,7 +266,7 @@ func TestLiveASaveIsStoredOnceAndGivenBackInOrder(t *testing.T) {
 	if b, err := q.Backlog(ctx); err != nil || b.Saves != 1 || b.Calls != 2 || b.Oldest.IsZero() {
 		t.Fatalf("backlog %+v, %v", b, err)
 	}
-	if lanes, err := q.Lanes(ctx); err != nil || len(lanes) != 1 || lanes[0] != (laneState{save.lane, true, 0x10}) {
+	if lanes, err := q.Lanes(ctx); err != nil || len(lanes) != 1 || lanes[0] != (laneState{save.lane, true, place{0x10, 0}}) {
 		t.Fatalf("lanes %+v, %v", lanes, err)
 	}
 	for i := range run {
@@ -292,7 +292,7 @@ func TestLiveASaveIsStoredOnceAndGivenBackInOrder(t *testing.T) {
 	if c, err := q.Next(ctx, save.lane); err != nil || len(c) != 0 {
 		t.Fatalf("a finished save was queued again: %+v, %v", c, err)
 	}
-	if lanes, err := q.Lanes(ctx); err != nil || len(lanes) != 1 || lanes[0] != (laneState{save.lane, false, 0x10}) {
+	if lanes, err := q.Lanes(ctx); err != nil || len(lanes) != 1 || lanes[0] != (laneState{save.lane, false, place{0x10, 0}}) {
 		t.Fatalf("a finished save should still say how far its lane has come: %+v, %v", lanes, err)
 	}
 }
@@ -343,7 +343,7 @@ func TestLiveACopyOfTheDatabaseLeavesTheOriginalsSavesAlone(t *testing.T) {
 	if err := q.Put(ctx, save, run); err != nil {
 		t.Fatal(err)
 	}
-	exec(t, dsn, `update auth.hook_saves set cluster = cluster - 1`)
+	exec(t, dsn, `update auth.hook_saves set cluster = cluster - 1 where id > 0`)
 	lanes, err := q.Lanes(ctx)
 	calls, nextErr := q.Next(ctx, save.lane)
 	backlog, countErr := q.Backlog(ctx)
@@ -436,19 +436,19 @@ func TestLiveFinishedSavesAreForgottenOnceTheChangeLogIsPast(t *testing.T) {
 		}
 		return n
 	}
-	exec(t, dsn, `update auth.hook_saves set created_at = now() - interval '9 days'`)
+	exec(t, dsn, `update auth.hook_saves set created_at = now() - interval '9 days' where id > 0`)
 	if left() != 1 {
 		t.Fatal("a save still waiting was forgotten")
 	}
-	exec(t, dsn, `update auth.hook_saves set finished_at = now()`)
+	exec(t, dsn, `update auth.hook_saves set finished_at = now() where id > 0`)
 	if left() != 1 {
 		t.Fatal("a save just finished was forgotten")
 	}
-	exec(t, dsn, `update auth.hook_saves set finished_at = now() - interval '2 days', commit_lsn = '0/30'`)
+	exec(t, dsn, `update auth.hook_saves set finished_at = now() - interval '2 days', commit_lsn = '0/30' where id > 0`)
 	if left() != 1 {
 		t.Fatal("a save the change log has not passed was forgotten")
 	}
-	exec(t, dsn, `update auth.hook_saves set commit_lsn = '0/10'`)
+	exec(t, dsn, `update auth.hook_saves set commit_lsn = '0/10' where id > 0`)
 	if left() != 0 {
 		t.Fatal("an old finished save was kept")
 	}
@@ -575,7 +575,7 @@ func TestLiveBulkySavesTakeTurns(t *testing.T) {
 		}
 	}
 	for _, c := range []struct{ bytes, want int }{{sideBySideBytes / 2, 2}, {sideBySideBytes + 1, 1}} {
-		exec(t, dsn, fmt.Sprintf(`update auth.hook_saves set stored_bytes = %d`, c.bytes))
+		exec(t, dsn, fmt.Sprintf(`update auth.hook_saves set stored_bytes = %d where id > 0`, c.bytes))
 		if calls, err := q.Next(ctx, posts); err != nil || len(calls) != c.want {
 			t.Fatalf("saves of %d bytes: %d at once, want %d, %v", c.bytes, len(calls), c.want, err)
 		}
@@ -601,5 +601,36 @@ func TestLiveACommitWithNoAnswerIsNeitherStoredNorRefused(t *testing.T) {
 	save, run := liveSave("0/10:a", 1)
 	if err := NewPGQueue(cutOffDB{q.db}).Put(context.Background(), save, run); !errors.Is(err, errUnsure) {
 		t.Fatalf("want errUnsure, got %v", err)
+	}
+}
+
+// A restored database can give a new save an old one's id, and a call recorded late must not clear it.
+func TestLiveRecordingACallOfAnotherSaveClearsNothing(t *testing.T) {
+	q, ctx := liveQueue(t), context.Background()
+	save, run := liveSave("0/10:a", 1)
+	if err := q.Put(ctx, save, run); err != nil {
+		t.Fatal(err)
+	}
+	c := nextCall(t, q, save.lane)
+	c.key = "0/99:b"
+	if err := q.Done(ctx, c, 0); err != nil {
+		t.Fatal(err)
+	}
+	if again := nextCall(t, q, save.lane); again.unreadable != nil || again.part != 0 {
+		t.Fatalf("the save lost its call: %+v", again)
+	}
+}
+
+func TestLiveTheNewestSaveIsTheLastOfItsTransaction(t *testing.T) {
+	q, ctx := liveQueue(t), context.Background()
+	for kind, key := range []string{"0/10:a", "0/10:b"} {
+		save, run := liveSave(key, 1)
+		save.kind = kind
+		if err := q.Put(ctx, save, run); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if lanes, err := q.Lanes(ctx); err != nil || len(lanes) != 1 || lanes[0].stored != (place{0x10, 1}) {
+		t.Fatalf("lanes %+v, %v", lanes, err)
 	}
 }

@@ -80,17 +80,20 @@ func (s *series) lane() lane {
 	return lane{schema: s.group.schema, table: s.group.table, function: s.group.cfg.Function}
 }
 
-// position is where the save committed in the change log, or 0 when that cannot be read.
-func (s *series) position() uint64 {
+// table is the table the save is of.
+func (s *series) table() table { return s.lane().of() }
+
+// place is where the save is among those of its table. Its lsn is 0 when that cannot be read.
+func (s *series) place() place {
 	at, _ := ParseLSN(s.commitLSN)
-	return at
+	return place{at, s.group.kind}
 }
 
 // queued describes the save for the queue.
 func (s *series) queued() queuedSave {
 	g := s.group
 	return queuedSave{
-		lane: s.lane(), key: s.saveID(), commitLSN: s.commitLSN, operation: g.op, event: g.event,
+		lane: s.lane(), key: s.saveID(), commitLSN: s.commitLSN, kind: g.kind, operation: g.op, event: g.event,
 		depth: s.who.depth + 1, view: modelhooks.HookConfigView{TimeoutMs: g.cfg.TimeoutMs, OnUnavailable: g.cfg.OnUnavailable},
 	}
 }

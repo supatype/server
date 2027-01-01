@@ -62,11 +62,12 @@ func (p *PGQueue) Lanes(ctx context.Context) ([]laneState, error) {
 		return nil, fmt.Errorf("%w: the database takes no writes", errNoQueue)
 	}
 	rows, _ := p.db.Query(ctx, `select schema_name, table_name, function_name, bool_or(finished_at is null),
-			(max(commit_lsn) - '0/0'::pg_lsn)::bigint
+			(max(commit_lsn) - '0/0'::pg_lsn)::bigint,
+			(array_agg(kind order by commit_lsn desc, kind desc))[1]
 		from `+hookSavesTable+` where cluster = `+thisCluster+` group by 1, 2, 3`)
 	lanes, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (laneState, error) {
 		var l laneState
-		return l, row.Scan(&l.schema, &l.table, &l.function, &l.waiting, &l.stored)
+		return l, row.Scan(&l.schema, &l.table, &l.function, &l.waiting, &l.stored.lsn, &l.stored.kind)
 	})
 	if missingQueue(err) {
 		return nil, fmt.Errorf("%w: %w", errNoQueue, err)
@@ -84,9 +85,9 @@ func missingQueue(err error) bool {
 }
 
 const insertSave = `insert into ` + hookSavesTable + `
-	(cluster, save_key, commit_lsn, schema_name, table_name, operation, event, function_name, timeout_ms,
+	(cluster, save_key, commit_lsn, kind, schema_name, table_name, operation, event, function_name, timeout_ms,
 	 on_unavailable, depth, parts)
-	values (` + thisCluster + `, $1, $2::text::pg_lsn, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+	values (` + thisCluster + `, $1, $2::text::pg_lsn, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
 	on conflict (cluster, save_key, function_name) do nothing
 	returning id`
 
@@ -108,7 +109,7 @@ func (p *PGQueue) Put(ctx context.Context, save queuedSave, calls orderedCalls) 
 		return fmt.Errorf("storing a large save: %w", err)
 	}
 	var id int64
-	err = tx.QueryRow(ctx, insertSave, save.key, save.commitLSN, save.schema, save.table, save.operation, save.event,
+	err = tx.QueryRow(ctx, insertSave, save.key, save.commitLSN, save.kind, save.schema, save.table, save.operation, save.event,
 		save.function, save.view.TimeoutMs, save.view.OnUnavailable, save.depth, calls.count()).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		// Stored by an earlier read of the same changes, and perhaps sent since.
@@ -157,7 +158,7 @@ const nextCalls = `with waiting as (
 			sum(stored_bytes) over (order by id) as held
 		from waiting
 	)
-	select id, operation, event, timeout_ms, on_unavailable, depth, next_part, missed,
+	select id, save_key, operation, event, timeout_ms, on_unavailable, depth, next_part, missed,
 		(select string_agg(p.data, ''::bytea order by p.chunk) from ` + hookPartsTable + ` p
 			where p.save_id = turn.id and p.part = turn.next_part)
 	from turn
@@ -174,7 +175,7 @@ func (p *PGQueue) Next(ctx context.Context, l lane) ([]*queuedCall, error) {
 	calls, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (*queuedCall, error) {
 		c := &queuedCall{Delivery: Delivery{Schema: l.schema, Table: l.table, Function: l.function}}
 		var stored []byte
-		err := row.Scan(&c.saveID, &c.Operation, &c.Event, &c.View.TimeoutMs, &c.View.OnUnavailable, &c.Depth,
+		err := row.Scan(&c.saveID, &c.key, &c.Operation, &c.Event, &c.View.TimeoutMs, &c.View.OnUnavailable, &c.Depth,
 			&c.part, &c.missed, &stored)
 		if err == nil {
 			c.unreadable = unpack(stored, &c.Delivery)
@@ -188,17 +189,20 @@ func (p *PGQueue) Next(ctx context.Context, l lane) ([]*queuedCall, error) {
 }
 
 // finishPart removes a call and moves its save on, in one statement so that neither happens alone.
-const finishPart = `with gone as (
-		delete from ` + hookPartsTable + ` where save_id = $1 and part = $2 returning octet_length(data) as size
+const finishPart = `with save as (
+		select id from ` + hookSavesTable + ` where id = $1 and next_part = $2 and save_key = $4
+	), gone as (
+		delete from ` + hookPartsTable + ` where save_id in (select id from save) and part = $2
+		returning octet_length(data) as size
 	)
 	update ` + hookSavesTable + ` set next_part = $2 + 1, missed = $3,
 		stored_bytes = stored_bytes - (select coalesce(sum(size), 0) from gone),
 		finished_at = case when $2 + 1 >= parts then now() end
-	where id = $1 and next_part = $2`
+	where id in (select id from save)`
 
 // Done implements QueueStore.
 func (p *PGQueue) Done(ctx context.Context, c *queuedCall, missed int) error {
-	if _, err := p.db.Exec(ctx, finishPart, c.saveID, c.part, missed); err != nil {
+	if _, err := p.db.Exec(ctx, finishPart, c.saveID, c.part, missed, c.key); err != nil {
 		return fmt.Errorf("recording a sent call: %w", err)
 	}
 	return nil

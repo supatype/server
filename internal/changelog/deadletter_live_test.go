@@ -95,8 +95,8 @@ func TestLiveReplayRemovesAndFailureCounts(t *testing.T) {
 		t.Fatal(err)
 	}
 	left, err := store.Select(ctx, Selector{Function: "fn"}, 10)
-	if err != nil || len(left) != 2 || left[0].Attempts != 6 || left[1].Attempts != 5 {
-		t.Fatalf("a failed replay keeps the row and counts the attempt: %+v, %v", left, err)
+	if err != nil || len(left) != 2 || left[0].Attempts != 5 || left[1].Attempts != 6 {
+		t.Fatalf("a failed replay keeps the row, counts the attempt and goes behind the rest: %+v, %v", left, err)
 	}
 	working := NewDeadLetters(store, &recordingCaller{}, resolve, nil)
 	if _, err := working.Replay(ctx, Selector{Function: "fn"}); err != nil {
@@ -117,5 +117,28 @@ func TestLiveDiscardAndEmptySelector(t *testing.T) {
 	}
 	if n, err := store.Delete(ctx, Selector{Function: "fn"}); err != nil || n != 1 {
 		t.Fatalf("discarded %d, %v", n, err)
+	}
+}
+
+func TestLiveLettersThatCannotSucceedDoNotHoldTheRestBack(t *testing.T) {
+	store, ctx := liveDeadLetters(t)
+	for _, id := range []string{"dropped", "failing", "good"} {
+		d := newDeadLetter(sampleDelivery("fn", id), 5, "down")
+		if id == "dropped" {
+			d.Payload, d.PayloadDropped = nil, true
+		}
+		if err := store.Save(ctx, d); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := store.RecordFailure(ctx, 2, "still down"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := store.Select(ctx, Selector{Function: "fn"}, 10)
+	if err != nil || len(got) != 3 {
+		t.Fatalf("%+v, %v", got, err)
+	}
+	if got[0].DeliveryID != "good" || got[1].DeliveryID != "failing" || got[2].DeliveryID != "dropped" {
+		t.Fatalf("order: %s, %s, %s", got[0].DeliveryID, got[1].DeliveryID, got[2].DeliveryID)
 	}
 }

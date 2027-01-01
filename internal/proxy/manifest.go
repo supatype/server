@@ -253,6 +253,10 @@ type HookConfig struct {
 	// hook silently passing writes it was meant to check, or a considered rejection reading as an
 	// outage.
 	OnUnavailable string `json:"onUnavailable,omitempty"`
+
+	// RowsPerCall is the most rows one call of an after hook carries. A save with more is sent in
+	// several calls. Zero means the listener's default, and other hooks ignore it.
+	RowsPerCall int `json:"rowsPerCall,omitempty"`
 }
 
 // Load reads and parses the manifest at path.

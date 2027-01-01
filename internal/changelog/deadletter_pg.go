@@ -70,10 +70,12 @@ func (s *PGStore) List(ctx context.Context, f ListFilter) ([]DeadLetter, error) 
 const selectorWhere = `(cardinality(coalesce($1::bigint[], '{}')) = 0 or id = any($1))
 	and ($2 = '' or function_name = $2)`
 
-// Select implements DeadLetterStore.
+// Select implements DeadLetterStore. The ones longest since their last failure come first, and the ones
+// with no payload last, so those that cannot succeed never keep the rest from being replayed.
 func (s *PGStore) Select(ctx context.Context, sel Selector, limit int) ([]DeadLetter, error) {
 	rows, err := s.db.Query(ctx, `select `+listColumns+` from `+deadLetterTable+`
-		where `+selectorWhere+` order by id limit $3`, sel.IDs, sel.Function, limit)
+		where `+selectorWhere+`
+		order by payload_dropped, last_failed_at, id limit $3`, sel.IDs, sel.Function, limit)
 	if err != nil {
 		return nil, fmt.Errorf("selecting dead letters: %w", err)
 	}

@@ -84,7 +84,8 @@ type Config struct {
 	// Webhooks returns the tables whose committed changes feed schema-declared outbound webhooks.
 	// Nil or empty means none.
 	Webhooks func() proxy.Webhooks
-	// FoldWebhooks takes each batch's webhook-watched row changes before the slot moves past them.
+	// FoldWebhooks takes each batch's webhook-watched row changes before the slot moves past them, in
+	// as many calls as it takes to hand over a bounded number at a time.
 	// Nil means changes on those tables are not enqueued.
 	FoldWebhooks WebhookFoldFunc
 	// WebhooksReady says whether the webhook store can take a batch right now. Nil means always.
@@ -99,6 +100,8 @@ type Listener struct {
 	sender *sender
 
 	dead *DeadLetters
+
+	sessionCheck time.Duration
 
 	mu     sync.RWMutex
 	status Status
@@ -116,9 +119,10 @@ func New(cfg Config) *Listener {
 		cfg.Slot = SlotName
 	}
 	l := &Listener{
-		cfg:    cfg,
-		sender: &sender{call: cfg.Dispatcher, resolve: cfg.Resolve, workers: cfg.Workers, attempts: 5, backoff: defaultBackoff},
-		status: Status{Path: PathUnknown, Slot: cfg.Slot},
+		cfg:          cfg,
+		sessionCheck: sessionCheck,
+		sender:       &sender{call: cfg.Dispatcher, resolve: cfg.Resolve, workers: cfg.Workers, attempts: 5, backoff: defaultBackoff},
+		status:       Status{Path: PathUnknown, Slot: cfg.Slot},
 	}
 	if cfg.DeadLetters != nil {
 		l.sender.dead = cfg.DeadLetters
@@ -323,54 +327,119 @@ func (l *Listener) read(ctx context.Context, s slot) error {
 }
 
 // readBatch folds one batch into the content rebuild count, delivers it, and then moves the slot past
-// it, returning how many deliveries it made. The slot does not move if delivery or the fold was cut
-// short.
+// it, returning how many hooked saves it delivered, and one for the batch. The slot does not move if
+// delivery or the fold was cut short.
 func (l *Listener) readBatch(ctx context.Context, s slot) (int, error) {
 	b := l.builder()
 	rebuild := l.rebuildMap()
 	webhooks := l.webhooksMap()
-	plans, txns, last, err := peekBatch(ctx, s, b, rebuild, webhooks)
-	if err != nil || last == "" {
+	read, err := peekBatch(ctx, s, b, rebuild, webhooks)
+	if err != nil {
 		return 0, err
+	}
+	defer read.close()
+	if read.last == "" {
+		return 0, nil
 	}
 	// Counted before any hook goes out, so a fold that cannot take the batch holds the slot without
 	// re-sending hooks on every read. A batch read again is counted once, by its commit LSN.
-	if err := l.fold(ctx, txns, rebuild, b.schema); err != nil {
+	if err := l.fold(ctx, read.txns, rebuild, b.schema); err != nil {
 		return 0, err
 	}
-	if err := l.foldWebhooks(ctx, txns, webhooks, b.schema); err != nil {
+	if err := l.foldWebhooks(ctx, read, webhooks, b.schema); err != nil {
 		return 0, err
 	}
+	calls := newSpool()
+	defer calls.close()
 	// Rendered after the read, since the session cannot run a query while the slot is streaming.
-	var owed []Delivery
-	for _, p := range plans {
-		p.render(ctx, pgRenderer{conn: s.conn}, renderFailed)
-		owed = append(owed, p.deliveries()...)
-	}
-	if err := l.sender.sendAll(ctx, owed); err != nil {
+	owed, err := b.series(ctx, read, pgRenderer{conn: s.conn}, calls)
+	if err != nil {
 		return 0, err
 	}
-	return len(owed) + 1, s.advance(ctx, last)
+	// The calls hold their own rows, so a delivery that takes minutes need not keep the changes too.
+	read.changes.close()
+	if err := l.deliver(ctx, s, owed); err != nil {
+		return 0, err
+	}
+	return len(owed) + 1, s.advance(ctx, read.last)
 }
 
-// peekBatch reads the batch without moving the slot: a plan for each transaction a hook wants, the
-// transactions themselves, and the LSN to move the slot to.
-func peekBatch(ctx context.Context, s slot, b builder, rebuild map[string]proxy.TableSiteRebuild, webhooks proxy.Webhooks) ([]plan, []*Txn, string, error) {
+// sessionCheck is how often a delivery checks that the session holding the reader lock is alive.
+const sessionCheck = 15 * time.Second
+
+// deliver sends every call the batch owes. A large save can take many minutes, so the session is
+// checked meanwhile. If it is lost the delivery stops, because the reader lock went with it and
+// another replica may now be sending the same calls.
+func (l *Listener) deliver(ctx context.Context, s slot, owed []orderedCalls) error {
+	if len(owed) == 0 {
+		return ctx.Err()
+	}
+	// Rendering a large save can take a while too, so the lock is checked before the first call.
+	if _, err := s.retainedWAL(ctx); err != nil {
+		return fmt.Errorf("the change-log session was lost before a delivery: %w", err)
+	}
+	sending, stop := context.WithCancelCause(ctx)
+	defer stop(nil)
+	done := make(chan struct{})
+	checked := make(chan struct{})
+	go func() {
+		defer close(checked)
+		if err := l.checkSession(ctx, s, done); err != nil {
+			stop(fmt.Errorf("the change-log session was lost during a delivery: %w", err))
+		}
+	}()
+	err := l.sender.sendAll(sending, owed)
+	close(done)
+	// The session takes one query at a time, so wait for a check in progress.
+	<-checked
+	if cause := context.Cause(sending); cause != nil {
+		return cause
+	}
+	return err
+}
+
+// checkSession uses the session every so often until done, which also keeps it from idling out. It
+// returns the error of the first check that fails.
+func (l *Listener) checkSession(ctx context.Context, s slot, done <-chan struct{}) error {
+	t := time.NewTicker(l.sessionCheck)
+	defer t.Stop()
+	for {
+		select {
+		case <-done:
+			return nil
+		case <-t.C:
+		}
+		wal, err := s.retainedWAL(ctx)
+		if err != nil {
+			return err
+		}
+		l.update(func(st *Status) { st.RetainedWALBytes = wal })
+	}
+}
+
+// peekBatch reads the batch without moving the slot. The caller closes what it returns.
+func peekBatch(ctx context.Context, s slot, b builder, rebuild map[string]proxy.TableSiteRebuild, webhooks proxy.Webhooks) (*batch, error) {
+	read := &batch{changes: newSpool()}
 	asm := newAssembler(func(schema, table string) bool {
 		return b.handles(schema, table) || watchedRebuild(rebuild, schema, b.schema, table) ||
 			watchedWebhook(webhooks, schema, b.schema, table)
-	})
-	var plans []plan
-	var txns []*Txn
-	last, err := s.peek(ctx, func(data []byte) error {
+	}, read.changes)
+	var err error
+	read.last, err = s.peek(ctx, func(data []byte) error {
 		txn, err := asm.feed(data)
-		if txn != nil {
-			plans = append(plans, b.plan(txn))
-			txns = append(txns, txn)
+		if txn != nil && len(txn.Sections) > 0 {
+			read.txns = append(read.txns, txn)
 		}
 		return err
 	})
-	return plans, txns, last, err
+	if err == nil {
+		err = read.changes.seal()
+	}
+	if err != nil {
+		read.close()
+		return nil, err
+	}
+	return read, nil
 }
 
 // fold hands the batch's watched transactions to the content rebuild count.
@@ -387,7 +456,7 @@ func (l *Listener) fold(ctx context.Context, txns []*Txn, rebuild map[string]pro
 
 // foldWebhooks hands the batch's webhook-watched row changes to the webhook service before the slot
 // moves past them.
-func (l *Listener) foldWebhooks(ctx context.Context, txns []*Txn, webhooks proxy.Webhooks, schema string) error {
+func (l *Listener) foldWebhooks(ctx context.Context, read *batch, webhooks proxy.Webhooks, schema string) error {
 	if l.cfg.FoldWebhooks == nil || len(webhooks) == 0 {
 		return nil
 	}
@@ -395,11 +464,9 @@ func (l *Listener) foldWebhooks(ctx context.Context, txns []*Txn, webhooks proxy
 	if l.cfg.Shapes != nil {
 		shapes = l.cfg.Shapes()
 	}
-	batch := webhookFoldsShaped(txns, webhooks, schema, shapes)
-	if len(batch) == 0 {
-		return nil
-	}
-	return l.cfg.FoldWebhooks(ctx, batch)
+	return read.eachWebhookChunk(webhooks, schema, shapes, func(txns []WebhookTxn) error {
+		return l.cfg.FoldWebhooks(ctx, txns)
+	})
 }
 
 // builder snapshots the hook map and shapes for one batch, so a manifest reload mid-batch cannot

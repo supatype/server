@@ -133,18 +133,28 @@ func liveSetup(t *testing.T, w *stubWorker) Config {
 func start(t *testing.T, cfg Config) (*Listener, func()) {
 	t.Helper()
 	l := New(cfg)
+	stop := run(l)
+	waitReader(t, l)
+	return l, stop
+}
+
+// run runs a listener until the returned stop is called, which waits for it to end.
+func run(l *Listener) func() {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { l.Run(ctx); close(done) }()
+	return func() { cancel(); <-done }
+}
+
+func waitReader(t *testing.T, l *Listener) {
+	t.Helper()
 	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) && l.Status().Role != "reader" {
 		time.Sleep(20 * time.Millisecond)
 	}
 	if l.Status().Role != "reader" {
-		cancel()
 		t.Fatalf("listener never became the reader: %+v", l.Status())
 	}
-	return l, func() { cancel(); <-done }
 }
 
 const actorSQL = `SELECT pg_logical_emit_message(true, 'supatype.actor', '{"sub":"user-1","role":"authenticated","email":"u@x.io","requestId":"req-9"}')`

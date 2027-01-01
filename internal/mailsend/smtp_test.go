@@ -256,3 +256,86 @@ func TestLOGINSendsNoPasswordInTheClear(t *testing.T) {
 	assert.NoError(t, err)
 	assert.Equal(t, "LOGIN", mechanism)
 }
+
+func TestSMTPSignInByLOGINFinishes(t *testing.T) {
+	encode := func(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
+	user, pass := encode("mailer"), encode(smtpPass)
+	f := &fakeSMTP{auth: "LOGIN", replies: map[string]string{
+		"AUTH":                "334 " + encode("Username:"),
+		strings.ToUpper(user): "334 " + encode("Password:"),
+		strings.ToUpper(pass): "235 ok",
+	}}
+	got := smtpAgainst(t, f).Send(context.Background(), hello)
+	assert.Equal(t, outbound.Delivered, got.Outcome, got.Reason)
+	commands, _ := f.seen()
+	assert.Contains(t, commands, "AUTH LOGIN\n"+user+"\n"+pass+"\nMAIL FROM")
+}
+
+func TestLOGINAnswersNoOtherPrompt(t *testing.T) {
+	answer, err := (&loginAuth{user: "mailer", pass: smtpPass}).Next([]byte("Token:"), true)
+	assert.Error(t, err)
+	assert.Empty(t, answer)
+}
+
+func TestSMTPPrefersCRAMMD5(t *testing.T) {
+	f := &fakeSMTP{auth: "PLAIN LOGIN CRAM-MD5", replies: map[string]string{"AUTH": "535 no"}}
+	assert.Equal(t, outbound.Final, smtpAgainst(t, f).Send(context.Background(), hello).Outcome)
+	commands, _ := f.seen()
+	assert.Contains(t, commands, "AUTH CRAM-MD5")
+}
+
+func TestSMTPWithoutAUserDoesNotSignIn(t *testing.T) {
+	f := &fakeSMTP{}
+	s := smtpAgainst(t, f).(checked).next.(*smtpSender)
+	s.user, s.pass = "", ""
+	assert.Equal(t, outbound.Delivered, s.Send(context.Background(), hello).Outcome)
+	commands, _ := f.seen()
+	assert.NotContains(t, commands, "AUTH")
+	assert.Empty(t, s.secrets())
+}
+
+func TestSMTPSendsOnePartWhenThereIsOne(t *testing.T) {
+	cases := []struct {
+		name, has, hasNot string
+		change            func(*Message)
+	}{
+		{"html only", "text/html", "text/plain", func(m *Message) { m.Text = "" }},
+		{"text only", "text/plain", "text/html", func(m *Message) { m.HTML = "" }},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f, m := &fakeSMTP{}, hello
+			c.change(&m)
+			assert.Equal(t, outbound.Delivered, smtpAgainst(t, f).Send(context.Background(), m).Outcome)
+			_, body := f.seen()
+			assert.Contains(t, body, "Content-Type: "+c.has)
+			assert.NotContains(t, body, c.hasNot)
+			assert.NotContains(t, body, "multipart")
+		})
+	}
+}
+
+// A server that offers encryption and then refuses it gets no password over the open connection.
+func TestSMTPRefusedEncryptionStopsTheSend(t *testing.T) {
+	f := &fakeSMTP{replies: map[string]string{
+		"EHLO": "250-fake\r\n250-STARTTLS\r\n250 AUTH PLAIN", "STARTTLS": "454 not now",
+	}}
+	got := smtpAgainst(t, f).Send(context.Background(), hello)
+	assert.Equal(t, outbound.Retry, got.Outcome, got.Reason)
+	commands, _ := f.seen()
+	assert.NotContains(t, commands, "AUTH")
+}
+
+func TestSMTPAnyYesAfterTheMessageIsDelivered(t *testing.T) {
+	f := &fakeSMTP{replies: map[string]string{"body": "252 taken"}}
+	assert.Equal(t, outbound.Delivered, smtpAgainst(t, f).Send(context.Background(), hello).Outcome)
+}
+
+// The standard library's own refusal is matched by its words, so this fails if they change.
+func TestSMTPSignInWithoutEncryptionIsFinal(t *testing.T) {
+	_, _, err := smtp.PlainAuth("", "mailer", smtpPass, "smtp.mail.test").Start(&smtp.ServerInfo{Name: "smtp.mail.test"})
+	require.Error(t, err)
+	got := (&smtpSender{pass: smtpPass}).failed(context.Background(), err)
+	assert.Equal(t, outbound.Final, got.Outcome)
+	assert.Contains(t, got.Reason, "no encrypted connection")
+}

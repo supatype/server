@@ -28,11 +28,6 @@ const (
 	otherUUID      = "22222222-2222-4222-8222-222222222222"
 )
 
-type deadLease struct{}
-
-func (deadLease) Alive(context.Context) bool { return false }
-func (deadLease) Release(context.Context)    {}
-
 type errorLeader struct{ err error }
 
 func (l errorLeader) TryAcquire(context.Context) (schedules.Lease, error) { return nil, l.err }
@@ -111,7 +106,7 @@ func TestServiceDefaultsAndNoDSN(t *testing.T) {
 	}
 	New(Deps{}).Run(ctx)
 
-	jittered := jittered(10 * time.Second)
+	jittered := outbound.Jittered(10 * time.Second)
 	if jittered < 8*time.Second || jittered > 12*time.Second {
 		t.Errorf("jittered(10s) = %s, want within plus or minus 20 percent", jittered)
 	}
@@ -403,27 +398,14 @@ func TestRetentionDaysFollowsPlanThenDefault(t *testing.T) {
 	}
 }
 
-func TestOpenLeadStopAndPgLeaderEdges(t *testing.T) {
+func TestOpenAndLeadEdges(t *testing.T) {
 	ctx := context.Background()
-	New(Deps{}).stop()
-	leased := New(Deps{})
-	leased.lease = fakeLease{}
-	leased.stop()
-	if leased.lease != nil {
-		t.Error("stop did not release and clear the lease")
-	}
-
 	if New(Deps{}).lead(ctx) {
 		t.Error("lead without a leader must be false")
 	}
 	errSvc := New(Deps{Leader: errorLeader{err: errors.New("the lock table is away")}})
 	if errSvc.lead(ctx) {
 		t.Error("lead must be false when TryAcquire fails")
-	}
-	dead := New(Deps{Leader: fakeLeader{}})
-	dead.lease = deadLease{}
-	if !dead.lead(ctx) {
-		t.Error("lead must take a new lease after a dead one")
 	}
 
 	pool, dsn := scratchWebhookPool(t)
@@ -457,10 +439,6 @@ func TestOpenLeadStopAndPgLeaderEdges(t *testing.T) {
 	}()
 	if New(Deps{DSN: "postgres://nobody:x@127.0.0.1:1/none?connect_timeout=1"}).open(retryCtx) {
 		t.Error("open against an unreachable database must return false at shutdown")
-	}
-
-	if _, err := pgLeader("postgres://[::1"); err == nil {
-		t.Error("pgLeader accepted an invalid DSN")
 	}
 }
 

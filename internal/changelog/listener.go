@@ -89,6 +89,14 @@ type Config struct {
 	FoldWebhooks WebhookFoldFunc
 	// WebhooksReady says whether the webhook store can take a batch right now. Nil means always.
 	WebhooksReady func() bool
+	// Emails returns the tables whose committed changes send schema-declared emails. Nil or empty
+	// means none.
+	Emails func() proxy.Emails
+	// FoldEmails queues the emails of each batch's changes before the slot moves past them. It is
+	// shown every column, because the push already checked which ones an email may use.
+	FoldEmails WebhookFoldFunc
+	// EmailsReady says whether the email queue can take a batch right now. Nil means always.
+	EmailsReady func() bool
 	// CloseDeadLetters releases whatever DeadLetters holds, such as its connection pool. Optional.
 	CloseDeadLetters func()
 }
@@ -248,7 +256,7 @@ func (l *Listener) replaceInvalidated(ctx context.Context, s slot) (string, erro
 	}
 	// Logged before the create, so the loss is on record even if the create fails.
 	Log().WithFields(logrus.Fields{"slot": s.name, "reason": lost.reason, "lost_after_lsn": lost.position}).
-		Error("Postgres invalidated the replication slot, so it was dropped and is being recreated; changes after this position are lost to after hooks, webhooks and content rebuilds")
+		Error("Postgres invalidated the replication slot, so it was dropped and is being recreated; changes after this position are lost to after hooks, webhooks, emails and content rebuilds")
 	notice := fmt.Sprintf("replication slot invalidated (%s): changes after %s were lost", lost.reason, lost.position)
 	return notice, s.create(ctx)
 }
@@ -277,6 +285,9 @@ func (l *Listener) wanted() bool {
 		return true
 	}
 	if len(l.webhooksMap()) > 0 && l.cfg.FoldWebhooks != nil && (l.cfg.WebhooksReady == nil || l.cfg.WebhooksReady()) {
+		return true
+	}
+	if len(l.emailsMap()) > 0 && l.cfg.FoldEmails != nil && (l.cfg.EmailsReady == nil || l.cfg.EmailsReady()) {
 		return true
 	}
 	for table := range b.hooks {
@@ -328,8 +339,11 @@ func (l *Listener) read(ctx context.Context, s slot) error {
 func (l *Listener) readBatch(ctx context.Context, s slot) (int, error) {
 	b := l.builder()
 	rebuild := l.rebuildMap()
-	webhooks := l.webhooksMap()
-	plans, txns, last, err := peekBatch(ctx, s, b, rebuild, webhooks)
+	webhooks, emails := l.webhooksMap(), l.emailsMap()
+	plans, txns, last, err := peekBatch(ctx, s, b, func(schema, table string) bool {
+		return b.handles(schema, table) || watchedRebuild(rebuild, schema, b.schema, table) ||
+			watchedTable(webhooks, schema, b.schema, table) || watchedTable(emails, schema, b.schema, table)
+	})
 	if err != nil || last == "" {
 		return 0, err
 	}
@@ -339,6 +353,9 @@ func (l *Listener) readBatch(ctx context.Context, s slot) (int, error) {
 		return 0, err
 	}
 	if err := l.foldWebhooks(ctx, txns, webhooks, b.schema); err != nil {
+		return 0, err
+	}
+	if err := l.foldEmails(ctx, txns, emails, b.schema); err != nil {
 		return 0, err
 	}
 	// Rendered after the read, since the session cannot run a query while the slot is streaming.
@@ -355,11 +372,8 @@ func (l *Listener) readBatch(ctx context.Context, s slot) (int, error) {
 
 // peekBatch reads the batch without moving the slot: a plan for each transaction a hook wants, the
 // transactions themselves, and the LSN to move the slot to.
-func peekBatch(ctx context.Context, s slot, b builder, rebuild map[string]proxy.TableSiteRebuild, webhooks proxy.Webhooks) ([]plan, []*Txn, string, error) {
-	asm := newAssembler(func(schema, table string) bool {
-		return b.handles(schema, table) || watchedRebuild(rebuild, schema, b.schema, table) ||
-			watchedWebhook(webhooks, schema, b.schema, table)
-	})
+func peekBatch(ctx context.Context, s slot, b builder, wants func(schema, table string) bool) ([]plan, []*Txn, string, error) {
+	asm := newAssembler(wants)
 	var plans []plan
 	var txns []*Txn
 	last, err := s.peek(ctx, func(data []byte) error {
@@ -400,6 +414,18 @@ func (l *Listener) foldWebhooks(ctx context.Context, txns []*Txn, webhooks proxy
 		return nil
 	}
 	return l.cfg.FoldWebhooks(ctx, batch)
+}
+
+// foldEmails hands the batch's changes on tables that send emails to the email queue.
+func (l *Listener) foldEmails(ctx context.Context, txns []*Txn, emails proxy.Emails, schema string) error {
+	if l.cfg.FoldEmails == nil || len(emails) == 0 {
+		return nil
+	}
+	batch := rowFolds(txns, func(c Change) bool { return watchedTable(emails, c.Schema, schema, c.Table) }, nil)
+	if len(batch) == 0 {
+		return nil
+	}
+	return l.cfg.FoldEmails(ctx, batch)
 }
 
 // builder snapshots the hook map and shapes for one batch, so a manifest reload mid-batch cannot
@@ -443,6 +469,14 @@ func (l *Listener) webhooksMap() proxy.Webhooks {
 		return nil
 	}
 	return l.cfg.Webhooks()
+}
+
+// emailsMap is the tables that send emails, as the manifest holds them now.
+func (l *Listener) emailsMap() proxy.Emails {
+	if l.cfg.Emails == nil {
+		return nil
+	}
+	return l.cfg.Emails()
 }
 
 // folds reduces a batch to the transactions a content rebuild counts, against one snapshot of the map.

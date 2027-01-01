@@ -1,0 +1,320 @@
+package emailoutbox
+
+import (
+	"context"
+	"fmt"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/supatype/server/internal/emaildesigns"
+	"github.com/supatype/server/internal/mailsend"
+	"github.com/supatype/server/internal/outbound"
+	"github.com/supatype/server/internal/proxy"
+)
+
+var busy = mailsend.Result{Outcome: outbound.Retry, Reason: "the mail provider is busy"}
+
+func TestAChangeSendsOneEmailFromThePublishedDesign(t *testing.T) {
+	r := newRig(t)
+	change := r.txn("bookings", ada)
+	require.NoError(t, r.svc.Fold(context.Background(), change))
+	require.NoError(t, r.svc.Fold(context.Background(), change), "the change log reads a batch again after a crash")
+	r.step()
+	r.step()
+
+	require.Len(t, r.account.sent, 1)
+	sent := r.account.sent[0]
+	assert.Equal(t, "ada@mail.test", sent.To)
+	assert.Equal(t, "Thank you Ada", sent.Subject)
+	assert.Contains(t, sent.HTML, "Total 12.50")
+	assert.Contains(t, sent.Text, "Total 12.50")
+	e := r.only()
+	assert.Equal(t, StatusSent, e.Status)
+	assert.Equal(t, r.now, *e.SentAt)
+	assert.Equal(t, 1, *e.DesignVersion)
+	assert.JSONEq(t, `{"id":1}`, string(e.Record))
+}
+
+func TestAServerThatStopsLosesNothing(t *testing.T) {
+	r := newRig(t)
+	r.create("bookings", ada)
+	r.svc = r.start() // Stopped after queueing and before sending.
+	r.step()
+	assert.Len(t, r.account.sent, 1)
+
+	r.create("bookings", `{"id":2,"email":"bea@mail.test","name":"Bea","total":1}`)
+	ctx, stop := context.WithCancel(context.Background())
+	r.account.onSend = stop // Stopped while sending: what happened is still written down.
+	r.account.answers = []mailsend.Result{busy}
+	require.NoError(t, r.svc.Step(ctx))
+	assert.Equal(t, StatusRetrying, r.emails()[1].Status)
+
+	// Stopped so hard that it was not: the same email goes out under the same key.
+	_, err := r.pool.Exec(context.Background(), `update email.deliveries set status = 'sending', next_attempt_at = null where seq = 2`)
+	require.NoError(t, err)
+	r.svc = r.start()
+	r.step()
+	require.Len(t, r.account.sent, 3)
+	assert.Equal(t, r.account.sent[1], r.account.sent[2])
+	assert.Equal(t, StatusSent, r.emails()[1].Status)
+}
+
+func TestARetrySendsTheSameEmailAndThenGivesUp(t *testing.T) {
+	r := newRig(t)
+	r.create("bookings", ada)
+	for range outbound.MaxAttempts {
+		r.account.answers = append(r.account.answers, busy)
+	}
+	waits := []time.Duration{30 * time.Second, 2 * time.Minute, 10 * time.Minute, time.Hour}
+	for i, wait := range waits {
+		r.step()
+		e := r.only()
+		require.Equal(t, StatusRetrying, e.Status)
+		require.Equal(t, r.now.Add(wait), *e.NextAttemptAt, "after attempt %d", i+1)
+		r.now = r.now.Add(wait - time.Second)
+		r.step()
+		require.Len(t, r.account.sent, i+1, "nothing is sent before its time")
+		r.now = r.now.Add(time.Second)
+		r.publish("thanks", fmt.Sprintf("Changed %d", i))
+	}
+	r.step()
+	e := r.only()
+	assert.Equal(t, StatusFailed, e.Status)
+	assert.Equal(t, busy.Reason, *e.Reason)
+	require.Len(t, r.account.sent, outbound.MaxAttempts)
+	for _, sent := range r.account.sent {
+		assert.Equal(t, r.account.sent[0], sent, "a design published in between does not change an email being sent")
+	}
+	detail, err := r.svc.Get(context.Background(), e.ID)
+	require.NoError(t, err)
+	require.Len(t, detail.AttemptLog, outbound.MaxAttempts)
+	assert.Equal(t, "retry", detail.AttemptLog[0].Outcome)
+	assert.Equal(t, "failed", detail.AttemptLog[4].Outcome)
+}
+
+func TestSendingAgainIsANewEmailFromTheNewDesign(t *testing.T) {
+	r := newRig(t)
+	r.create("bookings", ada)
+	_, err := r.svc.SendAgain(context.Background(), r.only().ID)
+	assert.ErrorIs(t, err, ErrOnItsWay)
+	r.step()
+	r.publish("thanks", "Thanks again {{name}}")
+	e, err := r.svc.SendAgain(context.Background(), r.only().ID)
+	require.NoError(t, err)
+	assert.Equal(t, StatusPending, e.Status)
+	r.step()
+	require.Len(t, r.account.sent, 2)
+	assert.Equal(t, "Thanks again Ada", r.account.sent[1].Subject)
+	assert.NotEqual(t, r.account.sent[0].IdempotencyKey, r.account.sent[1].IdempotencyKey)
+	assert.Equal(t, 2, r.only().Attempts)
+}
+
+func TestWhatCannotBeSentFailsWithItsReason(t *testing.T) {
+	cases := []struct {
+		name, row, reason string
+		change            func(*rig)
+	}{
+		{"no address", `{"id":1,"email":null}`, "the record has no address", nil},
+		{"no published design", ada, "this email has no published design", func(r *rig) {
+			r.manifest.Emails["bookings"]["thanks"], r.manifest.Emails["bookings"]["other"] = proxy.ModelEmail{}, confirmed("", "create")
+		}},
+		{"a design that uses something taken away", ada, "the design could not be drawn: unknown_merge_tag: name", func(r *rig) {
+			r.manifest.Emails["bookings"]["thanks"] = proxy.ModelEmail{Events: []string{"create"}, To: proxy.EmailTo{Column: "email"}}
+		}},
+		{"refused by the account", ada, "no mail account is set up", func(r *rig) {
+			r.account.answers = []mailsend.Result{{Outcome: outbound.Final, Reason: "no mail account is set up"}}
+		}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			r := newRig(t)
+			if c.change != nil {
+				c.change(r)
+			}
+			r.create("bookings", c.row)
+			r.step()
+			e := r.only()
+			assert.Equal(t, StatusFailed, e.Status)
+			assert.Equal(t, c.reason, *e.Reason)
+		})
+	}
+}
+
+func TestAnEmailTakenOutOfTheSchemaIsNotSent(t *testing.T) {
+	r := newRig(t)
+	r.create("bookings", ada)
+	r.manifest = &proxy.RouteManifest{}
+	r.step()
+	assert.Empty(t, r.account.sent)
+	assert.Equal(t, "the project no longer declares this email", *r.only().Reason)
+}
+
+func TestAFixedAddressIsReadWhenTheEmailIsSent(t *testing.T) {
+	r := newRig(t)
+	r.create("orders", ada)
+	r.step()
+	require.Len(t, r.account.sent, 1)
+	assert.Equal(t, "owner@mail.test", r.account.sent[0].To)
+	assert.Equal(t, "owner@mail.test", *r.only().Recipient)
+
+	r.manifest.Emails["orders"]["newOrder"] = proxy.ModelEmail{Events: []string{"create"}, To: proxy.EmailTo{Env: "NOT_SET"}}
+	r.create("orders", ada)
+	r.step()
+	assert.Equal(t, "the variable NOT_SET, which holds the address, is not set", *r.emails()[1].Reason)
+}
+
+func TestOneAddressGetsAnEmailFiveTimesADay(t *testing.T) {
+	r := newRig(t)
+	for i := range ToOnePersonPerDay + 2 {
+		address := "ada@mail.test"
+		if i%2 == 0 {
+			address = "Ada@Mail.test"
+		}
+		r.create("bookings", fmt.Sprintf(`{"id":%d,"email":%q}`, i, address))
+		r.create("orders", ada)
+	}
+	r.step()
+	held := 0
+	for _, e := range r.emails() {
+		if e.Status == StatusHeld {
+			held++
+			assert.Equal(t, "thanks", e.Name, "the owner chose the fixed address, so it has no such limit")
+			assert.Equal(t, "this address already got this email 5 times in a day", *e.Reason)
+		}
+	}
+	assert.Equal(t, 2, held)
+
+	r.now = r.now.Add(time.Minute)
+	last := r.emails()[12]
+	_, err := r.svc.SendAgain(context.Background(), last.ID)
+	require.NoError(t, err)
+	r.step()
+	assert.Equal(t, StatusSent, r.emails()[12].Status, "a person may send a held email")
+}
+
+func TestTheHourlyLimitHoldsTheRest(t *testing.T) {
+	r := newRig(t)
+	r.manifest.Limits = &proxy.RouteLimits{EmailsPerHour: 2}
+	for i := range 3 {
+		r.create("orders", fmt.Sprintf(`{"id":%d}`, i))
+	}
+	r.step()
+	require.Len(t, r.account.sent, 2)
+	assert.Equal(t, StatusHeld, r.emails()[2].Status)
+	assert.Equal(t, "the project already sent 2 emails in an hour, and its limit is 2", *r.emails()[2].Reason)
+	r.now = r.now.Add(time.Hour)
+	r.create("orders", `{"id":9}`)
+	r.step()
+	assert.Len(t, r.account.sent, 3)
+}
+
+func TestAServerThatMayNotSendRecordsTheEmail(t *testing.T) {
+	r := newRig(t)
+	r.svc.UseAccount(Account{Off: "local work does not send email"})
+	r.create("bookings", ada)
+	r.create("bookings", `{"id":2}`)
+	r.step()
+	assert.Empty(t, r.account.sent)
+	all := r.emails()
+	assert.Equal(t, StatusRecorded, all[0].Status)
+	assert.Equal(t, "Thank you Ada", *all[0].Subject)
+	assert.Equal(t, "local work does not send email", *all[0].Reason)
+	assert.Nil(t, all[0].SentAt)
+	assert.Equal(t, "local work does not send email. It could not have been sent: the record has no address", *all[1].Reason)
+	assert.NotEmpty(t, New(Deps{}).currentAccount().Off, "nothing is sent before an account is given")
+}
+
+func TestADatabaseThatCannotBeReadUsesNoAttempt(t *testing.T) {
+	r := newRig(t)
+	r.create("bookings", ada)
+	r.designs.live = errDown
+	for range outbound.MaxAttempts + 1 {
+		assert.ErrorIs(t, r.svc.Step(context.Background()), errDown)
+	}
+	r.svc.UseAccount(Account{Off: "off"})
+	assert.ErrorIs(t, r.svc.Step(context.Background()), errDown)
+	r.svc.UseAccount(Account{Sender: r.account})
+	r.designs.live = nil
+	r.step()
+	assert.Len(t, r.account.sent, 1)
+	assert.Equal(t, 1, r.only().Attempts)
+}
+
+func TestAnEmailThatStopsTheServerEachTimeIsGivenUp(t *testing.T) {
+	r := newRig(t)
+	r.create("bookings", ada)
+	_, err := r.pool.Exec(context.Background(), `update email.deliveries set status = 'sending', attempts = 5, cycle_attempts = 5`)
+	require.NoError(t, err)
+	r.step()
+	assert.Empty(t, r.account.sent)
+	assert.Equal(t, StatusFailed, r.only().Status)
+}
+
+func TestOldEmailsAreDeletedAndUnsentOnesAreNot(t *testing.T) {
+	r := newRig(t)
+	r.create("bookings", ada)
+	r.step()
+	r.create("bookings", ada)
+	r.account.answers = []mailsend.Result{busy}
+	r.step()
+	r.manifest.Limits = &proxy.RouteLimits{EmailDeliveryRetentionDays: 2}
+	r.now = r.now.AddDate(0, 0, 1)
+	_, err := r.pool.Exec(context.Background(), `update email.deliveries set next_attempt_at = '2099-01-01' where status = 'retrying'`)
+	require.NoError(t, err)
+	r.step()
+	assert.Len(t, r.emails(), 2)
+	r.now = r.now.AddDate(0, 0, 2)
+	r.step()
+	assert.Equal(t, StatusRetrying, r.only().Status)
+
+	kept := New(Deps{RetentionDays: 400, Manifest: func() *proxy.RouteManifest { return &proxy.RouteManifest{} }, Now: func() time.Time { return r.now }})
+	require.NoError(t, kept.prune(context.Background(), store{r.pool}))
+}
+
+func TestTheChangeLogWaitsForTheStoreAndNotForever(t *testing.T) {
+	r := newRig(t)
+	starting := fmt.Errorf("%w: %w", emaildesigns.ErrOff, emaildesigns.ErrStarting)
+	r.designs.off = starting
+	assert.False(t, r.svc.Ready())
+	assert.ErrorIs(t, r.svc.Fold(context.Background(), r.txn("bookings", ada)), emaildesigns.ErrStarting)
+	assert.NoError(t, r.svc.Step(context.Background()))
+	r.designs.off = emaildesigns.ErrOff
+	assert.NoError(t, r.svc.Fold(context.Background(), r.txn("bookings", ada)))
+	r.designs.off = nil
+	assert.True(t, r.svc.Ready())
+	assert.NoError(t, r.svc.Fold(context.Background(), r.txn("comments", ada)))
+	assert.Empty(t, r.emails())
+	r.pool.Close()
+	assert.Error(t, r.svc.Fold(context.Background(), r.txn("bookings", ada)), "a batch that was not queued is read again")
+	assert.Error(t, r.svc.Step(context.Background()))
+}
+
+func TestOnlyTheLeaderSends(t *testing.T) {
+	r := newRig(t)
+	r.create("bookings", ada)
+	r.svc.election.Leader = leader{}
+	r.step()
+	r.svc.election.Leader = leader{err: errDown}
+	assert.ErrorIs(t, r.svc.Step(context.Background()), errDown)
+	assert.Empty(t, r.account.sent)
+}
+
+func TestRunSendsUntilItIsStopped(t *testing.T) {
+	r := newRig(t)
+	r.create("bookings", ada)
+	r.svc.deps.Tick = 5 * time.Millisecond
+	ctx, stop := context.WithCancel(context.Background())
+	r.account.onSend = func() { time.AfterFunc(20*time.Millisecond, stop) }
+	done := make(chan struct{})
+	go func() { r.svc.Run(ctx); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(20 * time.Second):
+		t.Fatal("Run did not stop")
+	}
+	assert.Len(t, r.account.sent, 1)
+	New(Deps{}).Run(context.Background()) // No leader to ask, so it returns.
+}

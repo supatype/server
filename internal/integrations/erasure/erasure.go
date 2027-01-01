@@ -193,6 +193,9 @@ func qualify(schema, table string) string {
 
 // deleteTenantRows deletes the tenant's rows of one table.
 func (e *Eraser) deleteTenantRows(ctx context.Context, tx pgx.Tx, table, tenantColumn, tenant string) (int64, error) {
+	if err := e.eraseEmails(ctx, tx, table, "r."+pgx.Identifier{tenantColumn}.Sanitize()+" = $1", tenant); err != nil {
+		return 0, err
+	}
 	sql := "DELETE FROM " + qualify(e.schema, table) + " WHERE " + pgx.Identifier{tenantColumn}.Sanitize() + " = $1"
 	tag, err := tx.Exec(ctx, sql, tenant)
 	if err != nil {

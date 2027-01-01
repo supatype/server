@@ -3,8 +3,6 @@ package webhooks
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
-	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,13 +12,11 @@ import (
 	"time"
 
 	"github.com/gofrs/uuid"
-	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/sirupsen/logrus"
 
 	"github.com/supatype/server/internal/changelog"
 	"github.com/supatype/server/internal/config"
 	"github.com/supatype/server/internal/outbound"
-	"github.com/supatype/server/internal/pgdial"
 	"github.com/supatype/server/internal/proxy"
 	"github.com/supatype/server/internal/schedules"
 )
@@ -74,7 +70,7 @@ type Service struct {
 	reason string
 
 	// Used by the one goroutine running Step.
-	lease     schedules.Lease
+	election  schedules.Election
 	lastPrune time.Time
 }
 
@@ -93,7 +89,7 @@ func New(deps Deps) *Service {
 		deps.Secret = config.IntegrationSecret
 	}
 	if deps.Jitter == nil {
-		deps.Jitter = jittered
+		deps.Jitter = outbound.Jittered
 	}
 	return &Service{deps: deps, log: logrus.WithField("component", "webhooks"), reason: startingReason}
 }
@@ -152,7 +148,7 @@ func (s *Service) Run(ctx context.Context) {
 		s.Step(ctx)
 		select {
 		case <-ctx.Done():
-			s.stop()
+			s.election.Resign()
 			return
 		case <-tick.C:
 		}
@@ -191,7 +187,7 @@ func (s *Service) prepare(ctx context.Context) error {
 		return err
 	}
 	if s.deps.Leader == nil {
-		leader, err := pgLeader(s.deps.DSN)
+		leader, err := schedules.NewNamedLeader(s.deps.DSN, LeaderLock)
 		if err != nil {
 			st.Close()
 			return err
@@ -202,43 +198,16 @@ func (s *Service) prepare(ctx context.Context) error {
 	return nil
 }
 
-func pgLeader(dsn string) (schedules.Leader, error) {
-	cfg, err := pgdial.ParseConfig(dsn)
-	if err != nil {
-		return nil, err
-	}
-	db := stdlib.OpenDB(*cfg)
-	db.SetMaxOpenConns(1)
-	return schedules.NewLeader(db, LeaderLock), nil
-}
-
-func (s *Service) stop() {
-	if s.lease == nil {
-		return
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	s.lease.Release(ctx)
-	s.lease = nil
-}
-
 func (s *Service) lead(ctx context.Context) bool {
-	if s.lease != nil {
-		if s.lease.Alive(ctx) {
-			return true
-		}
-		s.lease = nil
-	}
 	if s.deps.Leader == nil {
 		return false
 	}
-	lease, err := s.deps.Leader.TryAcquire(ctx)
+	s.election.Leader = s.deps.Leader
+	leads, err := s.election.Lead(ctx)
 	if err != nil {
 		s.log.WithError(err).Warn("could not elect the webhook sender")
-		return false
 	}
-	s.lease = lease
-	return lease != nil
+	return leads
 }
 
 // Step is one leader pass: prune old finished rows and attempt every delivery that is due.
@@ -366,30 +335,7 @@ func (s *Service) target(name string) (outbound.Result, string, []byte, bool) {
 }
 
 func (s *Service) waitAfter(cycle int, retryAfter time.Duration) time.Duration {
-	idx := cycle - 1
-	if idx < 0 {
-		idx = 0
-	}
-	if idx >= len(retryWaits) {
-		idx = len(retryWaits) - 1
-	}
-	wait := s.deps.Jitter(retryWaits[idx])
-	if retryAfter > outbound.MaxRetryAfter {
-		retryAfter = outbound.MaxRetryAfter
-	}
-	if retryAfter > wait {
-		return retryAfter
-	}
-	return wait
-}
-
-func jittered(d time.Duration) time.Duration {
-	var b [8]byte
-	if _, err := rand.Read(b[:]); err != nil {
-		return d
-	}
-	unit := float64(binary.LittleEndian.Uint64(b[:])>>11) / float64(uint64(1)<<53)
-	return time.Duration(float64(d) * (0.8 + 0.4*unit))
+	return outbound.Backoff(cycle, retryAfter, s.deps.Jitter)
 }
 
 // Fold is the change-log listener's callback: each watched row change becomes one durable delivery

@@ -1,0 +1,92 @@
+// Package emailoutbox sends the emails a schema declares. It turns committed row changes into queued
+// emails, draws each from its published design, sends it through the project's own mail account with
+// retries, and keeps what happened for Studio.
+//
+// An email is queued before the change log moves past the change, so a server that stops in between
+// loses nothing. A server that stops between sending an email and writing that down sends it again:
+// Resend drops the second one by its idempotency key, and SMTP and SES cannot.
+package emailoutbox
+
+import (
+	"encoding/json"
+	"errors"
+	"time"
+)
+
+// Statuses of an email. Pending, sending and retrying are still on their way, the rest are finished.
+const (
+	StatusPending  = "pending"
+	StatusSending  = "sending"
+	StatusRetrying = "retrying"
+	StatusSent     = "sent"
+	StatusFailed   = "failed"
+	// StatusHeld is an email over a limit. A person can still send it.
+	StatusHeld = "held"
+	// StatusRecorded is an email this server may not send, such as in a preview or in local work.
+	StatusRecorded = "recorded"
+)
+
+// ToOnePersonPerDay is how many times one email is sent to one address in a day. A public form can
+// make a record with any address, and this keeps it from filling a stranger's inbox.
+const ToOnePersonPerDay = 5
+
+// Errors the admin API answers with.
+var (
+	ErrNotFound = errors.New("no such email")
+	ErrOnItsWay = errors.New("this email is already on its way")
+)
+
+// Email is one email a record change asked for.
+type Email struct {
+	ID    string `json:"id"`
+	Seq   int64  `json:"seq"`
+	Name  string `json:"name"`
+	Model string `json:"model"`
+	Table string `json:"table"`
+	Event string `json:"event"`
+	// Record is the primary key of the record it is about.
+	Record        json.RawMessage `json:"record"`
+	Recipient     *string         `json:"recipient"`
+	Status        string          `json:"status"`
+	Subject       *string         `json:"subject"`
+	DesignVersion *int            `json:"designVersion"`
+	Attempts      int             `json:"attempts"`
+	OccurredAt    time.Time       `json:"occurredAt"`
+	NextAttemptAt *time.Time      `json:"nextAttemptAt"`
+	SentAt        *time.Time      `json:"sentAt"`
+	FinishedAt    *time.Time      `json:"finishedAt"`
+	// Reason says why it was not sent, in words for the project's owner.
+	Reason *string `json:"reason"`
+
+	details       map[string]string
+	approved      bool
+	cycle         int
+	cycleAttempts int
+	html, plain   *string
+}
+
+// Detail is one email with what was written in it and every attempt.
+type Detail struct {
+	Email
+	HTML       *string   `json:"html"`
+	Text       *string   `json:"text"`
+	ProviderID *string   `json:"providerId"`
+	AttemptLog []Attempt `json:"attemptLog"`
+}
+
+// Attempt is one try at sending one email.
+type Attempt struct {
+	Attempt    int       `json:"attempt"`
+	Outcome    string    `json:"outcome"`
+	StartedAt  time.Time `json:"startedAt"`
+	FinishedAt time.Time `json:"finishedAt"`
+	Reason     *string   `json:"reason"`
+}
+
+// seed is one new email to queue.
+type seed struct {
+	id, eventID, name, model, table, event string
+	record                                 map[string]json.RawMessage
+	details                                map[string]string
+	recipient                              *string
+}

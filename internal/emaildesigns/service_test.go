@@ -204,3 +204,31 @@ func TestACreatorThatIsNotAUserIDIsNotRecorded(t *testing.T) {
 		t.Fatalf("%d %s %v", code, body, err)
 	}
 }
+
+// The send queue finishes what is in it after the last email is taken out of the schema.
+func TestTheQueuesDatabaseStaysOpenWhenNoEmailIsDeclaredAnyMore(t *testing.T) {
+	manifest := &live{}
+	svc := running(t, emailDB(t), manifest)
+	if _, err := svc.Pool(); !errors.Is(err, ErrOff) {
+		t.Fatalf("before any email is declared: err = %v, want ErrOff", err)
+	}
+	manifest.declare("confirmed")
+	eventually(t, "the database to open", func() bool { pool, err := svc.Pool(); return err == nil && pool != nil })
+	manifest.declare()
+	if _, err := svc.List(context.Background()); !errors.Is(err, ErrOff) {
+		t.Errorf("designs with no email declared: err = %v, want ErrOff", err)
+	}
+	if _, err := svc.Pool(); err != nil {
+		t.Errorf("the queue lost its database: %v", err)
+	}
+}
+
+func TestAServiceThatHasNotStartedSaysSo(t *testing.T) {
+	_, err := New(Deps{DSN: "postgres://localhost:1/none"}).Pool()
+	if !errors.Is(err, ErrOff) || !errors.Is(err, ErrStarting) {
+		t.Errorf("err = %v, want both ErrOff and ErrStarting", err)
+	}
+	if _, err := New(Deps{}).Pool(); !errors.Is(err, ErrOff) || errors.Is(err, ErrStarting) {
+		t.Errorf("with no database: err = %v, want ErrOff alone, since waiting will not help", err)
+	}
+}

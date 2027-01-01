@@ -30,12 +30,10 @@ type WebhookTxn struct {
 // error holds the slot where it is.
 type WebhookFoldFunc func(ctx context.Context, txns []WebhookTxn) error
 
-func watchedWebhook(webhooks proxy.Webhooks, schema, wantSchema, table string) bool {
-	if schema != wantSchema {
-		return false
-	}
-	_, ok := webhooks[table]
-	return ok
+// watchedTable says whether a table of the project's schema has an entry in declared.
+func watchedTable[M ~map[string]V, V any](declared M, schema, wantSchema, table string) bool {
+	_, ok := declared[table]
+	return ok && schema == wantSchema
 }
 
 func webhookFolds(txns []*Txn, webhooks proxy.Webhooks, schema string) []WebhookTxn {
@@ -46,6 +44,11 @@ func webhookFolds(txns []*Txn, webhooks proxy.Webhooks, schema string) []Webhook
 // may travel in a delivery. The same per-event opt-in an after hook uses applies here: an insert or
 // update is shown the afterChange columns setting, and a delete the afterDelete one.
 func webhookFoldsShaped(txns []*Txn, webhooks proxy.Webhooks, schema string, shapes modelhooks.ShapeFunc) []WebhookTxn {
+	return rowFolds(txns, func(c Change) bool { return watchedTable(webhooks, c.Schema, schema, c.Table) }, shapes)
+}
+
+// rowFolds keeps the watched row changes of every transaction that did not ask to be skipped.
+func rowFolds(txns []*Txn, watched func(Change) bool, shapes modelhooks.ShapeFunc) []WebhookTxn {
 	var out []WebhookTxn
 	for _, txn := range txns {
 		if txn.Skipped() {
@@ -53,7 +56,7 @@ func webhookFoldsShaped(txns []*Txn, webhooks proxy.Webhooks, schema string, sha
 		}
 		var changes []WebhookChange
 		for _, c := range txn.Changes {
-			if !watchedWebhook(webhooks, c.Schema, schema, c.Table) {
+			if !watched(c) {
 				continue
 			}
 			change := WebhookChange(c)

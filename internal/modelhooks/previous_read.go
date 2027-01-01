@@ -19,7 +19,23 @@ import (
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
+	"github.com/supatype/server/internal/studioctx"
 )
+
+// studioWrite reports whether req is a write Studio's proxy forwards for a role that may change
+// content. Both halves are needed: the proxy also forwards callers acting as themselves, and the claim
+// means nothing on a request that did not come through the proxy.
+func studioWrite(req *http.Request) bool {
+	if !studioctx.IsProxied(req.Context()) {
+		return false
+	}
+	claims := jwt.MapClaims{}
+	// PostgREST verifies the signature on the read; the proxy minted this token in process.
+	if _, _, err := jwt.NewParser().ParseUnverified(bearerToken(req), claims); err != nil {
+		return false
+	}
+	return claims[studioctx.Claim] == studioctx.LevelWrite
+}
 
 // sealerFor derives the key that seals a caller's token from the per-process signing key, so the
 // signature and the seal never share a key, and builds the AEAD over it.
@@ -113,20 +129,23 @@ func (c *Callback) keyFor(req *http.Request, table string) []string {
 }
 
 // readCallerKeys is the first read: as the caller, the request's own filter plus the generated
-// check for the operation, primary key columns only, one over the cap so a full page is
-// distinguishable from a truncated one. A table with no generated check makes PostgREST refuse the
-// unknown column, and that refusal is returned rather than worked around.
+// check for the operation (left out for a Studio write), primary key columns only, one over the cap
+// so a full page is distinguishable from a truncated one. A table with no generated check makes
+// PostgREST refuse the unknown column, and that refusal is returned rather than worked around.
 func (c *Callback) readCallerKeys(req *http.Request, base string, claims previousClaims, key []string, bearer string) ([]map[string]json.RawMessage, bool, error) {
 	check, err := checkFor(claims.Op, claims.Table)
 	if err != nil {
 		return nil, false, err
 	}
-	query := joinQuery(
+	params := []string{
 		withoutParams(claims.Filter, "select", "limit"),
-		"select="+url.QueryEscape(strings.Join(key, ",")),
-		url.QueryEscape(check)+"=is.true",
-		"limit="+strconv.Itoa(c.limit+1),
-	)
+		"select=" + url.QueryEscape(strings.Join(key, ",")),
+		"limit=" + strconv.Itoa(c.limit+1),
+	}
+	if !claims.Studio {
+		params = append(params, url.QueryEscape(check)+"=is.true")
+	}
+	query := joinQuery(params...)
 	body, err := c.get(req, base+"/"+claims.Table+"?"+query, bearer)
 	if err != nil {
 		return nil, false, fmt.Errorf("reading the keys as the caller: %w", err)

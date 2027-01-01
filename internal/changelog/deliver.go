@@ -97,16 +97,21 @@ func (s *sender) sendSeries(ctx context.Context, calls orderedCalls) error {
 		if err != nil {
 			return err
 		}
-		if missed >= giveUpAfter && s.keepUntried(ctx, d) {
-			continue
-		}
-		if s.sendOne(ctx, d) {
-			missed = 0
-		} else {
-			missed++
-		}
+		missed = s.sendNext(ctx, d, missed)
 	}
 	return nil
+}
+
+// sendNext makes one call of a save, given how many before it in a row have given up, and returns that
+// count with this call in it.
+func (s *sender) sendNext(ctx context.Context, d Delivery, missed int) int {
+	switch {
+	case missed >= giveUpAfter && s.keepUntried(ctx, d):
+		return missed
+	case s.sendOne(ctx, d):
+		return 0
+	}
+	return missed + 1
 }
 
 func deliveryLog(d Delivery) *logrus.Entry {

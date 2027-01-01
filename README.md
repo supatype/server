@@ -51,6 +51,7 @@ It can:
   - `POST /admin/v1/hooks/dead-letters/replay` -> call the hook again with the same delivery id; body `{"ids":[..]}` or `{"function":"name"}`, at most 100 per call
   - `POST /admin/v1/hooks/dead-letters/discard` -> drop dead letters; same body
   - An after hook is called once for each table and operation in a transaction, or several times in order when there are more rows than its `rowsPerCall` (100 by default, 1,000 at most) or more than 1 MiB of them. Each such call is its own dead letter when it fails. A save too large for memory is held in a temporary file while it is sent, in the directory `TMPDIR` names. Leave room there for twice the largest save: while it is full the save cannot be read, and every hook waits until there is room
+  - A save of more than 10 calls is stored in `auth.hook_saves` and `auth.hook_save_parts`, compressed, and sent from there two calls at a time, so the changes after it do not wait and a restart carries on from the next part. Later saves of the same table for the same function are stored behind it, unless the hook sets `waitForLargeSaves` to `false`. At most 128 MiB is stored: past that a large save is sent as it is read and later changes wait. `/health` reports `queued_saves`, `queued_calls` and `oldest_queued_at`
 - `/studio-config` -> Studio config payload
 - `/sql` -> SQL runner endpoint
 - `/supatype-env.json`, `/supatype-env.js` -> the public API address, anon key and the site's public values (see `SUPATYPE_PUBLIC_ENV`)

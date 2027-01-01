@@ -1,0 +1,366 @@
+package changelog
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/supatype/server/internal/modelhooks"
+)
+
+// memQueue is a queue store in memory whose calls fail as a test asks.
+type memQueue struct {
+	mu    sync.Mutex
+	saves []*memSave
+	// fail is taken one error at a time by the named operation.
+	fail map[string][]error
+	// lanesRead counts how often the lanes were read.
+	lanesRead int
+}
+
+type memSave struct {
+	queuedSave
+	calls  []Delivery
+	next   int
+	missed int
+}
+
+func (m *memQueue) failing(op string) error {
+	if errs := m.fail[op]; len(errs) > 0 {
+		m.fail[op] = errs[1:]
+		return errs[0]
+	}
+	return nil
+}
+
+func (m *memQueue) Lanes(context.Context) ([]lane, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.lanesRead++
+	var out []lane
+	for _, s := range m.saves {
+		if s.next < len(s.calls) {
+			out = append(out, s.lane)
+		}
+	}
+	return out, m.failing("lanes")
+}
+
+func (m *memQueue) Put(_ context.Context, save queuedSave, calls orderedCalls) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := m.failing("put"); err != nil {
+		return err
+	}
+	kept := &memSave{queuedSave: save}
+	for i := range calls.count() {
+		d, err := calls.delivery(i)
+		if err != nil {
+			return err
+		}
+		kept.calls = append(kept.calls, d)
+	}
+	m.saves = append(m.saves, kept)
+	return nil
+}
+
+func (m *memQueue) Next(_ context.Context, l lane) (*queuedCall, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := m.failing("next"); err != nil {
+		return nil, err
+	}
+	for i, s := range m.saves {
+		if s.lane == l && s.next < len(s.calls) {
+			c := &queuedCall{saveID: int64(i), part: s.next, missed: s.missed, Delivery: s.calls[s.next]}
+			if string(c.Body) == "damaged" {
+				c.unreadable = errors.New("damaged")
+			}
+			return c, nil
+		}
+	}
+	return nil, nil
+}
+
+func (m *memQueue) Done(_ context.Context, c *queuedCall, missed int) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := m.failing("done"); err != nil {
+		return err
+	}
+	m.saves[c.saveID].next, m.saves[c.saveID].missed = c.part+1, missed
+	return nil
+}
+
+func (m *memQueue) Prune(context.Context, string) error { return m.failing("prune") }
+
+func (m *memQueue) Backlog(context.Context) (Backlog, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var b Backlog
+	for _, s := range m.saves {
+		if left := len(s.calls) - s.next; left > 0 {
+			b.Saves, b.Calls = b.Saves+1, b.Calls+int64(left)
+		}
+	}
+	return b, m.failing("backlog")
+}
+
+// heldCaller notes the order calls come in, and can hold them.
+type heldCaller struct {
+	mu   sync.Mutex
+	ids  []string
+	hold chan struct{}
+	// down answers nothing, as a function that is not running does.
+	down bool
+	// limits are the timeouts the calls were given.
+	limits []int
+}
+
+func (o *heldCaller) Call(ctx context.Context, _, _ string, view modelhooks.HookConfigView, body []byte, _ int) modelhooks.Outcome {
+	o.mu.Lock()
+	o.ids = append(o.ids, string(body))
+	o.limits = append(o.limits, view.TimeoutMs)
+	o.mu.Unlock()
+	if o.hold != nil {
+		select {
+		case <-o.hold:
+		case <-ctx.Done():
+			return modelhooks.Outcome{Kind: modelhooks.OutcomeUnavailable}
+		}
+	}
+	if o.down {
+		return modelhooks.Outcome{Kind: modelhooks.OutcomeUnavailable, Reason: "down"}
+	}
+	return modelhooks.Outcome{Kind: modelhooks.OutcomeProceed}
+}
+
+func (o *heldCaller) sent() []string {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return append([]string(nil), o.ids...)
+}
+
+func bodies(ids ...string) deliveryRun {
+	out := make(deliveryRun, len(ids))
+	for i, id := range ids {
+		out[i] = Delivery{DeliveryID: id, Function: "index-post", Table: "posts", Event: modelhooks.EventAfterChange, Body: []byte(id)}
+	}
+	return out
+}
+
+var posts = lane{"public", "posts", "index-post"}
+
+// seriesOf is the saves of posts a batch owes, one for each count of rows, at a row a call.
+func seriesOf(t *testing.T, skip bool, rows ...int) []*series {
+	t.Helper()
+	b := withRowsPerCall(1)
+	hook := b.hooks["posts"][modelhooks.EventAfterChange]
+	hook.SkipLargeSaves = skip
+	b.hooks["posts"][modelhooks.EventAfterChange] = hook
+	var txns []stubTxn
+	for i, n := range rows {
+		txns = append(txns, stubTxn{lsn: fmt.Sprintf("0/%d0", i+1), changes: inserts(n, 1)})
+	}
+	calls := newSpool()
+	t.Cleanup(calls.close)
+	owed, err := b.series(context.Background(), batchOf(t, txns...), nil, calls)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return owed
+}
+
+func eventually(t *testing.T, what string, ok func() bool) {
+	t.Helper()
+	for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(time.Millisecond) {
+		if ok() {
+			return
+		}
+	}
+	t.Fatalf("never: %s", what)
+}
+
+func startQueue(t *testing.T, m *memQueue, c caller) (*queue, context.Context) {
+	t.Helper()
+	q := newQueue(m, testSender(c, 8), nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	stop := q.start(ctx)
+	t.Cleanup(func() { cancel(); stop() })
+	return q, ctx
+}
+
+func routed(t *testing.T, q *queue, ctx context.Context, owed []*series) []int {
+	t.Helper()
+	direct, err := q.route(ctx, owed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sizes := []int{}
+	for _, d := range direct {
+		sizes = append(sizes, d.count())
+	}
+	return sizes
+}
+
+func TestOnlyLargeSavesAndTheOnesBehindThemAreQueued(t *testing.T) {
+	for _, c := range []struct {
+		skip bool
+		want string
+	}{{false, "[1 10]"}, {true, "[1 10 1]"}} {
+		call := &heldCaller{hold: make(chan struct{})}
+		q, ctx := startQueue(t, &memQueue{}, call)
+		if got := fmt.Sprint(routed(t, q, ctx, seriesOf(t, c.skip, 1, 10, 11, 1))); got != c.want {
+			t.Errorf("skip %v: sent at once %s, want %s", c.skip, got, c.want)
+		}
+		close(call.hold)
+		eventually(t, "the lane empties", func() bool { return !q.busy(posts) })
+		if got := fmt.Sprint(routed(t, q, ctx, seriesOf(t, c.skip, 1))); got != "[1]" {
+			t.Errorf("skip %v: once the lane is empty a small save goes at once, got %s", c.skip, got)
+		}
+	}
+}
+
+func TestWithoutAQueueEverySaveIsSentAtOnce(t *testing.T) {
+	var q *queue
+	if got := fmt.Sprint(routed(t, q, context.Background(), seriesOf(t, false, 1, 50))); got != "[1 50]" {
+		t.Fatal(got)
+	}
+	q.start(context.Background())()
+	q.passed(context.Background(), "0/1")
+	if q.sending() || q.count(context.Background()).Saves != 0 {
+		t.Fatal("no queue holds nothing")
+	}
+}
+
+func TestASaveThatCannotBeStoredWaitsForTheOnesAheadAndIsSent(t *testing.T) {
+	for _, why := range []error{errQueueFull, errors.New("disk on fire")} {
+		call := &heldCaller{hold: make(chan struct{})}
+		m := &memQueue{fail: map[string][]error{}}
+		q, ctx := startQueue(t, m, call)
+		routed(t, q, ctx, seriesOf(t, false, 11))
+		m.mu.Lock()
+		m.fail["put"] = []error{why}
+		m.mu.Unlock()
+		got := make(chan string, 1)
+		go func() {
+			direct, err := q.route(ctx, seriesOf(t, false, 12))
+			got <- fmt.Sprint(len(direct), err)
+		}()
+		select {
+		case g := <-got:
+			t.Fatalf("%v: it did not wait, got %s", why, g)
+		case <-time.After(50 * time.Millisecond):
+		}
+		close(call.hold)
+		if g := <-got; g != "1 <nil>" {
+			t.Fatalf("%v: got %s", why, g)
+		}
+		if n := len(call.sent()); n != 11 {
+			t.Fatalf("%v: %d of the 11 calls ahead were made first", why, n)
+		}
+	}
+}
+
+func TestAQueueThatCannotBeReadIsLeftAloneForAWhile(t *testing.T) {
+	m := &memQueue{fail: map[string][]error{"lanes": {errors.New("no such table")}}}
+	m.saves = []*memSave{{queuedSave: queuedSave{lane: posts}, calls: bodies("left")}}
+	call := &heldCaller{}
+	q, ctx := startQueue(t, m, call)
+	for range 2 {
+		if got := fmt.Sprint(routed(t, q, ctx, seriesOf(t, false, 11))); got != "[11]" {
+			t.Fatalf("with no queue to use the save is sent at once, got %s", got)
+		}
+	}
+	if m.lanesRead != 1 {
+		t.Fatalf("the queue was asked %d times at once", m.lanesRead)
+	}
+	q.askAgain = time.Time{}
+	if got := fmt.Sprint(routed(t, q, ctx, nil)); got != "[]" {
+		t.Fatal(got)
+	}
+	eventually(t, "what an earlier session left is sent", func() bool { return strings.Join(call.sent(), ",") == "left" })
+}
+
+func TestADrainSurvivesFailuresAndMakesEachCallOnce(t *testing.T) {
+	oops := errors.New("oops")
+	m := &memQueue{fail: map[string][]error{"next": {oops}, "done": {oops}}}
+	m.saves = []*memSave{{queuedSave: queuedSave{lane: posts}, calls: bodies("a", "damaged", "b")}}
+	call := &heldCaller{}
+	q, ctx := startQueue(t, m, call)
+	routed(t, q, ctx, nil)
+	eventually(t, "the lane empties", func() bool { return !q.busy(posts) })
+	if got := strings.Join(call.sent(), ","); got != "a,b" {
+		t.Fatalf("calls made: %s", got)
+	}
+}
+
+func TestAStopLeavesTheCallInFlightForNextTime(t *testing.T) {
+	m := &memQueue{saves: []*memSave{{queuedSave: queuedSave{lane: posts}, calls: bodies("a", "b")}}}
+	call := &heldCaller{hold: make(chan struct{})}
+	q := newQueue(m, testSender(call, 8), nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	stop := q.start(ctx)
+	routed(t, q, ctx, nil)
+	eventually(t, "the first call", func() bool { return len(call.sent()) == 1 })
+	cancel()
+	stop()
+	if m.saves[0].next != 0 || q.sending() {
+		t.Fatalf("next %d, sending %v", m.saves[0].next, q.sending())
+	}
+	if _, err := q.route(ctx, seriesOf(t, false, 11)); err != nil && !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+}
+
+func TestAFunctionThatIsDownGivesUpTheRestOfAQueuedSave(t *testing.T) {
+	m := &memQueue{saves: []*memSave{{queuedSave: queuedSave{lane: posts}, calls: bodies("a", "b", "c", "d", "e")}}}
+	call := &heldCaller{down: true}
+	letters := &memStore{}
+	q, ctx := startQueue(t, m, call)
+	q.sender.dead = letters
+	q.hooks = func() map[string]modelhooks.TableHooksView {
+		return map[string]modelhooks.TableHooksView{"posts": {modelhooks.EventAfterChange: {TimeoutMs: 1234}}}
+	}
+	routed(t, q, ctx, nil)
+	eventually(t, "the lane empties", func() bool { return !q.busy(posts) })
+	if n := len(call.sent()); n != giveUpAfter*q.sender.attempts {
+		t.Fatalf("%d calls, want the first %d tried and the rest not", n, giveUpAfter)
+	}
+	if call.limits[0] != 1234 {
+		t.Fatalf("a queued call should get the timeout the hook has now, got %d", call.limits[0])
+	}
+	if kept, _ := letters.List(ctx, ListFilter{Limit: 50}); len(kept) != 5 {
+		t.Fatalf("%d dead letters, want 5", len(kept))
+	}
+}
+
+func TestTheQueueIsCountedNowAndThenAndClearedHourly(t *testing.T) {
+	m := &memQueue{fail: map[string][]error{"prune": {errors.New("oops"), errors.New("oops")}, "backlog": {errors.New("oops")}}}
+	m.saves = []*memSave{{queuedSave: queuedSave{lane: posts}, calls: bodies("a")}}
+	q, ctx := startQueue(t, m, &heldCaller{hold: make(chan struct{})})
+	routed(t, q, ctx, nil)
+	if got := q.count(ctx); got.Saves != 0 {
+		t.Fatalf("a count that failed says %+v", got)
+	}
+	q.counted = time.Time{}
+	if got := q.count(ctx); got.Saves != 1 || got.Calls != 1 {
+		t.Fatalf("counted %+v", got)
+	}
+	q.passed(ctx, "0/1")
+	q.passed(ctx, "0/2")
+	if len(m.fail["prune"]) != 1 {
+		t.Fatal("finished saves should be cleared once an hour")
+	}
+}
+
+func TestACallThatCannotBeReadOrPackedStopsTheStore(t *testing.T) {
+	r := &chunkRows{calls: unreadable{}, room: 1 << 20}
+	if r.Next() || r.Err() == nil || r.Next() {
+		t.Fatalf("want an error and no rows, got %v", r.Err())
+	}
+}

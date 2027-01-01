@@ -55,7 +55,7 @@ func hookResolver(cfg *config.Config, manifest func() *proxy.RouteManifest, inPr
 
 // listenerConfig reads every per-batch fact from the manifest the bootstrap holds.
 func listenerConfig(cfg *config.Config, dsn string, manifest func() *proxy.RouteManifest, inProcessDeno bool) changelog.Config {
-	store, closeStore := newDeadLetterStore(cfg)
+	stores := newHookStores(cfg)
 	return changelog.Config{
 		DSN:    dsn,
 		Schema: func() string { return manifest().Schema },
@@ -68,46 +68,54 @@ func listenerConfig(cfg *config.Config, dsn string, manifest func() *proxy.Route
 		// request-path hook gets.
 		Dispatcher:       hookDispatcher(cfg).WithDefaultTimeout(changelog.AfterHookTimeout),
 		FiredOnRequest:   modelhooks.NewRequestPathMarks(cfg.JWTSecret).Verify,
-		DeadLetters:      store,
-		CloseDeadLetters: closeStore,
+		DeadLetters:      stores.deadLetters,
+		Queue:            stores.queue,
+		CloseDeadLetters: stores.close,
 	}
 }
 
-// newDeadLetterStore keeps dead letters in the project database over its SQL login, since the
-// change-log login may be a replication-only role with no rights on tables. Nil, with a line in the
-// log, where there is no such login: a delivery that gives up is then only logged, as before. The
-// returned func closes the pool, and is nil when there is no store.
+// hookStores is where the listener keeps what it cannot send yet. All nil where there is no login to
+// keep it with: a delivery that gives up is then only logged, and a large save is sent as it is read.
+type hookStores struct {
+	deadLetters changelog.DeadLetterStore
+	queue       changelog.QueueStore
+	// close closes the pool both share.
+	close func()
+}
+
+// newHookStores keeps dead letters and queued saves in the project database over its SQL login, since
+// the change-log login may be a replication-only role with no rights on tables.
 //
 // This is deliberately not txwrite.OpenPool. That helper refuses any login that is a superuser, bypasses
 // row rules or is a member of another role, which is right for the app data path and wrong here: the
-// SQL login is an owner or admin role by design, and this table is server bookkeeping that needs it.
-func newDeadLetterStore(cfg *config.Config) (changelog.DeadLetterStore, func()) {
+// SQL login is an owner or admin role by design, and these tables are server bookkeeping that needs it.
+func newHookStores(cfg *config.Config) hookStores {
 	dsn := cfg.SQLDSN()
 	if dsn == "" {
-		return nil, nil
+		return hookStores{}
 	}
-	return openDeadLetterStore(dsn, deadLetterPoolConns)
+	return openHookStores(dsn, hookStoreConns)
 }
 
-// deadLetterPoolConns is how many connections the dead-letter pool may hold. Dead letters are rare
-// and written one at a time, so two is plenty.
-const deadLetterPoolConns = 2
+// hookStoreConns is how many connections the pool may hold. Dead letters are rare, and a queued call
+// needs one only to be read and to be recorded, so two is plenty.
+const hookStoreConns = 2
 
-// openDeadLetterStore opens the dead-letter pool on dsn, holding at most maxConns connections. The
-// pool connects lazily, so a database that is down surfaces on first use, not here.
-func openDeadLetterStore(dsn string, maxConns int32) (changelog.DeadLetterStore, func()) {
+// openHookStores opens the pool on dsn, holding at most maxConns connections. It connects lazily, so a
+// database that is down surfaces on first use, not here.
+func openHookStores(dsn string, maxConns int32) hookStores {
 	pc, err := pgdial.ParsePoolConfig(dsn)
 	if err != nil {
-		changelog.Log().WithError(err).Warn("cannot keep after-hook dead letters: the SQL connection string is not valid")
-		return nil, nil
+		changelog.Log().WithError(err).Warn("cannot keep after-hook dead letters or queue large saves: the SQL connection string is not valid")
+		return hookStores{}
 	}
 	pc.MaxConns = maxConns
 	pool, err := pgxpool.NewWithConfig(context.Background(), pc)
 	if err != nil {
-		changelog.Log().WithError(err).Warn("cannot keep after-hook dead letters: the pool did not open")
-		return nil, nil
+		changelog.Log().WithError(err).Warn("cannot keep after-hook dead letters or queue large saves: the pool did not open")
+		return hookStores{}
 	}
-	return changelog.NewPGStore(pool), pool.Close
+	return hookStores{deadLetters: changelog.NewPGStore(pool), queue: changelog.NewPGQueue(pool), close: pool.Close}
 }
 
 // newAfterRows is how the request path decides whether to fire an after hook and what rows to show.

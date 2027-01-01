@@ -53,6 +53,8 @@ type HookConfigEntry struct {
 	OnUnavailable string
 	// RowsPerCall is the most rows one after-hook call carries, zero for the default.
 	RowsPerCall int
+	// SkipLargeSaves lets later saves go to an after hook while a large one is still being sent.
+	SkipLargeSaves bool
 }
 
 // Options configures Middleware.

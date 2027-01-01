@@ -1,6 +1,7 @@
 package changelog
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -110,5 +111,58 @@ func TestASpoolStopsAtTheReadersError(t *testing.T) {
 	}
 	if err := s.add(-1, nil); err == nil {
 		t.Fatal("a tag below zero cannot be stored")
+	}
+}
+
+// fullDisk is a spool whose file takes no more writes.
+func fullDisk(t *testing.T) *spool {
+	t.Helper()
+	s, dir := smallSpool(t, 1)
+	s.create = func() (*os.File, error) {
+		f, err := os.CreateTemp(dir, "spool-*")
+		if err == nil {
+			err = f.Close()
+		}
+		return f, err
+	}
+	return s
+}
+
+func TestALargeSaveThatCannotBeWrittenIsAnErrorThatNamesTheDirectory(t *testing.T) {
+	b := testBuilder("")
+	read := batchOf(t, stubTxn{lsn: "0/1", changes: inserts(1000, 2000)})
+	_, err := b.series(context.Background(), read, nil, fullDisk(t))
+	if err == nil || !strings.Contains(err.Error(), os.TempDir()) {
+		t.Fatalf("got %v, want an error naming %s", err, os.TempDir())
+	}
+
+	asm := newAssembler(b.handles, fullDisk(t))
+	for range 5000 {
+		for _, rec := range []string{recBegin, recInsert, recCommit} {
+			if _, err = asm.feed([]byte(rec)); err != nil {
+				return
+			}
+		}
+	}
+	t.Fatal("reading the change log must stop when its rows cannot be written down")
+}
+
+func TestACallWhoseRowsCannotBeReadBackIsAnError(t *testing.T) {
+	out, _ := smallSpool(t, 1)
+	owed, err := testBuilder("").series(context.Background(), batchOf(t, stubTxn{lsn: "0/1", changes: inserts(3, 10)}), nil, out)
+	if err != nil || len(owed) != 1 {
+		t.Fatalf("%d saves, %v", len(owed), err)
+	}
+	_ = out.file.Close()
+	if d, err := owed[0].delivery(0); err == nil {
+		t.Fatalf("a call with no rows must not go out: %s", d.Body)
+	}
+}
+
+func TestAChangeThatIsNotWhatWasWrittenIsAnError(t *testing.T) {
+	read := batchOf(t, stubTxn{lsn: "0/1", changes: inserts(1, 10)})
+	copy(read.changes.mem[spoolHeader:], "oops")
+	if _, err := testBuilder("").series(context.Background(), read, nil, newSpool()); err == nil {
+		t.Fatal("a damaged change must be an error, not a missing row")
 	}
 }

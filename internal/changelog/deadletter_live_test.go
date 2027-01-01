@@ -2,6 +2,7 @@ package changelog
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"strings"
@@ -140,5 +141,28 @@ func TestLiveLettersThatCannotSucceedDoNotHoldTheRestBack(t *testing.T) {
 	}
 	if got[0].DeliveryID != "good" || got[1].DeliveryID != "failing" || got[2].DeliveryID != "dropped" {
 		t.Fatalf("order: %s, %s, %s", got[0].DeliveryID, got[1].DeliveryID, got[2].DeliveryID)
+	}
+}
+
+func TestLiveALostConnectionIsAnErrorFromEveryOperation(t *testing.T) {
+	dsn := liveDSN(t)
+	conn := connect(t, dsn)
+	_ = conn.Close(context.Background())
+	store, ctx := NewPGStore(conn), context.Background()
+	for name, run := range map[string]func() error{
+		"save":           func() error { return store.Save(ctx, newDeadLetter(sampleDelivery("fn", "a"), 5, "down")) },
+		"list":           func() error { _, err := store.List(ctx, ListFilter{}.Bounded()); return err },
+		"select":         func() error { _, err := store.Select(ctx, Selector{Function: "fn"}, 1); return err },
+		"payload":        func() error { _, err := store.Payload(ctx, 1); return err },
+		"record failure": func() error { return store.RecordFailure(ctx, 1, "down") },
+		"delete":         func() error { _, err := store.Delete(ctx, Selector{Function: "fn"}); return err },
+	} {
+		if run() == nil {
+			t.Errorf("%s reported success on a closed connection", name)
+		}
+	}
+	_, err := pgRenderer{conn: conn}.render(ctx, "public", "posts", []map[string]json.RawMessage{{"id": json.RawMessage("1")}})
+	if !errors.Is(err, errSessionLost) {
+		t.Errorf("rendering on a closed connection: %v, want the lost session", err)
 	}
 }

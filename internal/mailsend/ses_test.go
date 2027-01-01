@@ -34,7 +34,7 @@ func sesAgainst(t *testing.T, h http.HandlerFunc) Sender {
 	cfg.Mailer.SESAccessKeyID = "AKIAPROJECT"
 	cfg.Mailer.SESSecretAccessKey = sesSecret
 	cfg.Mailer.SESRegion = "eu-west-2"
-	s, ok := FromConfig(cfg).(checked).next.(*sesSender)
+	s, ok := FromConfig(cfg, true).(checked).next.(*sesSender)
 	require.True(t, ok)
 	s.options = append(s.options, func(o *sesv2.Options) { o.BaseEndpoint = aws.String(srv.URL) })
 	return checked{s}
@@ -123,6 +123,6 @@ func TestSESWithoutARegionIsNoAccount(t *testing.T) {
 	cfg := &conf.GlobalConfiguration{}
 	cfg.Mailer.MailerProvider = "ses"
 	cfg.Mailer.SESFrom = "shop@mail.test"
-	got := FromConfig(cfg).Send(context.Background(), hello)
+	got := FromConfig(cfg, true).Send(context.Background(), hello)
 	assert.Equal(t, Result{Outcome: outbound.Final, Reason: "no mail account is set up"}, got)
 }

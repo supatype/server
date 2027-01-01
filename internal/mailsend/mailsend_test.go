@@ -59,17 +59,26 @@ func TestNoAccountIsAFinalFailure(t *testing.T) {
 		"the platform's shared sender": shared,
 	} {
 		t.Run(name, func(t *testing.T) {
-			got := FromConfig(cfg).Send(context.Background(), hello)
+			got := FromConfig(cfg, true).Send(context.Background(), hello)
 			assert.Equal(t, Result{Outcome: outbound.Final, Reason: "no mail account is set up"}, got)
 		})
 	}
+}
+
+func TestAnAccountNotKnownToBeTheProjectsOwnSendsNothing(t *testing.T) {
+	logs := captureLogs(t)
+	cfg := &conf.GlobalConfiguration{Mode: "dev"}
+	cfg.Mailer.MailerProvider = "console"
+	got := FromConfig(cfg, false).Send(context.Background(), hello)
+	assert.Equal(t, Result{Outcome: outbound.Final, Reason: "no mail account is set up"}, got)
+	assert.Empty(t, logs.String())
 }
 
 func TestConsoleInDevModeCountsAsDelivered(t *testing.T) {
 	logs := captureLogs(t)
 	cfg := &conf.GlobalConfiguration{Mode: "dev"}
 	cfg.Mailer.MailerProvider = "console"
-	got := FromConfig(cfg).Send(context.Background(), hello)
+	got := FromConfig(cfg, true).Send(context.Background(), hello)
 	assert.Equal(t, Result{Outcome: outbound.Delivered}, got)
 	assert.Contains(t, logs.String(), "ada@mail.test")
 }
@@ -101,7 +110,7 @@ func TestAMessageThatCouldInjectIsRefused(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			msg := hello
 			spoil(&msg)
-			got := FromConfig(cfg).Send(context.Background(), msg)
+			got := FromConfig(cfg, true).Send(context.Background(), msg)
 			assert.Equal(t, outbound.Final, got.Outcome)
 			assert.NotEmpty(t, got.Reason)
 			assert.NotContains(t, got.Reason, "eve@")

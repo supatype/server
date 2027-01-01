@@ -21,7 +21,7 @@ func resendAgainst(t *testing.T, h http.HandlerFunc) Sender {
 	t.Helper()
 	srv := httptest.NewServer(h)
 	t.Cleanup(srv.Close)
-	s, ok := FromConfig(resendConfig(resendKey, "shop@mail.test")).(checked).next.(*resendSender)
+	s, ok := FromConfig(resendConfig(resendKey, "shop@mail.test"), true).(checked).next.(*resendSender)
 	require.True(t, ok)
 	s.endpoint = srv.URL
 	return checked{s}

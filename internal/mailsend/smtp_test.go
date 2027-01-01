@@ -135,7 +135,7 @@ func smtpAgainst(t *testing.T, f *fakeSMTP) Sender {
 			go f.serve(conn, done)
 		}
 	}()
-	return FromConfig(smtpConfig(t, ln.Addr().(*net.TCPAddr).Port))
+	return FromConfig(smtpConfig(t, ln.Addr().(*net.TCPAddr).Port), true)
 }
 
 func TestSMTPSendsBothParts(t *testing.T) {
@@ -231,7 +231,7 @@ func TestSMTPStopsWhenCancelled(t *testing.T) {
 }
 
 func TestSMTPNoConnectionRetries(t *testing.T) {
-	got := FromConfig(smtpConfig(t, 1)).Send(context.Background(), hello)
+	got := FromConfig(smtpConfig(t, 1), true).Send(context.Background(), hello)
 	assert.Equal(t, Result{Outcome: outbound.Retry, Reason: "the mail server could not be reached"}, got)
 }
 

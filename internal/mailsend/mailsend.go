@@ -59,10 +59,12 @@ type Sender interface {
 // FromConfig returns the Sender for the account sign-in mail is configured with. It is never nil:
 // where there is no usable account, every send is a final failure.
 //
-// SUPATYPE_MAILER_WORDING_LOCKED marks mail that goes through the platform's shared sender, which
-// is not the project's own account, so it counts as none.
-func FromConfig(cfg *conf.GlobalConfiguration) Sender {
-	if cfg.Mailer.WordingLocked {
+// ownAccount says the configured account belongs to the project. The configuration alone cannot tell:
+// a hosted project with no account of its own can carry the platform's settings, and that shared
+// sender must never send this mail. SUPATYPE_MAILER_WORDING_LOCKED marks some of those projects, not
+// all, so a caller that does not know passes false.
+func FromConfig(cfg *conf.GlobalConfiguration, ownAccount bool) Sender {
+	if !ownAccount || cfg.Mailer.WordingLocked {
 		return checked{unavailable{}}
 	}
 	switch cfg.Mailer.MailerProvider {

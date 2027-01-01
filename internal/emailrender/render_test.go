@@ -152,7 +152,7 @@ func TestSharedSamples(t *testing.T) {
 
 func TestSharedFilesAreTheRecordedOnes(t *testing.T) {
 	for path, want := range map[string]string{"blocks.json": blocksHash, "testdata/fixtures.json": fixturesHash} {
-		data, err := os.ReadFile(path)
+		data, err := os.ReadFile(path) // #nosec G304 -- the two file names above
 		if err != nil {
 			t.Fatal(err)
 		}

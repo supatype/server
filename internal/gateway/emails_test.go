@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/supatype/server/internal/conf"
 	"github.com/supatype/server/internal/config"
@@ -89,5 +90,20 @@ func TestAPictureInAnEmailHasAnAddressAnyoneCanOpen(t *testing.T) {
 	}
 	if got, ok := pictureURL("")("images", "a.png"); ok {
 		t.Errorf("with no public address: %q, want none", got)
+	}
+}
+
+// With a database address it cannot read, the server still starts, and its queue sends nothing.
+func TestTheEmailQueueStopsAtOnceWhenTheDatabaseAddressCannotBeRead(t *testing.T) {
+	cfg := &config.Config{DatabaseURL: "postgres://[::1"}
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		newEmailOutbox(cfg, nil, newEmailsService(cfg, nil, false), false, "").Run(context.Background())
+	}()
+	select {
+	case <-stopped:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the queue is running with no way to elect a sender")
 	}
 }

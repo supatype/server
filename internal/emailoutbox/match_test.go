@@ -51,6 +51,10 @@ func TestAnEmailFiresWhenItsConditionStartsToHold(t *testing.T) {
 		{"any update", "update", `{"status":"new"}`, `{"status":"new"}`, "", []string{"update"}, true},
 		{"a delete", "delete", `{"status":"confirmed","guests":2}`, "", when, []string{"create", "update"}, false},
 		{"a null never matches", "insert", "", `{"status":null,"guests":2}`, when, []string{"create"}, false},
+		{"goes over a number", "update", `{"guests":10}`, `{"guests":11}`, `{"guests":{"gt":10}}`, []string{"update"}, true},
+		{"was over it already", "update", `{"guests":11}`, `{"guests":12}`, `{"guests":{"gt":10}}`, []string{"update"}, false},
+		{"gets filled in", "update", `{"paidAt":null}`, `{"paidAt":"2027-01-01"}`, `{"paidAt":{"empty":false}}`, []string{"update"}, true},
+		{"stays empty", "update", `{"paidAt":null}`, `{"paidAt":null}`, `{"paidAt":{"empty":true}}`, []string{"update"}, false},
 		{"an unchanged large value is read from before", "update", `{"status":"new","guests":2,"name":"x"}`, `{"status":"confirmed","guests":2}`,
 			`{"status":"confirmed","name":"x"}`, []string{"update"}, true},
 	}
@@ -59,6 +63,29 @@ func TestAnEmailFiresWhenItsConditionStartsToHold(t *testing.T) {
 			change := changelog.WebhookChange{Table: "bookings", Op: c.op, Row: record(t, c.now), Old: record(t, c.old)}
 			assert.Equal(t, c.want, fires(confirmed(c.when, c.on...), change, current(change)))
 		})
+	}
+}
+
+func TestEachCheckOfACondition(t *testing.T) {
+	cases := []struct {
+		have, when string
+		want       bool
+	}{
+		{`"new"`, `{"neq":"cancelled"}`, true}, {`"cancelled"`, `{"neq":"cancelled"}`, false},
+		{`null`, `{"neq":"cancelled"}`, true}, {`2`, `{"neq":2.0}`, false},
+		{`11`, `{"gt":10}`, true}, {`10`, `{"gt":10}`, false}, {`9`, `{"gt":10}`, false}, {`100.01`, `{"gt":"100"}`, true},
+		{`9007199254740993`, `{"gt":"9007199254740992"}`, true}, {`1e+20`, `{"gt":5}`, true},
+		{`null`, `{"gt":-1}`, false}, {`"many"`, `{"gt":1}`, false}, {`"many"`, `{"lt":1}`, false}, {`"NaN"`, `{"gt":1}`, false}, {`"NaN"`, `{"lt":1}`, false},
+		{`9`, `{"lt":10}`, true}, {`10.0`, `{"lt":10}`, false}, {`null`, `{"lt":10}`, false},
+		{`7`, `{"gt":5,"lt":10}`, true}, {`12`, `{"gt":5,"lt":10}`, false}, {`7`, `{"gt":5,"neq":7}`, false},
+		{`"b"`, `{"in":["a","b"]}`, true}, {`"c"`, `{"in":["a","b"]}`, false}, {`null`, `{"in":["a"]}`, false}, {`2.0`, `{"in":[1,2]}`, true},
+		{`null`, `{"empty":true}`, true}, {`""`, `{"empty":true}`, true}, {`"x"`, `{"empty":true}`, false}, {`0`, `{"empty":true}`, false},
+		{`null`, `{"empty":false}`, false}, {`""`, `{"empty":false}`, false}, {`"2027-01-01"`, `{"empty":false}`, true}, {`false`, `{"empty":false}`, true},
+	}
+	for _, c := range cases {
+		email := confirmed(`{"a":`+c.when+`}`, "create")
+		assert.Equal(t, c.want, matches(email.When, record(t, `{"a":`+c.have+`}`)), "%s %s", c.have, c.when)
+		assert.False(t, matches(email.When, row{}), "a column nobody knows matches nothing: %s", c.when)
 	}
 }
 

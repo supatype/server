@@ -36,8 +36,8 @@ func TestEmailsLoadFromTheManifest(t *testing.T) {
 	if !ok || table != "bookings" || entry.Model != "Booking" || entry.To.Column != "email" || entry.To.Env != "" || entry.Details["name"] != "full_name" || entry.PerAddressPerDay != 3 {
 		t.Fatalf("bookingConfirmed = %q %+v %v", table, entry, ok)
 	}
-	if string(entry.When["status"]) != `"confirmed"` || string(entry.When["guests"]) != "9007199254740993" || string(entry.When["paid"]) != "true" {
-		t.Errorf("when = %s", entry.When)
+	if string(entry.When["status"].Eq) != `"confirmed"` || string(entry.When["guests"].Eq) != "9007199254740993" || string(entry.When["paid"].Eq) != "true" {
+		t.Errorf("when = %+v", entry.When)
 	}
 	if _, owner, _ := m.EmailNamed("newBooking"); owner.To.Env != "OWNER_EMAIL" || owner.To.Column != "" || owner.When != nil {
 		t.Errorf("newBooking = %+v", owner)
@@ -62,12 +62,30 @@ func TestABadEmailDeclarationIsRefused(t *testing.T) {
 		`{"to":"a@example.com"}`,
 		`{"when":{"a":null}}`,
 		`{"when":{"a":[1]}}`,
-		`{"when":{"a":{"gt":1}}}`,
+		`{"when":{"a":{}}}`,
+		`{"when":{"a":{"in":[]}}}`,
+		`{"when":{"a":{"gte":1}}}`,
+		`{"when":{"a":{"gt":[1]}}}`,
+		`{"when":{"a":{"in":[{}]}}}`,
+		`{"when":{"a":{"empty":"yes"}}}`,
 	} {
 		raw := `{"emails":{"t":{"n":` + entry + `}}}`
 		if _, err := ParseRouteManifestJSON([]byte(raw)); err == nil {
 			t.Errorf("%s was accepted", entry)
 		}
+	}
+}
+
+func TestTheChecksOfAConditionAreKeptAsWritten(t *testing.T) {
+	const when = `{"a":{"neq":"x","gt":9007199254740993,"lt":"12.50","in":[1,"b",true],"empty":false}}`
+	var email ModelEmail
+	if err := json.Unmarshal([]byte(`{"to":{"env":"X"},"when":`+when+`}`), &email); err != nil {
+		t.Fatal(err)
+	}
+	copied := cloneEmail(email)
+	copied.When["a"].Gt[0], copied.When["a"].In[1][1] = 'X', 'X'
+	if out, err := json.Marshal(email.When); err != nil || string(out) != when {
+		t.Errorf("when = %s, %v", out, err)
 	}
 }
 
@@ -78,9 +96,9 @@ func TestCloneAndMergeCopyTheEmails(t *testing.T) {
 	}
 	cp := CloneRouteManifest(m)
 	entry := cp.Emails["bookings"]["bookingConfirmed"]
-	entry.Events[0], entry.Details["name"], entry.When["status"][1] = "create", "other", 'X'
+	entry.Events[0], entry.Details["name"], entry.When["status"].Eq[1] = "create", "other", 'X'
 	original := m.Emails["bookings"]["bookingConfirmed"]
-	if original.Events[0] != "update" || original.Details["name"] != "full_name" || string(original.When["status"]) != `"confirmed"` {
+	if original.Events[0] != "update" || original.Details["name"] != "full_name" || string(original.When["status"].Eq) != `"confirmed"` {
 		t.Errorf("the clone shares data: %+v", original)
 	}
 	MergeRouteManifest(m, &RouteManifest{Emails: Emails{"orders": {"orderPlaced": {Model: "Order"}}}})

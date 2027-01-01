@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
 )
@@ -18,9 +19,9 @@ type Emails map[string]map[string]ModelEmail
 type ModelEmail struct {
 	Model  string   `json:"model"`
 	Events []string `json:"events"`
-	// When is plain equality on columns, all of which must match. Absent means always.
-	When map[string]EmailValue `json:"when,omitempty"`
-	To   EmailTo               `json:"to"`
+	// When is what each column must hold, all of which must be so. Absent means always.
+	When map[string]EmailCondition `json:"when,omitempty"`
+	To   EmailTo                   `json:"to"`
 	// Details maps a merge tag name to the column that fills it.
 	Details map[string]string `json:"details"`
 	// PerAddressPerDay is how many times one address may get this email in a day. Zero means the
@@ -48,12 +49,62 @@ func (to *EmailTo) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+// EmailCondition is what one column must hold: a value to equal, or one or more of the checks below,
+// all of which must be so.
+type EmailCondition struct {
+	// Eq is the value of a condition written as a plain value.
+	Eq  EmailValue   `json:"-"`
+	Neq EmailValue   `json:"neq,omitempty"`
+	Gt  EmailValue   `json:"gt,omitempty"`
+	Lt  EmailValue   `json:"lt,omitempty"`
+	In  []EmailValue `json:"in,omitempty"`
+	// Empty asks for no value or an empty text when true, and for a filled in one when false.
+	Empty *bool `json:"empty,omitempty"`
+}
+
+type emailChecks EmailCondition
+
+// UnmarshalJSON refuses a condition a sender could not check, so that it is never skipped.
+func (c *EmailCondition) UnmarshalJSON(data []byte) error {
+	data = bytes.TrimSpace(data)
+	if len(data) == 0 || data[0] != '{' {
+		return json.Unmarshal(data, &c.Eq)
+	}
+	var out emailChecks
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&out); err != nil {
+		return fmt.Errorf(`an email "when" check cannot be read: %w`, err)
+	}
+	if out.Neq == nil && out.Gt == nil && out.Lt == nil && len(out.In) == 0 && out.Empty == nil {
+		return errors.New(`an email "when" must check something: neq, gt, lt, in or empty`)
+	}
+	*c = EmailCondition(out)
+	return nil
+}
+
+// MarshalJSON writes the condition as it was read.
+func (c EmailCondition) MarshalJSON() ([]byte, error) {
+	if c.Eq != nil {
+		return c.Eq.MarshalJSON()
+	}
+	return json.Marshal(emailChecks(c))
+}
+
+func (c EmailCondition) clone() EmailCondition {
+	c.Eq, c.Neq, c.Gt, c.Lt = slices.Clone(c.Eq), slices.Clone(c.Neq), slices.Clone(c.Gt), slices.Clone(c.Lt)
+	c.In = slices.Clone(c.In)
+	for i, value := range c.In {
+		c.In[i] = slices.Clone(value)
+	}
+	return c
+}
+
 // EmailValue is one string, number or boolean of a `when` condition, kept as written so that a large
 // number loses nothing.
 type EmailValue json.RawMessage
 
-// UnmarshalJSON refuses a condition a sender could not compare for equality, so that it is never
-// skipped.
+// UnmarshalJSON refuses a value that cannot be compared with a column's.
 func (v *EmailValue) UnmarshalJSON(data []byte) error {
 	data = bytes.TrimSpace(data)
 	if len(data) == 0 || bytes.IndexByte([]byte(`{[n`), data[0]) >= 0 {
@@ -86,8 +137,8 @@ func cloneEmail(e ModelEmail) ModelEmail {
 	e.Events = slices.Clone(e.Events)
 	e.Details = maps.Clone(e.Details)
 	e.When = maps.Clone(e.When)
-	for column, value := range e.When {
-		e.When[column] = slices.Clone(value)
+	for column, condition := range e.When {
+		e.When[column] = condition.clone()
 	}
 	return e
 }

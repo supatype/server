@@ -1,14 +1,18 @@
 package changelog
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"errors"
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/supatype/server/internal/modelhooks"
 )
 
@@ -37,15 +41,14 @@ func (m *memQueue) failing(op string) error {
 	return nil
 }
 
-func (m *memQueue) Lanes(context.Context) ([]lane, error) {
+func (m *memQueue) Lanes(context.Context) ([]laneState, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.lanesRead++
-	var out []lane
+	var out []laneState
 	for _, s := range m.saves {
-		if s.next < len(s.calls) {
-			out = append(out, s.lane)
-		}
+		at, _ := ParseLSN(s.commitLSN)
+		out = append(out, laneState{s.lane, s.next < len(s.calls), at})
 	}
 	return out, m.failing("lanes")
 }
@@ -56,6 +59,11 @@ func (m *memQueue) Put(_ context.Context, save queuedSave, calls orderedCalls) e
 	if err := m.failing("put"); err != nil {
 		return err
 	}
+	for _, s := range m.saves {
+		if s.key == save.key && s.lane == save.lane {
+			return nil
+		}
+	}
 	kept := &memSave{queuedSave: save}
 	for i := range calls.count() {
 		d, err := calls.delivery(i)
@@ -65,10 +73,11 @@ func (m *memQueue) Put(_ context.Context, save queuedSave, calls orderedCalls) e
 		kept.calls = append(kept.calls, d)
 	}
 	m.saves = append(m.saves, kept)
-	return nil
+	// A commit whose answer was lost: the save is there, and the caller is not told.
+	return m.failing("commit")
 }
 
-func (m *memQueue) Next(_ context.Context, l lane) (*queuedCall, error) {
+func (m *memQueue) Next(_ context.Context, l lane) ([]*queuedCall, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if err := m.failing("next"); err != nil {
@@ -80,7 +89,7 @@ func (m *memQueue) Next(_ context.Context, l lane) (*queuedCall, error) {
 			if string(c.Body) == "damaged" {
 				c.unreadable = errors.New("damaged")
 			}
-			return c, nil
+			return []*queuedCall{c}, nil
 		}
 	}
 	return nil, nil
@@ -155,6 +164,9 @@ func bodies(ids ...string) deliveryRun {
 
 var posts = lane{"public", "posts", "index-post"}
 
+// lastLSN is the commit position last given out, so each save of a test commits after the ones before.
+var lastLSN atomic.Int64
+
 // seriesOf is the saves of posts a batch owes, one for each count of rows, at a row a call.
 func seriesOf(t *testing.T, skip bool, rows ...int) []*series {
 	t.Helper()
@@ -163,8 +175,8 @@ func seriesOf(t *testing.T, skip bool, rows ...int) []*series {
 	hook.SkipLargeSaves = skip
 	b.hooks["posts"][modelhooks.EventAfterChange] = hook
 	var txns []stubTxn
-	for i, n := range rows {
-		txns = append(txns, stubTxn{lsn: fmt.Sprintf("0/%d0", i+1), changes: inserts(n, 1)})
+	for _, n := range rows {
+		txns = append(txns, stubTxn{lsn: fmt.Sprintf("0/%X", lastLSN.Add(1)), changes: inserts(n, 1)})
 	}
 	calls := newSpool()
 	t.Cleanup(calls.close)
@@ -211,10 +223,13 @@ func TestOnlyLargeSavesAndTheOnesBehindThemAreQueued(t *testing.T) {
 	for _, c := range []struct {
 		skip bool
 		want string
-	}{{false, "[1 10]"}, {true, "[1 10 1]"}} {
+	}{{false, "[]"}, {true, "[1]"}} {
 		call := &heldCaller{hold: make(chan struct{})}
 		q, ctx := startQueue(t, &memQueue{}, call)
-		if got := fmt.Sprint(routed(t, q, ctx, seriesOf(t, c.skip, 1, 10, 11, 1))); got != c.want {
+		if got := fmt.Sprint(routed(t, q, ctx, seriesOf(t, c.skip, 1, 10))); got != "[1 10]" {
+			t.Errorf("skip %v: small saves with nothing ahead go at once, got %s", c.skip, got)
+		}
+		if got := fmt.Sprint(routed(t, q, ctx, seriesOf(t, c.skip, 11, 1))); got != c.want {
 			t.Errorf("skip %v: sent at once %s, want %s", c.skip, got, c.want)
 		}
 		close(call.hold)
@@ -271,6 +286,7 @@ func TestAQueueThatCannotBeReadIsLeftAloneForAWhile(t *testing.T) {
 	m.saves = []*memSave{{queuedSave: queuedSave{lane: posts}, calls: bodies("left")}}
 	call := &heldCaller{}
 	q, ctx := startQueue(t, m, call)
+	q.holdUntil = time.Time{}
 	for range 2 {
 		if got := fmt.Sprint(routed(t, q, ctx, seriesOf(t, false, 11))); got != "[11]" {
 			t.Fatalf("with no queue to use the save is sent at once, got %s", got)
@@ -288,7 +304,7 @@ func TestAQueueThatCannotBeReadIsLeftAloneForAWhile(t *testing.T) {
 
 func TestADrainSurvivesFailuresAndMakesEachCallOnce(t *testing.T) {
 	oops := errors.New("oops")
-	m := &memQueue{fail: map[string][]error{"next": {oops}, "done": {oops}}}
+	m := &memQueue{fail: map[string][]error{"next": {oops}, "done": {oops, oops}}}
 	m.saves = []*memSave{{queuedSave: queuedSave{lane: posts}, calls: bodies("a", "damaged", "b")}}
 	call := &heldCaller{}
 	q, ctx := startQueue(t, m, call)
@@ -362,5 +378,177 @@ func TestACallThatCannotBeReadOrPackedStopsTheStore(t *testing.T) {
 	r := &chunkRows{calls: unreadable{}, room: 1 << 20}
 	if r.Next() || r.Err() == nil || r.Next() {
 		t.Fatalf("want an error and no rows, got %v", r.Err())
+	}
+}
+
+// What commits before a large save goes out before it, and not while it is being sent.
+func TestWhatIsAheadOfALargeSaveIsSentBeforeItIsStored(t *testing.T) {
+	m, call := &memQueue{}, &heldCaller{}
+	q, ctx := startQueue(t, m, call)
+	owed := seriesOf(t, false, 1, 11)
+	if left := routed(t, q, ctx, owed); len(left) != 0 {
+		t.Fatalf("left to send: %v", left)
+	}
+	eventually(t, "the lane empties", func() bool { return !q.busy(posts) })
+	first, _ := owed[0].delivery(0)
+	if sent := call.sent(); len(sent) != 12 || sent[0] != string(first.Body) {
+		t.Fatalf("%d calls, starting %s", len(sent), sent[0])
+	}
+}
+
+func TestABatchReadAgainRepeatsNothingThatIsDealtWith(t *testing.T) {
+	m, call := &memQueue{}, &heldCaller{}
+	q, ctx := startQueue(t, m, call)
+	owed := seriesOf(t, false, 1, 11, 1)
+	left := routed(t, q, ctx, owed)
+	eventually(t, "the lane empties", func() bool { return !q.busy(posts) })
+	made := len(call.sent())
+	if made+len(left) != 13 {
+		t.Fatalf("%d calls made and %d left, want 13", made, len(left))
+	}
+	again := routed(t, q, ctx, owed[:2])
+	eventually(t, "the lane empties", func() bool { return !q.busy(posts) })
+	if len(again) != 0 || len(call.sent()) != made {
+		t.Fatalf("%v sent again, and %d more from the queue", again, len(call.sent())-made)
+	}
+}
+
+func TestACommitWithNoAnswerIsReadAgainRatherThanSentTwice(t *testing.T) {
+	m := &memQueue{fail: map[string][]error{"commit": {fmt.Errorf("%w: gone", errUnsure)}}}
+	call := &heldCaller{}
+	q, ctx := startQueue(t, m, call)
+	owed := seriesOf(t, false, 11)
+	if _, err := q.route(ctx, owed); !errors.Is(err, errUnsure) {
+		t.Fatalf("want the batch read again, got %v", err)
+	}
+	if left := routed(t, q, ctx, owed); len(left) != 0 {
+		t.Fatalf("left to send: %v", left)
+	}
+	eventually(t, "the lane empties", func() bool { return !q.busy(posts) })
+	if n := len(call.sent()); n != 11 {
+		t.Fatalf("%d calls, want 11", n)
+	}
+}
+
+func TestACallMadeButNotRecordedIsNotMadeAgain(t *testing.T) {
+	m := &memQueue{fail: map[string][]error{"done": {errors.New("a"), errors.New("b")}}}
+	m.saves = []*memSave{{queuedSave: queuedSave{lane: posts}, calls: bodies("a", "b")}}
+	call := &heldCaller{}
+	q, ctx := startQueue(t, m, call)
+	q.patience = 0
+	routed(t, q, ctx, nil)
+	eventually(t, "the lane is given up on", func() bool { return !q.sending() })
+	if q.ready(ctx) {
+		t.Fatal("a lane given up on should put the queue aside")
+	}
+	q.askAgain, q.patience = time.Time{}, time.Minute
+	if !q.ready(ctx) {
+		t.Fatal("the queue should be asked again")
+	}
+	eventually(t, "the lane empties", func() bool { return !q.sending() })
+	if got := strings.Join(call.sent(), ","); got != "a,b" {
+		t.Fatalf("calls made: %s", got)
+	}
+}
+
+func TestACallThatCannotBeKeptStaysInTheQueue(t *testing.T) {
+	m := &memQueue{saves: []*memSave{{queuedSave: queuedSave{lane: posts}, calls: bodies("a")}}}
+	q, ctx := startQueue(t, m, &heldCaller{down: true})
+	q.patience = 0
+	for why, next := range map[error]int{
+		errors.New("no room"): 0,
+		&pgconn.PgError{Code: "22P05", Message: "unsupported Unicode escape sequence"}: 1,
+	} {
+		m.saves[0].next = 0
+		q.sender.dead = &memStore{saveErr: why}
+		if _, err := q.turn(ctx, posts, new(int)); (err == nil) != (next == 1) || m.saves[0].next != next {
+			t.Errorf("%v: next %d, %v", why, m.saves[0].next, err)
+		}
+	}
+}
+
+func TestTheReaderWaitsForAQueueItCannotReadYet(t *testing.T) {
+	m := &memQueue{fail: map[string][]error{"lanes": {errors.New("starting up"), fmt.Errorf("%w: no table", errNoQueue)}}}
+	q, ctx := startQueue(t, m, &heldCaller{})
+	if q.ready(ctx) || !q.holding() {
+		t.Fatal("what an earlier session left may not be overtaken")
+	}
+	q.askAgain = time.Time{}
+	if q.ready(ctx) || q.holding() {
+		t.Fatal("there is nothing to wait for where there is no queue")
+	}
+}
+
+func TestASmallSaveWaitsForRoomBehindALargeOne(t *testing.T) {
+	m, call := &memQueue{fail: map[string][]error{}}, &heldCaller{hold: make(chan struct{})}
+	q, ctx := startQueue(t, m, call)
+	routed(t, q, ctx, seriesOf(t, false, 11))
+	m.fail["put"] = []error{errQueueFull}
+	if left := routed(t, q, ctx, seriesOf(t, false, 1)); len(left) != 0 || len(m.saves) != 2 {
+		t.Fatalf("%v left to send, %d stored", left, len(m.saves))
+	}
+	close(call.hold)
+}
+
+func TestAHookThatMovedIsSentWhereItIsNow(t *testing.T) {
+	d := Delivery{Table: "posts", Event: modelhooks.EventAfterChange, Function: "old"}
+	moved := map[string]modelhooks.TableHooksView{"posts": {modelhooks.EventAfterChange: {Function: "new"}}}
+	if got := asConfigured(moved, d).Function; got != "new" {
+		t.Errorf("sent to %s", got)
+	}
+	if got := asConfigured(nil, d).Function; got != "old" {
+		t.Errorf("with no manifest to go by, sent to %s", got)
+	}
+}
+
+func TestAWaitOnTheQueueEndsWithTheSession(t *testing.T) {
+	q, _ := startQueue(t, &memQueue{}, &heldCaller{hold: make(chan struct{})})
+	routed(t, q, q.ctx, seriesOf(t, false, 11))
+	ended, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := q.waitIdle(ended, posts); !errors.Is(err, context.Canceled) {
+		t.Errorf("waiting: %v", err)
+	}
+	q.store = &memQueue{fail: map[string][]error{"put": {errors.New("cut off")}}}
+	if _, err := q.put(ended, seriesOf(t, false, 11)[0]); !errors.Is(err, context.Canceled) {
+		t.Errorf("storing: %v", err)
+	}
+}
+
+func TestAPackedCallThatIsNotWhatWasPackedIsAnError(t *testing.T) {
+	zip := func(s string) []byte {
+		var out bytes.Buffer
+		gz := gzip.NewWriter(&out)
+		_, _ = gz.Write([]byte(s))
+		_ = gz.Close()
+		return out.Bytes()
+	}
+	whole := zip("{}\n" + strings.Repeat("body", 2000))
+	for what, stored := range map[string][]byte{
+		"nothing": nil, "no head": zip("{}"), "a head that is not JSON": zip("?\nbody"), "cut short": whole[:len(whole)-9],
+	} {
+		if err := unpack(stored, &Delivery{}); err == nil {
+			t.Errorf("%s: no error", what)
+		}
+	}
+}
+
+// Functions that do not answer hold a slot for their whole timeout, so they share slots of their own.
+func TestHooksThatDoNotAnswerLeaveTheSlotsToTheOthers(t *testing.T) {
+	m := &memQueue{saves: []*memSave{{queuedSave: queuedSave{lane: posts}, calls: bodies("a")}}}
+	call := &heldCaller{}
+	q, ctx := startQueue(t, m, call)
+	for range queueWorkers {
+		q.slow <- struct{}{}
+	}
+	missed := 1
+	short, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
+	defer cancel()
+	if _, err := q.turn(short, posts, &missed); !errors.Is(err, context.DeadlineExceeded) || len(call.sent()) != 0 {
+		t.Fatalf("a hook that is not answering took a slot kept for the others: %v, %v", err, call.sent())
+	}
+	missed = 0
+	if more, err := q.turn(ctx, posts, &missed); !more || err != nil || len(call.sent()) != 1 {
+		t.Fatalf("a hook that answers waited behind ones that do not: %v, %v", more, err)
 	}
 }

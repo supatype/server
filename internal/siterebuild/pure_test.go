@@ -11,7 +11,7 @@ import (
 
 func TestParseLSNRefusesWhatIsNotTwoHexWords(t *testing.T) {
 	for _, bad := range []string{"", "16B3748", "zz/1", "1/zz", "1ffffffff/0"} {
-		if _, err := ParseLSN(bad); err == nil {
+		if _, err := changelog.ParseLSN(bad); err == nil {
 			t.Errorf("%q must be refused", bad)
 		}
 	}

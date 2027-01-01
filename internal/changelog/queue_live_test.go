@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/supatype/server/internal/modelhooks"
 )
@@ -265,13 +266,13 @@ func TestLiveASaveIsStoredOnceAndGivenBackInOrder(t *testing.T) {
 	if b, err := q.Backlog(ctx); err != nil || b.Saves != 1 || b.Calls != 2 || b.Oldest.IsZero() {
 		t.Fatalf("backlog %+v, %v", b, err)
 	}
-	if lanes, err := q.Lanes(ctx); err != nil || len(lanes) != 1 || lanes[0] != save.lane {
+	if lanes, err := q.Lanes(ctx); err != nil || len(lanes) != 1 || lanes[0] != (laneState{save.lane, true, 0x10}) {
 		t.Fatalf("lanes %+v, %v", lanes, err)
 	}
 	for i := range run {
-		c, err := q.Next(ctx, save.lane)
-		if err != nil || c == nil || c.unreadable != nil {
-			t.Fatalf("call %d: %+v, %v", i, c, err)
+		c := nextCall(t, q, save.lane)
+		if c.unreadable != nil {
+			t.Fatalf("call %d: %+v", i, c)
 		}
 		want := Delivery{
 			Event: save.event, Function: save.function, View: save.view, Depth: 2, Schema: "public", Table: "posts", Operation: "insert",
@@ -288,8 +289,135 @@ func TestLiveASaveIsStoredOnceAndGivenBackInOrder(t *testing.T) {
 	if err := q.Put(ctx, save, run); err != nil {
 		t.Fatal(err)
 	}
-	if c, err := q.Next(ctx, save.lane); err != nil || c != nil {
+	if c, err := q.Next(ctx, save.lane); err != nil || len(c) != 0 {
 		t.Fatalf("a finished save was queued again: %+v, %v", c, err)
+	}
+	if lanes, err := q.Lanes(ctx); err != nil || len(lanes) != 1 || lanes[0] != (laneState{save.lane, false, 0x10}) {
+		t.Fatalf("a finished save should still say how far its lane has come: %+v, %v", lanes, err)
+	}
+}
+
+// nextCall is the one call the lane may make now.
+func nextCall(t *testing.T, q *PGQueue, l lane) *queuedCall {
+	t.Helper()
+	calls, err := q.Next(context.Background(), l)
+	if err != nil || len(calls) != 1 {
+		t.Fatalf("%d calls, want 1: %v", len(calls), err)
+	}
+	return calls[0]
+}
+
+func TestLiveSmallSavesGoSideBySideOnceTheLargeOneAheadIsSent(t *testing.T) {
+	q, ctx := liveQueue(t), context.Background()
+	sizes := []int{11, 1, 2, 1, 11, 1}
+	for i, n := range sizes {
+		save, run := liveSave(fmt.Sprintf("0/%d0:a", i+1), n)
+		if err := q.Put(ctx, save, run); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var turns []int
+	for {
+		calls, err := q.Next(ctx, posts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(calls) == 0 {
+			break
+		}
+		turns = append(turns, len(calls))
+		for _, c := range calls {
+			if err := q.Done(ctx, c, 0); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if got := fmt.Sprint(turns); got != "[1 1 1 1 1 1 1 1 1 1 1 3 1 1 1 1 1 1 1 1 1 1 1 1 1]" {
+		t.Fatalf("calls in each turn: %s", got)
+	}
+}
+
+func TestLiveACopyOfTheDatabaseLeavesTheOriginalsSavesAlone(t *testing.T) {
+	q, ctx, dsn := liveQueue(t), context.Background(), liveDSN(t)
+	save, run := liveSave("0/10:a", 1)
+	if err := q.Put(ctx, save, run); err != nil {
+		t.Fatal(err)
+	}
+	exec(t, dsn, `update auth.hook_saves set cluster = cluster - 1`)
+	lanes, err := q.Lanes(ctx)
+	calls, nextErr := q.Next(ctx, save.lane)
+	backlog, countErr := q.Backlog(ctx)
+	if err := errors.Join(err, nextErr, countErr); err != nil || len(lanes)+len(calls)+int(backlog.Saves) != 0 {
+		t.Fatalf("lanes %v, calls %v, backlog %+v, %v", lanes, calls, backlog, err)
+	}
+}
+
+func TestLiveADatabaseThatTakesNoWritesHasNoQueue(t *testing.T) {
+	q, dsn := liveQueue(t), liveDSN(t)
+	pc, err := pgxpool.ParseConfig(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pc.ConnConfig.RuntimeParams["default_transaction_read_only"] = "on"
+	pool, err := pgxpool.NewWithConfig(context.Background(), pc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	if _, err := NewPGQueue(pool).Lanes(context.Background()); !errors.Is(err, errNoQueue) {
+		t.Fatalf("read only: %v", err)
+	}
+	exec(t, dsn, `drop table auth.hook_save_parts, auth.hook_saves`)
+	if _, err := q.Lanes(context.Background()); !errors.Is(err, errNoQueue) {
+		t.Fatalf("no tables: %v", err)
+	}
+}
+
+// A change log read again from further back, as after a crash of Postgres, offers saves that were sent
+// before the import. Sent again behind it, they would leave the hook with their older values.
+func TestLiveASaveFromBeforeTheImportIsNotSentAfterIt(t *testing.T) {
+	w, cfg := queueSetup(t, false)
+	ctx := context.Background()
+	s := slot{conn: connect(t, cfg.DSN), name: cfg.Slot}
+	if err := s.ensure(ctx); err != nil {
+		t.Fatal(err)
+	}
+	exec(t, cfg.DSN, `INSERT INTO public.live_posts VALUES (5000, 'before', 'x')`)
+	importPosts(t, cfg.DSN, 1500)
+	// A session that ends after the batch is dealt with and before the slot moves.
+	l := New(cfg)
+	stop := l.queue.start(ctx)
+	read, err := peekBatch(ctx, s, func(_, table string) bool { return table == "live_posts" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer read.close()
+	calls := newSpool()
+	defer calls.close()
+	owed, err := l.builder().series(ctx, read, nil, calls)
+	if err != nil {
+		t.Fatal(err)
+	}
+	direct, err := l.queue.route(ctx, owed)
+	if err != nil || len(direct) != 0 {
+		t.Fatalf("%d left to send, %v", len(direct), err)
+	}
+	w.waitFor(t, "the import", atLeast(3))
+	stop()
+	_ = s.conn.Close(ctx)
+
+	_, stopAgain := start(t, cfg)
+	defer stopAgain()
+	w.waitFor(t, "the rest", func(c []queueCall) bool { return c[len(c)-1].Part == 15 })
+	time.Sleep(500 * time.Millisecond)
+	got := w.snapshot()
+	if got[0].Title != "before" {
+		t.Fatalf("the save before the import should go first, got %+v", got[0])
+	}
+	for _, c := range got[1:] {
+		if c.Title == "before" {
+			t.Fatal("the save from before the import came again after it")
+		}
 	}
 }
 
@@ -328,7 +456,7 @@ func TestLiveFinishedSavesAreForgottenOnceTheChangeLogIsPast(t *testing.T) {
 
 func TestLiveASaveThatDoesNotFitLeavesNothingBehind(t *testing.T) {
 	q, ctx := liveQueue(t), context.Background()
-	q.limit = 200
+	q.limit = 250
 	first, one := liveSave("0/10:a", 1)
 	if err := q.Put(ctx, first, one); err != nil {
 		t.Fatal(err)
@@ -353,11 +481,7 @@ func TestLiveACallLargerThanAChunkComesBackWhole(t *testing.T) {
 	if err := q.Put(ctx, save, run); err != nil {
 		t.Fatal(err)
 	}
-	c, err := q.Next(ctx, save.lane)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := q.Done(ctx, c, 0); err != nil {
+	if err := q.Done(ctx, nextCall(t, q, save.lane), 0); err != nil {
 		t.Fatal(err)
 	}
 	var chunks, largest int
@@ -367,12 +491,12 @@ func TestLiveACallLargerThanAChunkComesBackWhole(t *testing.T) {
 	if chunks < 2 || largest > chunkBytes {
 		t.Fatalf("%d chunks, the largest %d bytes", chunks, largest)
 	}
-	if c, err = q.Next(ctx, save.lane); err != nil || string(c.Body) != string(body) {
-		t.Fatalf("the call changed in the queue: %v", err)
+	if string(nextCall(t, q, save.lane).Body) != string(body) {
+		t.Fatal("the call changed in the queue")
 	}
 	exec(t, liveDSN(t), `update auth.hook_save_parts set data = 'broken' where chunk = 0`)
-	if c, err = q.Next(ctx, save.lane); err != nil || c.unreadable == nil {
-		t.Fatalf("a damaged call should say so: %+v, %v", c, err)
+	if nextCall(t, q, save.lane).unreadable == nil {
+		t.Fatal("a damaged call should say so")
 	}
 }
 
@@ -382,10 +506,9 @@ func TestLiveTheQueueReportsALostConnection(t *testing.T) {
 	save, run := liveSave("0/10:a", 1)
 	_, lanes := q.Lanes(ctx)
 	_, next := q.Next(ctx, save.lane)
-	_, part := q.part(ctx, 1, 0)
 	_, backlog := q.Backlog(ctx)
 	for what, err := range map[string]error{
-		"lanes": lanes, "put": q.Put(ctx, save, run), "next": next, "part": part,
+		"lanes": lanes, "put": q.Put(ctx, save, run), "next": next,
 		"done": q.Done(ctx, &queuedCall{}, 0), "prune": q.Prune(ctx, "0/1"), "backlog": backlog,
 	} {
 		if err == nil {
@@ -439,5 +562,44 @@ func TestLiveAnotherReplicaCarriesOnWithTheQueue(t *testing.T) {
 	calls := w.snapshot()
 	if len(calls) != 21 || calls[5].DeliveryID != calls[4].DeliveryID || calls[20].Part != 20 {
 		t.Fatalf("want part 5 twice and then on to 20, got %d: %+v (roles %q, %q)", len(calls), calls, first.Status().Role, second.Status().Role)
+	}
+}
+
+// Calls sent side by side are in memory together, so bulky saves take turns however few calls they are.
+func TestLiveBulkySavesTakeTurns(t *testing.T) {
+	q, ctx, dsn := liveQueue(t), context.Background(), liveDSN(t)
+	for i := range 3 {
+		save, run := liveSave(fmt.Sprintf("0/%d0:a", i+1), 1)
+		if err := q.Put(ctx, save, run); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, c := range []struct{ bytes, want int }{{sideBySideBytes / 2, 2}, {sideBySideBytes + 1, 1}} {
+		exec(t, dsn, fmt.Sprintf(`update auth.hook_saves set stored_bytes = %d`, c.bytes))
+		if calls, err := q.Next(ctx, posts); err != nil || len(calls) != c.want {
+			t.Fatalf("saves of %d bytes: %d at once, want %d, %v", c.bytes, len(calls), c.want, err)
+		}
+	}
+}
+
+// cutOffDB is a database whose connection is lost while it answers a commit.
+type cutOffDB struct{ txQuerier }
+
+type cutOffTx struct{ pgx.Tx }
+
+func (d cutOffDB) Begin(ctx context.Context) (pgx.Tx, error) {
+	tx, err := d.txQuerier.Begin(ctx)
+	return cutOffTx{tx}, err
+}
+
+func (t cutOffTx) Commit(ctx context.Context) error {
+	return errors.Join(t.Tx.Commit(ctx), io.ErrUnexpectedEOF)
+}
+
+func TestLiveACommitWithNoAnswerIsNeitherStoredNorRefused(t *testing.T) {
+	q := liveQueue(t)
+	save, run := liveSave("0/10:a", 1)
+	if err := NewPGQueue(cutOffDB{q.db}).Put(context.Background(), save, run); !errors.Is(err, errUnsure) {
+		t.Fatalf("want errUnsure, got %v", err)
 	}
 }

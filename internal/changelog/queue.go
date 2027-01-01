@@ -13,27 +13,51 @@ const (
 	// directCalls is the most calls a save may take and still be sent while the change log is read. One
 	// that takes more is stored and sent from the queue, so nothing read after it has to wait.
 	directCalls = 10
-	// queueWorkers caps queued calls in flight, apart from the sender's own, so an import cannot take
-	// every function slot.
+	// queueWorkers caps the hooks being sent queued saves at once, apart from the sender's own calls, so
+	// an import cannot take every function slot. Hooks that are not answering have as many again between
+	// them, so they cannot keep the others waiting through their timeouts.
 	queueWorkers = 2
-	// queueRetry is how long after a failure to read the queue the listener asks it again.
+	// sideBySide is how many small saves waiting behind a large one go out at once when their turn comes,
+	// the same as when they are read from the change log. One at a time, a busy table might never catch up.
+	sideBySide = 8
+	// queuePatience is how long a queue that cannot be read or written may hold anything up. Past it the
+	// saves that follow are sent as they are read, which is better than no hook being called at all.
+	queuePatience = time.Minute
+	// queueRetry is how long after giving up on the queue the listener asks it again.
 	queueRetry = 10 * time.Second
 	// queueReport is how often the queue is counted for the status while it holds anything.
 	queueReport = 10 * time.Second
 	// queuePrune is how often saves finished a while ago are cleared.
 	queuePrune = time.Hour
-	// queueWrite bounds each small statement on the queue, so a stuck database cannot hold the reader.
+	// queueWrite and queueRead bound each statement on the queue, so a stuck database holds nothing.
 	queueWrite = 5 * time.Second
-	// idlePoll is how often a wait looks again at whether a lane has emptied.
+	queueRead  = 15 * time.Second
+	// idlePoll is how often a wait looks again at whether a lane has emptied, and roomPoll how often a
+	// small save asks a full queue for room.
 	idlePoll = 200 * time.Millisecond
+	roomPoll = time.Second
 )
 
 // lane is one hook: a function called for one table. Its queued saves go out one after another, and a
 // later save waits behind them, so the function never gets an older row after a newer one.
 type lane struct{ schema, table, function string }
 
-// errQueueFull means a save does not fit in what the queue may hold.
-var errQueueFull = errors.New("the queue of large saves is full")
+var (
+	// errQueueFull means a save does not fit in what the queue may hold.
+	errQueueFull = errors.New("the queue of large saves is full")
+	// errNoQueue means this database has no queue that can be written, and waiting will not bring one.
+	errNoQueue = errors.New("the queue of large saves cannot be written")
+	// errUnsure means a save may or may not have been stored.
+	errUnsure = errors.New("storing a large save was cut off, so the change log is read again")
+)
+
+// laneState is what an earlier session left of a lane.
+type laneState struct {
+	lane
+	waiting bool
+	// stored is the commit position of the newest save stored for it.
+	stored uint64
+}
 
 // queuedSave is a save on its way into the queue.
 type queuedSave struct {
@@ -67,12 +91,13 @@ type Backlog struct {
 
 // QueueStore keeps large saves until they are sent.
 type QueueStore interface {
-	// Lanes returns every lane with a save waiting.
-	Lanes(ctx context.Context) ([]lane, error)
+	// Lanes returns every lane with a save stored, sent or not.
+	Lanes(ctx context.Context) ([]laneState, error)
 	// Put stores a save's calls, all of them or none. One already stored is left as it is.
 	Put(ctx context.Context, save queuedSave, calls orderedCalls) error
-	// Next returns the next call a lane owes, or nil when it owes none.
-	Next(ctx context.Context, l lane) (*queuedCall, error)
+	// Next returns the calls a lane may make now: the next one of a large save, or the next one of each
+	// of a run of small ones. None means it owes none.
+	Next(ctx context.Context, l lane) ([]*queuedCall, error)
 	// Done removes a call that was made, recording how many in a row have gone unanswered.
 	Done(ctx context.Context, c *queuedCall, missed int) error
 	// Prune forgets saves finished a while ago that the change log, read up to lsn, is past.
@@ -81,13 +106,22 @@ type QueueStore interface {
 	Backlog(ctx context.Context) (Backlog, error)
 }
 
+// sentCall is a call that was made, and how many in a row had gone unanswered after it.
+type sentCall struct {
+	*queuedCall
+	after int
+}
+
 // queue sends stored saves, a goroutine for each lane with something to send. It runs only while this
 // replica holds the reader lock. Nil means no queue, and every save is sent as it is read.
 type queue struct {
 	store  QueueStore
 	sender *sender
 	hooks  func() map[string]modelhooks.TableHooksView
-	slots  chan struct{}
+	// slots are for lanes whose hook answers, and slow for those whose last call went unanswered.
+	slots, slow chan struct{}
+	// patience is queuePatience. A test shortens it.
+	patience time.Duration
 
 	mu sync.Mutex
 	// ctx is the session's, and nil between sessions.
@@ -95,16 +129,30 @@ type queue struct {
 	wg  sync.WaitGroup
 	// running holds the lanes being sent, and true for one given more since its last look.
 	running map[lane]bool
-	// loaded is set once the lanes left by an earlier session are known.
-	loaded   bool
-	askAgain time.Time
+	// unrecorded is the calls that were made and could not yet be recorded, so they are not made again.
+	unrecorded map[lane][]sentCall
+	// lost is why a lane was given up on, until the reader has seen it.
+	lost error
+
+	// The rest is the reader's alone.
+	//
+	// loaded is set once the lanes left by an earlier session are known, and until then the reader
+	// waits for them up to holdUntil.
+	loaded              bool
+	askAgain, holdUntil time.Time
+	// stored is the commit position of the newest save stored for each lane.
+	stored map[lane]uint64
 	// owed is the last count, made at counted, and pruned is when finished saves were last cleared.
 	owed            Backlog
 	counted, pruned time.Time
 }
 
 func newQueue(store QueueStore, s *sender, hooks func() map[string]modelhooks.TableHooksView) *queue {
-	return &queue{store: store, sender: s, hooks: hooks, slots: make(chan struct{}, queueWorkers), running: map[lane]bool{}}
+	return &queue{
+		store: store, sender: s, hooks: hooks, patience: queuePatience,
+		slots: make(chan struct{}, queueWorkers), slow: make(chan struct{}, queueWorkers),
+		running: map[lane]bool{}, unrecorded: map[lane][]sentCall{}, stored: map[lane]uint64{},
+	}
 }
 
 // start opens the queue for a session and returns what closes it, which waits for the calls in flight.
@@ -114,8 +162,10 @@ func (q *queue) start(ctx context.Context) (stop func()) {
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	q.mu.Lock()
-	q.ctx, q.loaded, q.askAgain = ctx, false, time.Time{}
+	q.ctx, q.lost = ctx, nil
 	q.mu.Unlock()
+	q.loaded, q.askAgain, q.holdUntil = false, time.Time{}, time.Now().Add(q.patience)
+	q.owed, q.counted = Backlog{}, time.Time{}
 	return func() {
 		cancel()
 		q.wg.Wait()
@@ -123,10 +173,13 @@ func (q *queue) start(ctx context.Context) (stop func()) {
 }
 
 // ready reports whether the queue can be used, picking up the lanes an earlier session left the first
-// time. A queue that cannot be read is asked again later, and saves are sent as they are read meanwhile.
+// time. A queue that cannot be read is asked again later.
 func (q *queue) ready(ctx context.Context) bool {
 	if q == nil {
 		return false
+	}
+	if err := q.takeLost(); err != nil {
+		q.unusable(err)
 	}
 	if q.loaded {
 		return true
@@ -134,25 +187,56 @@ func (q *queue) ready(ctx context.Context) bool {
 	if time.Now().Before(q.askAgain) {
 		return false
 	}
-	asked, cancel := context.WithTimeout(ctx, queueWrite)
+	asked, cancel := context.WithTimeout(ctx, queueRead)
 	defer cancel()
 	lanes, err := q.store.Lanes(asked)
 	if err != nil {
-		q.unusable(err)
+		q.unread(err)
 		return false
 	}
 	for _, l := range lanes {
-		q.wake(l)
+		q.stored[l.lane] = max(q.stored[l.lane], l.stored)
+		if l.waiting {
+			q.wake(l.lane)
+		}
 	}
-	q.loaded = true
+	q.loaded, q.holdUntil = true, time.Time{}
 	return true
 }
 
-// unusable puts the queue aside for a while. Its lanes are read again after that, so a save stored by a
-// write whose answer was lost is still found.
+// unread puts the queue aside after its lanes could not be read. For a while the reader waits, because
+// a save from an earlier session may be stored that the next ones must not go ahead of.
+func (q *queue) unread(err error) {
+	if errors.Is(err, errNoQueue) {
+		q.holdUntil = time.Time{}
+	}
+	if q.holding() {
+		q.askAgain = time.Now().Add(roomPoll)
+		Log().WithError(err).Warn("the queue of large saves cannot be read yet, so nothing is sent until it can")
+		return
+	}
+	q.unusable(err)
+}
+
+// holding reports whether the reader should wait for the queue rather than go on without it.
+func (q *queue) holding() bool {
+	return q != nil && !q.loaded && time.Now().Before(q.holdUntil)
+}
+
+// unusable puts the queue aside for a while. Its lanes are read again after that, so what is stored is
+// sent once it can be.
 func (q *queue) unusable(err error) {
-	q.loaded, q.askAgain = false, time.Now().Add(queueRetry)
-	Log().WithError(err).Warn("the queue of large saves cannot be used, so they are sent as they are read and later changes wait")
+	q.loaded, q.askAgain, q.holdUntil = false, time.Now().Add(queueRetry), time.Time{}
+	Log().WithError(err).Error("the queue of large saves cannot be used, so they are sent as they are read and later changes wait")
+}
+
+// takeLost returns why a lane was given up on since the last call, if one was.
+func (q *queue) takeLost() error {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	err := q.lost
+	q.lost = nil
+	return err
 }
 
 // wake makes sure a lane is being sent.
@@ -214,66 +298,128 @@ func (q *queue) emptied(l lane) bool {
 	return true
 }
 
-// drain sends a lane's calls one after another until it owes none or the session ends.
+// drain sends a lane's calls until it owes none or the session ends. It gives up when the queue has
+// failed for longer than anything should be held up.
 func (q *queue) drain(ctx context.Context, l lane) {
-	for failures := 0; ctx.Err() == nil; {
-		more, err := q.step(ctx, l)
+	var failing time.Time
+	failures, missed := 0, 0
+	for ctx.Err() == nil {
+		more, err := q.turn(ctx, l, &missed)
 		switch {
-		case err != nil && ctx.Err() == nil:
-			Log().WithField("table", l.table).WithField("function", l.function).WithError(err).Warn("could not read the queue of large saves; trying again")
+		case ctx.Err() != nil:
+		case err != nil:
+			if failures == 0 {
+				failing = time.Now()
+			}
+			if time.Since(failing) >= q.patience {
+				q.leave(l, err)
+				return
+			}
+			Log().WithField("table", l.table).WithField("function", l.function).WithError(err).Warn("could not work through the queue of large saves; trying again")
 			sleep(ctx, defaultBackoff(failures))
 			failures++
-		case err == nil && !more && q.emptied(l):
+		case !more && q.emptied(l):
 			return
 		default:
 			failures = 0
 		}
 	}
-	q.mu.Lock()
-	delete(q.running, l)
-	q.mu.Unlock()
+	q.leave(l, nil)
 }
 
-// step makes a lane's next call and reports whether there was one. Lanes take turns for the slots, so a
-// large save does not keep another from starting.
-func (q *queue) step(ctx context.Context, l lane) (bool, error) {
+// leave takes a lane off the running ones with calls still to make, and says why if it was given up on.
+func (q *queue) leave(l lane, lost error) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	delete(q.running, l)
+	if lost != nil {
+		q.lost = lost
+	}
+}
+
+// turn makes the calls a lane may make now and reports whether there were any. Lanes take turns for the
+// slots, so a large save does not keep another from starting. missed is how many calls of the lane in a
+// row have gone unanswered.
+func (q *queue) turn(ctx context.Context, l lane, missed *int) (bool, error) {
+	slots := q.slots
+	if *missed > 0 {
+		slots = q.slow
+	}
 	select {
-	case q.slots <- struct{}{}:
-		defer func() { <-q.slots }()
+	case slots <- struct{}{}:
+		defer func() { <-slots }()
 	case <-ctx.Done():
 		return false, ctx.Err()
 	}
-	c, err := q.store.Next(ctx, l)
-	if c == nil || err != nil {
+	if err := q.record(ctx, l, nil); err != nil {
 		return false, err
 	}
-	missed := c.missed
-	if c.unreadable != nil {
-		deliveryLog(c.Delivery).WithError(c.unreadable).Error("a stored after-hook call could not be read back; this part of the save was not delivered")
-	} else {
-		c.View.TimeoutMs = currentTimeout(q.configured(), c.Delivery)
-		missed = q.sender.sendNext(ctx, c.Delivery, c.missed)
-		if missed > c.missed && ctx.Err() != nil {
-			// Cut short rather than unanswered, so it stays for the next reader.
-			return false, ctx.Err()
-		}
+	asked, cancel := context.WithTimeout(ctx, queueRead)
+	calls, err := q.store.Next(asked, l)
+	cancel()
+	if err != nil || len(calls) == 0 {
+		return false, err
 	}
-	return true, q.finish(ctx, c, missed)
+	sent, unkept := q.make(ctx, calls)
+	*missed = 0
+	for _, c := range sent {
+		*missed = max(*missed, c.after)
+	}
+	return true, errors.Join(unkept, q.record(ctx, l, sent))
 }
 
-// finish records a call as made. It is tried until it works, because giving up would make the call
-// again, and once more after the session has ended.
-func (q *queue) finish(ctx context.Context, c *queuedCall, missed int) error {
-	for failures := 0; ; failures++ {
+// errUnkept means a call went unanswered and could not be kept as a dead letter. It stays in the queue.
+var errUnkept = errors.New("a call that was not answered could not be kept as a dead letter")
+
+// make makes calls side by side and returns the ones that are finished with. One cut short by the end
+// of the session is not, and nor is one that could be neither delivered nor kept.
+func (q *queue) make(ctx context.Context, calls []*queuedCall) ([]sentCall, error) {
+	after, settled := make([]int, len(calls)), make([]bool, len(calls))
+	hooks := q.configured()
+	var wg sync.WaitGroup
+	for i, c := range calls {
+		wg.Go(func() {
+			if c.unreadable != nil {
+				deliveryLog(c.Delivery).WithError(c.unreadable).Error("a stored after-hook call could not be read back; this part of the save was not delivered")
+				after[i], settled[i] = c.missed, true
+				return
+			}
+			after[i], settled[i] = q.sender.sendNext(ctx, asConfigured(hooks, c.Delivery), c.missed)
+		})
+	}
+	wg.Wait()
+	var sent []sentCall
+	for i, c := range calls {
+		if settled[i] {
+			sent = append(sent, sentCall{queuedCall: c, after: after[i]})
+		}
+	}
+	if len(sent) < len(calls) && ctx.Err() == nil {
+		return sent, errUnkept
+	}
+	return sent, ctx.Err()
+}
+
+// record marks calls as made, with any of the lane's that could not be marked before. What cannot be
+// marked now is remembered, because making a call again is worse than marking it late. It is tried even
+// after the session has ended.
+func (q *queue) record(ctx context.Context, l lane, sent []sentCall) error {
+	q.mu.Lock()
+	sent = append(q.unrecorded[l], sent...)
+	delete(q.unrecorded, l)
+	q.mu.Unlock()
+	for i, c := range sent {
 		write, cancel := context.WithTimeout(context.WithoutCancel(ctx), queueWrite)
-		err := q.store.Done(write, c, missed)
+		err := q.store.Done(write, c.queuedCall, c.after)
 		cancel()
-		if err == nil || ctx.Err() != nil {
+		if err != nil {
+			q.mu.Lock()
+			q.unrecorded[l] = sent[i:]
+			q.mu.Unlock()
 			return err
 		}
-		deliveryLog(c.Delivery).WithError(err).Warn("could not record a sent after-hook call; trying again")
-		sleep(ctx, defaultBackoff(failures))
 	}
+	return nil
 }
 
 func (q *queue) configured() map[string]modelhooks.TableHooksView {
@@ -283,8 +429,20 @@ func (q *queue) configured() map[string]modelhooks.TableHooksView {
 	return q.hooks()
 }
 
+// asConfigured is a stored call as the hook is set up now: with the longer timeout set since for one that
+// was too slow, and to the function the hook has been pointed at since. A hook that is gone from the
+// manifest keeps the function it was stored with.
+func asConfigured(hooks map[string]modelhooks.TableHooksView, d Delivery) Delivery {
+	now := hooks[d.Table][d.Event]
+	if now.Function != "" {
+		d.Function = now.Function
+	}
+	d.View.TimeoutMs = currentTimeout(hooks, d)
+	return d
+}
+
 // currentTimeout is the timeout the hook has now, or the one a stored call was kept with when it has
-// none. A hook that was too slow gets the longer limit set since.
+// none.
 func currentTimeout(hooks map[string]modelhooks.TableHooksView, d Delivery) int {
 	if ms := hooks[d.Table][d.Event].TimeoutMs; ms > 0 {
 		return ms
@@ -293,51 +451,78 @@ func currentTimeout(hooks map[string]modelhooks.TableHooksView, d Delivery) int 
 }
 
 // wantsQueue reports whether a save goes through the queue: it is large, or one before it in its lane
-// is still being sent and the hook did not ask to go ahead of it.
+// is still being sent and the hook did not ask to go ahead of it, or it may be stored already.
 func (q *queue) wantsQueue(s *series) bool {
-	return s.count() > directCalls || q.mustWait(s)
+	return s.count() > directCalls || q.mustWait(s) || (s.position() > 0 && s.position() == q.stored[s.lane()])
 }
 
 func (q *queue) mustWait(s *series) bool {
 	return !s.group.cfg.SkipLargeSaves && q.busy(s.lane())
 }
 
-// route stores the saves that belong in the queue and returns the rest, to be sent now.
+// route stores the saves that belong in the queue, sends those that must go before them, and returns
+// the rest, to be sent now.
 //
-// A save that cannot be stored is sent now too. If others are ahead of it in its lane it waits for them
-// here, which holds the change log back, as every large save did before there was a queue.
+// Whatever is ahead of a save in its lane has been sent or stored by the time the save is stored. So
+// when the change log is read again from further back, a save older than the newest one stored for its
+// lane is known to be dealt with, and is not sent after it.
 func (q *queue) route(ctx context.Context, owed []*series) ([]orderedCalls, error) {
 	ready := q.ready(ctx)
 	direct := make([]orderedCalls, 0, len(owed))
+	held := map[lane]bool{}
 	for _, s := range owed {
-		if ready && q.wantsQueue(s) {
-			stored, err := q.put(ctx, s)
-			if err != nil {
+		l := s.lane()
+		if ready && s.position() > 0 && s.position() < q.stored[l] {
+			continue
+		}
+		wants := ready && q.wantsQueue(s)
+		if wants && held[l] {
+			if err := q.sender.sendAll(ctx, direct); err != nil {
 				return nil, err
 			}
-			if stored {
-				continue
-			}
+			direct, held = nil, map[lane]bool{}
 		}
-		if q.mustWait(s) {
-			if err := q.waitIdle(ctx, s.lane()); err != nil {
-				return nil, err
-			}
+		queued, err := q.putOrWait(ctx, s, wants)
+		if err != nil {
+			return nil, err
 		}
-		direct = append(direct, s)
+		if !queued {
+			direct, held[l] = append(direct, s), true
+		}
 	}
 	return direct, nil
 }
 
-// put stores one save and reports whether it could. An error means the session has ended.
+// putOrWait stores a save that belongs in the queue. One that does not, or could not be stored, is the
+// caller's to send once those ahead of it in its lane are gone.
+func (q *queue) putOrWait(ctx context.Context, s *series, wants bool) (queued bool, err error) {
+	if wants {
+		if queued, err = q.put(ctx, s); queued || err != nil {
+			return queued, err
+		}
+	}
+	if q.mustWait(s) {
+		return false, q.waitIdle(ctx, s.lane())
+	}
+	return false, nil
+}
+
+// put stores one save and reports whether it could. A small save waits for room behind the one it
+// follows. An error means the batch has to be read again.
 func (q *queue) put(ctx context.Context, s *series) (bool, error) {
 	err := q.store.Put(ctx, s.queued(), s)
+	for errors.Is(err, errQueueFull) && s.count() <= directCalls && q.mustWait(s) && sleep(ctx, roomPoll) {
+		err = q.store.Put(ctx, s.queued(), s)
+	}
 	switch {
 	case err == nil:
+		q.stored[s.lane()] = s.position()
 		q.wake(s.lane())
 		return true, nil
 	case ctx.Err() != nil:
 		return false, ctx.Err()
+	case errors.Is(err, errUnsure):
+		return false, err
 	case errors.Is(err, errQueueFull):
 		Log().WithField("save_id", s.saveID()).Warn("the queue of large saves is full, so this one is sent as it is read and later changes wait")
 	default:
@@ -348,8 +533,11 @@ func (q *queue) put(ctx context.Context, s *series) (bool, error) {
 
 // count is what the queue still owes, counted again every so often while it owes anything.
 func (q *queue) count(ctx context.Context) Backlog {
-	if q == nil || !q.loaded {
+	if q == nil {
 		return Backlog{}
+	}
+	if !q.loaded {
+		return q.owed
 	}
 	if (!q.sending() && q.owed.Saves == 0) || time.Since(q.counted) < queueReport {
 		return q.owed

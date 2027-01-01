@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -70,6 +71,17 @@ func classify(err error) error {
 		return &UnsupportedError{Reason: reason, Err: err}
 	}
 	return err
+}
+
+// ParseLSN reads a position as Postgres writes it, such as 16/B374D848.
+func ParseLSN(s string) (uint64, error) {
+	high, low, ok := strings.Cut(strings.TrimSpace(s), "/")
+	hi, errHigh := strconv.ParseUint(high, 16, 32)
+	lo, errLow := strconv.ParseUint(low, 16, 32)
+	if !ok || errHigh != nil || errLow != nil {
+		return 0, fmt.Errorf("%q is not a change log position", s)
+	}
+	return hi<<32 | lo, nil
 }
 
 // slot is the listener's SQL surface on one session.

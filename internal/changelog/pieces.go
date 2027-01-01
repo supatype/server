@@ -80,6 +80,12 @@ func (s *series) lane() lane {
 	return lane{schema: s.group.schema, table: s.group.table, function: s.group.cfg.Function}
 }
 
+// position is where the save committed in the change log, or 0 when that cannot be read.
+func (s *series) position() uint64 {
+	at, _ := ParseLSN(s.commitLSN)
+	return at
+}
+
 // queued describes the save for the queue.
 func (s *series) queued() queuedSave {
 	g := s.group

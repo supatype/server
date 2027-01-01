@@ -1,13 +1,13 @@
 package changelog
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // Where queued saves live: the auth schema, beside the dead letters, created by migration
@@ -21,12 +21,24 @@ const (
 // a full disk would stop every write rather than delay some hooks.
 const maxQueued = 128 << 20
 
+// room is how much more the queue may hold. Where the change log kept for a slot is limited, as it is on
+// a small disk, the queue is held to an eighth of that: storing a save writes as much change log again,
+// and every slot reads it.
+const room = `select least($1::bigint, case when keep > 0 then keep * 1048576 / 8 end)
+		- (select coalesce(sum(stored_bytes), 0)::bigint from ` + hookSavesTable + ` where finished_at is null)
+	from (select setting::bigint as keep from pg_settings where name = 'max_slot_wal_keep_size') s`
+
+// thisCluster names the database server the save was made on. Positions in the change log mean nothing
+// on another, and a copy of this database made by dump and restore must not send what the original will.
+const thisCluster = `(select system_identifier from pg_control_system())`
+
 // storeLimit bounds storing one save.
 const storeLimit = 5 * time.Minute
 
 // txQuerier is what the queue needs of a pool: queries, and a transaction to store a save in.
 type txQuerier interface {
 	querier
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 	Begin(ctx context.Context) (pgx.Tx, error)
 }
 
@@ -41,25 +53,47 @@ type PGQueue struct {
 func NewPGQueue(db txQuerier) *PGQueue { return &PGQueue{db: db, limit: maxQueued} }
 
 // Lanes implements QueueStore.
-func (p *PGQueue) Lanes(ctx context.Context) ([]lane, error) {
-	rows, _ := p.db.Query(ctx, `select distinct schema_name, table_name, function_name
-		from `+hookSavesTable+` where finished_at is null`)
-	lanes, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (lane, error) {
-		var l lane
-		return l, row.Scan(&l.schema, &l.table, &l.function)
+func (p *PGQueue) Lanes(ctx context.Context) ([]laneState, error) {
+	var readOnly bool
+	if err := p.db.QueryRow(ctx, `select current_setting('transaction_read_only')::bool`).Scan(&readOnly); err != nil {
+		return nil, fmt.Errorf("reading which hooks have queued saves: %w", err)
+	}
+	if readOnly {
+		return nil, fmt.Errorf("%w: the database takes no writes", errNoQueue)
+	}
+	rows, _ := p.db.Query(ctx, `select schema_name, table_name, function_name, bool_or(finished_at is null),
+			(max(commit_lsn) - '0/0'::pg_lsn)::bigint
+		from `+hookSavesTable+` where cluster = `+thisCluster+` group by 1, 2, 3`)
+	lanes, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (laneState, error) {
+		var l laneState
+		return l, row.Scan(&l.schema, &l.table, &l.function, &l.waiting, &l.stored)
 	})
+	if missingQueue(err) {
+		return nil, fmt.Errorf("%w: %w", errNoQueue, err)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("reading which hooks have queued saves: %w", err)
 	}
 	return lanes, nil
 }
 
+// missingQueue reports an error that says the tables are not there, or not for this login.
+func missingQueue(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && (pgErr.Code == "42P01" || pgErr.Code == "42703" || pgErr.Code == "42501")
+}
+
 const insertSave = `insert into ` + hookSavesTable + `
-	(save_key, commit_lsn, schema_name, table_name, operation, event, function_name, timeout_ms,
+	(cluster, save_key, commit_lsn, schema_name, table_name, operation, event, function_name, timeout_ms,
 	 on_unavailable, depth, parts)
-	values ($1, $2::text::pg_lsn, $3, $4, $5, $6, $7, $8, $9, $10, $11)
-	on conflict (save_key, function_name) do nothing
+	values (` + thisCluster + `, $1, $2::text::pg_lsn, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+	on conflict (cluster, save_key, function_name) do nothing
 	returning id`
+
+// storeSettings are for storing a save. A role's own time limit is sized for API queries. And the change
+// log moves on once the save is committed, so the commit has to be on disk by then.
+const storeSettings = `select set_config('statement_timeout', '0', true),
+	case when current_setting('synchronous_commit') = 'off' then set_config('synchronous_commit', 'local', true) end`
 
 // Put implements QueueStore.
 func (p *PGQueue) Put(ctx context.Context, save queuedSave, calls orderedCalls) error {
@@ -70,8 +104,7 @@ func (p *PGQueue) Put(ctx context.Context, save queuedSave, calls orderedCalls) 
 		return fmt.Errorf("storing a large save: %w", err)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	// A role's own limit is sized for API queries, and a large save can take longer to write.
-	if _, err := tx.Exec(ctx, `set local statement_timeout = 0`); err != nil {
+	if _, err := tx.Exec(ctx, storeSettings); err != nil {
 		return fmt.Errorf("storing a large save: %w", err)
 	}
 	var id int64
@@ -88,19 +121,20 @@ func (p *PGQueue) Put(ctx context.Context, save queuedSave, calls orderedCalls) 
 		return fmt.Errorf("storing the calls of a large save: %w", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return fmt.Errorf("storing a large save: %w", err)
+		return fmt.Errorf("%w: %w", errUnsure, err)
 	}
 	return nil
 }
 
 // putParts writes a save's calls, or fails with errQueueFull when they do not fit beside what is held.
 func (p *PGQueue) putParts(ctx context.Context, tx pgx.Tx, id int64, calls orderedCalls) error {
-	var held int64
-	if err := tx.QueryRow(ctx, `select coalesce(sum(stored_bytes), 0)::bigint from `+hookSavesTable+`
-		where finished_at is null`).Scan(&held); err != nil {
+	rows := &chunkRows{saveID: id, calls: calls}
+	if err := tx.QueryRow(ctx, room, p.limit).Scan(&rows.room); err != nil {
 		return err
 	}
-	rows := &chunkRows{saveID: id, calls: calls, room: p.limit - held}
+	if rows.room <= 0 {
+		return errQueueFull
+	}
 	columns := []string{"save_id", "part", "chunk", "data"}
 	if _, err := tx.CopyFrom(ctx, pgx.Identifier{"auth", "hook_save_parts"}, columns, rows); err != nil {
 		// What the rows failed with is the cause, and Postgres reports it only as text.
@@ -110,45 +144,55 @@ func (p *PGQueue) putParts(ctx context.Context, tx pgx.Tx, id int64, calls order
 	return err
 }
 
-const nextSave = `select id, operation, event, timeout_ms, on_unavailable, depth, next_part, missed
-	from ` + hookSavesTable + `
-	where schema_name = $1 and table_name = $2 and function_name = $3 and finished_at is null
-	order by id limit 1`
+// nextCalls is the next call of each save whose turn it is. The save waiting longest always has one. The
+// ones behind it join in while they and it are small, in calls and in what they hold. A save and its call
+// are read in one statement, so a call another replica has just finished is never seen half gone.
+const nextCalls = `with waiting as (
+		select * from ` + hookSavesTable + `
+		where schema_name = $1 and table_name = $2 and function_name = $3 and finished_at is null
+			and cluster = ` + thisCluster + `
+		order by id limit $4
+	), turn as (
+		select *, row_number() over (order by id) as place, max(parts) over (order by id) as widest,
+			sum(stored_bytes) over (order by id) as held
+		from waiting
+	)
+	select id, operation, event, timeout_ms, on_unavailable, depth, next_part, missed,
+		(select string_agg(p.data, ''::bytea order by p.chunk) from ` + hookPartsTable + ` p
+			where p.save_id = turn.id and p.part = turn.next_part)
+	from turn
+	where place = 1 or (widest <= $5 and held <= $6)
+	order by id`
+
+// sideBySideBytes is the most, as stored, that saves sent side by side may hold between them, since
+// their calls are in memory together.
+const sideBySideBytes = 256 << 10
 
 // Next implements QueueStore.
-func (p *PGQueue) Next(ctx context.Context, l lane) (*queuedCall, error) {
-	c := &queuedCall{Delivery: Delivery{Schema: l.schema, Table: l.table, Function: l.function}}
-	rows, _ := p.db.Query(ctx, nextSave, l.schema, l.table, l.function)
-	_, err := pgx.CollectExactlyOneRow(rows, func(row pgx.CollectableRow) (struct{}, error) {
-		return struct{}{}, row.Scan(&c.saveID, &c.Operation, &c.Event, &c.View.TimeoutMs, &c.View.OnUnavailable, &c.Depth, &c.part, &c.missed)
+func (p *PGQueue) Next(ctx context.Context, l lane) ([]*queuedCall, error) {
+	rows, _ := p.db.Query(ctx, nextCalls, l.schema, l.table, l.function, sideBySide, directCalls, sideBySideBytes)
+	calls, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (*queuedCall, error) {
+		c := &queuedCall{Delivery: Delivery{Schema: l.schema, Table: l.table, Function: l.function}}
+		var stored []byte
+		err := row.Scan(&c.saveID, &c.Operation, &c.Event, &c.View.TimeoutMs, &c.View.OnUnavailable, &c.Depth,
+			&c.part, &c.missed, &stored)
+		if err == nil {
+			c.unreadable = unpack(stored, &c.Delivery)
+		}
+		return c, err
 	})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil
-	}
 	if err != nil {
-		return nil, fmt.Errorf("reading the next queued save: %w", err)
+		return nil, fmt.Errorf("reading the next queued calls: %w", err)
 	}
-	stored, err := p.part(ctx, c.saveID, c.part)
-	if err != nil {
-		return nil, err
-	}
-	c.unreadable = unpack(stored, &c.Delivery)
-	return c, nil
-}
-
-// part is one call as it was packed.
-func (p *PGQueue) part(ctx context.Context, saveID int64, part int) ([]byte, error) {
-	rows, _ := p.db.Query(ctx, `select data from `+hookPartsTable+` where save_id = $1 and part = $2 order by chunk`, saveID, part)
-	chunks, err := pgx.CollectRows(rows, pgx.RowTo[[]byte])
-	if err != nil {
-		return nil, fmt.Errorf("reading a queued call: %w", err)
-	}
-	return bytes.Join(chunks, nil), nil
+	return calls, nil
 }
 
 // finishPart removes a call and moves its save on, in one statement so that neither happens alone.
-const finishPart = `with gone as (delete from ` + hookPartsTable + ` where save_id = $1 and part = $2)
+const finishPart = `with gone as (
+		delete from ` + hookPartsTable + ` where save_id = $1 and part = $2 returning octet_length(data) as size
+	)
 	update ` + hookSavesTable + ` set next_part = $2 + 1, missed = $3,
+		stored_bytes = stored_bytes - (select coalesce(sum(size), 0) from gone),
 		finished_at = case when $2 + 1 >= parts then now() end
 	where id = $1 and next_part = $2`
 
@@ -163,7 +207,8 @@ func (p *PGQueue) Done(ctx context.Context, c *queuedCall, missed int) error {
 // Prune implements QueueStore. A day is far longer than a crash sets the change log back.
 func (p *PGQueue) Prune(ctx context.Context, lsn string) error {
 	_, err := p.db.Exec(ctx, `delete from `+hookSavesTable+`
-		where finished_at < now() - interval '1 day' and commit_lsn <= $1::text::pg_lsn`, lsn)
+		where (finished_at < now() - interval '1 day' and commit_lsn <= $1::text::pg_lsn)
+			or (cluster <> `+thisCluster+` and created_at < now() - interval '1 day')`, lsn)
 	if err != nil {
 		return fmt.Errorf("clearing finished saves: %w", err)
 	}
@@ -173,7 +218,7 @@ func (p *PGQueue) Prune(ctx context.Context, lsn string) error {
 // Backlog implements QueueStore.
 func (p *PGQueue) Backlog(ctx context.Context) (Backlog, error) {
 	rows, _ := p.db.Query(ctx, `select count(*), coalesce(sum(parts - next_part), 0)::bigint, min(created_at)
-		from `+hookSavesTable+` where finished_at is null`)
+		from `+hookSavesTable+` where finished_at is null and cluster = `+thisCluster)
 	return pgx.CollectExactlyOneRow(rows, func(row pgx.CollectableRow) (Backlog, error) {
 		var b Backlog
 		var oldest *time.Time

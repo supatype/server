@@ -199,7 +199,10 @@ func (l *Listener) Run(ctx context.Context) {
 			return
 		}
 		if err != nil {
-			l.update(func(s *Status) { s.LastError, s.Role = err.Error(), "" })
+			l.update(func(s *Status) {
+				s.LastError, s.Role = err.Error(), ""
+				s.QueuedSaves, s.QueuedCalls, s.OldestQueuedAt = 0, 0, nil
+			})
 			Log().WithError(err).Warn("change-log session ended; reconnecting")
 		}
 		sleep(ctx, defaultBackoff(min(attempt, 4)))
@@ -238,6 +241,11 @@ func (l *Listener) session(ctx context.Context) error {
 		return err
 	}
 	defer func() { _ = conn.Close(context.WithoutCancel(ctx)) }()
+	// One read decodes a whole transaction before its first row comes back, and a role's own limit is
+	// sized for API queries. A large import would be cut off at the same place every time.
+	if _, err := conn.Exec(ctx, `SET statement_timeout = 0`); err != nil {
+		return err
+	}
 	s := slot{conn: conn, name: l.cfg.Slot}
 
 	if err := l.waitForWork(ctx, s); err != nil {
@@ -334,7 +342,12 @@ func (l *Listener) read(ctx context.Context, s slot) error {
 	for {
 		// Asked here as well as when a save is stored, so what an earlier session left is sent even if
 		// nothing more is ever written.
-		l.queue.ready(ctx)
+		if !l.queue.ready(ctx) && l.queue.holding() {
+			if !sleep(ctx, l.cfg.Poll) {
+				return ctx.Err()
+			}
+			continue
+		}
 		pushing, err := s.pushLockHeld(ctx)
 		if err != nil {
 			return err
@@ -357,7 +370,7 @@ func (l *Listener) read(ctx context.Context, s slot) error {
 
 // nothingOwed is the pause after a batch that owed no hook anything, while the queue is sending. The
 // queue writes to the database for every call it makes, and each write would bring another read at once.
-const nothingOwed = 100 * time.Millisecond
+const nothingOwed = 250 * time.Millisecond
 
 // pause is how long to wait after a read, given what it returned.
 func (l *Listener) pause(n int) time.Duration {

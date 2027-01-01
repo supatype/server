@@ -10,10 +10,14 @@
 -- row written is also read by the other readers of the change log, such as realtime, which hold many
 -- rows at once. A part is deleted once its call has answered or is a dead letter. The save's own row
 -- stays for a day after that, so a change log read again after a crash does not send the save again.
+--
+-- cluster is the system identifier of the server the save was made on. A copy of the database made by
+-- dump and restore has another, and leaves the original's saves alone.
 
 /* auth_migration: 20270101200000 */
 create table if not exists {{ index .Options "Namespace" }}.hook_saves (
 	id bigint generated always as identity,
+	cluster bigint not null,
 	save_key text not null,
 	commit_lsn pg_lsn not null,
 	schema_name text not null,
@@ -32,7 +36,7 @@ create table if not exists {{ index .Options "Namespace" }}.hook_saves (
 	finished_at timestamptz null,
 
 	constraint hook_saves_pkey primary key (id),
-	constraint hook_saves_key unique (save_key, function_name)
+	constraint hook_saves_key unique (cluster, save_key, function_name)
 );
 
 /* auth_migration: 20270101200000 */

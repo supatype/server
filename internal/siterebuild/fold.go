@@ -2,9 +2,6 @@ package siterebuild
 
 import (
 	"context"
-	"fmt"
-	"strconv"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -12,23 +9,6 @@ import (
 	"github.com/supatype/server/internal/changelog"
 	"github.com/supatype/server/internal/proxy"
 )
-
-// ParseLSN reads a Postgres LSN such as 0/16B3748 as a number, so two can be compared.
-func ParseLSN(lsn string) (uint64, error) {
-	hi, lo, ok := strings.Cut(strings.TrimSpace(lsn), "/")
-	if !ok {
-		return 0, fmt.Errorf("%q is not an LSN", lsn)
-	}
-	h, err := strconv.ParseUint(hi, 16, 32)
-	if err != nil {
-		return 0, fmt.Errorf("%q is not an LSN", lsn)
-	}
-	l, err := strconv.ParseUint(lo, 16, 32)
-	if err != nil {
-		return 0, fmt.Errorf("%q is not an LSN", lsn)
-	}
-	return h<<32 | l, nil
-}
 
 // delta is what a batch adds to the pending row.
 type delta struct {
@@ -46,7 +26,7 @@ func plan(txns []changelog.FoldTxn, watched map[string]proxy.TableSiteRebuild, f
 	d := delta{changes: map[string]changelog.OpCounts{}}
 	high := folded
 	for _, txn := range txns {
-		lsn, err := ParseLSN(txn.CommitLSN)
+		lsn, err := changelog.ParseLSN(txn.CommitLSN)
 		if err != nil {
 			return d, err
 		}
@@ -136,7 +116,7 @@ func lockFolded(ctx context.Context, tx pgx.Tx) (uint64, error) {
 	if lsn == nil {
 		return 0, nil
 	}
-	return ParseLSN(*lsn)
+	return changelog.ParseLSN(*lsn)
 }
 
 func applyDelta(ctx context.Context, tx pgx.Tx, d delta, now time.Time) error {

@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.40.1](https://github.com/supatype/server/compare/v2.40.0...v2.40.1) (2027-01-01)
+
+
+### Bug Fixes
+
+* **auth:** S256-only PKCE, accurate scope list, and discovery addresses on custom domains ([#315](https://github.com/supatype/server/issues/315)) ([3106532](https://github.com/supatype/server/commit/31065320a763bf92847cae0842cbbdcd4b091f97))
+
 ## [2.40.0](https://github.com/supatype/server/compare/v2.39.2...v2.40.0) (2027-01-01)
 
 

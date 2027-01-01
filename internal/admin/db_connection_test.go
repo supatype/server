@@ -35,11 +35,11 @@ func TestConnectionDetailsPerDeploymentShape(t *testing.T) {
 		want dbEndpoint
 	}{
 		"native dev": {
-			&config.Config{Mode: "dev", DBPublicURL: "postgres://postgres@127.0.0.1:5433/blog?sslmode=disable"},
+			&config.Config{Mode: "dev", ServiceRoleKey: serviceKey, DBPublicURL: "postgres://postgres@127.0.0.1:5433/blog?sslmode=disable"},
 			dbEndpoint{Host: "127.0.0.1", Port: 5433, Database: "blog", User: "postgres", Params: "sslmode=disable"},
 		},
 		"docker dev": {
-			&config.Config{Mode: "dev", DBPublicURL: "postgresql://supatype_admin@127.0.0.1:54329/supatype"},
+			&config.Config{Mode: "dev", ServiceRoleKey: serviceKey, DBPublicURL: "postgresql://supatype_admin@127.0.0.1:54329/supatype"},
 			dbEndpoint{Host: "127.0.0.1", Port: 54329, Database: "supatype", User: "supatype_admin"},
 		},
 		"self-host compose": {
@@ -126,7 +126,7 @@ func TestAConnectionURLThatWillNotParse(t *testing.T) {
 		"no database":  "postgresql://u@127.0.0.1:5432",
 		"bad port":     "postgresql://u@127.0.0.1:99999/app",
 	} {
-		handler, _ := api(t, &config.Config{Mode: "dev", DBPublicURL: raw}, keyspacetest.New())
+		handler, _ := api(t, &config.Config{Mode: "dev", ServiceRoleKey: serviceKey, DBPublicURL: raw}, keyspacetest.New())
 		rec := call(t, handler, http.MethodGet, "/database/connection", serviceKey, "")
 		if rec.Code != http.StatusInternalServerError {
 			t.Errorf("%s: status = %d, want 500 (%s)", name, rec.Code, rec.Body.String())
@@ -140,7 +140,7 @@ func TestAConnectionURLThatWillNotParse(t *testing.T) {
 
 func TestTheConnectionRouteIsReadOnly(t *testing.T) {
 	handler, _ := api(t, devConfig(), keyspacetest.New())
-	if rec := call(t, handler, http.MethodPost, "/database/connection", "", "{}"); rec.Code != http.StatusMethodNotAllowed {
+	if rec := call(t, handler, http.MethodPost, "/database/connection", serviceKey, "{}"); rec.Code != http.StatusMethodNotAllowed {
 		t.Errorf("POST: status = %d, want 405", rec.Code)
 	}
 }
@@ -149,9 +149,10 @@ func TestTheConnectionRouteIsReadOnly(t *testing.T) {
 // when the direct URL beside it is fine, and no half answer is served.
 func TestAPoolerURLThatWillNotParse(t *testing.T) {
 	handler, _ := api(t, &config.Config{
-		Mode:        "dev",
-		DBPublicURL: "postgresql://supatype_admin@127.0.0.1:5432/shop",
-		DBPoolerURL: "mysql://root@127.0.0.1:3306/app",
+		Mode:           "dev",
+		ServiceRoleKey: serviceKey,
+		DBPublicURL:    "postgresql://supatype_admin@127.0.0.1:5432/shop",
+		DBPoolerURL:    "mysql://root@127.0.0.1:3306/app",
 	}, keyspacetest.New())
 	rec := call(t, handler, http.MethodGet, "/database/connection", serviceKey, "")
 	if rec.Code != http.StatusInternalServerError {
@@ -204,7 +205,7 @@ func TestTheKafkaAddressIsReportedWhenConfigured(t *testing.T) {
 
 // Neither the CA file nor a published database is needed to say where Kafka listens.
 func TestTheKafkaAddressWithoutACAFileOrADatabase(t *testing.T) {
-	got, _ := kafkaOf(t, &config.Config{Mode: "dev", KafkaBootstrap: "[::1]:19092"})
+	got, _ := kafkaOf(t, &config.Config{Mode: "dev", ServiceRoleKey: serviceKey, KafkaBootstrap: "[::1]:19092"})
 	want := map[string]any{
 		"host":             "::1",
 		"port":             float64(19092),
@@ -245,7 +246,7 @@ func TestAKafkaBootstrapThatWillNotParse(t *testing.T) {
 		"port too large":  "localhost:65536",
 		"a URL, not host": "kafka://localhost:9092",
 	} {
-		handler, _ := api(t, &config.Config{Mode: "dev", KafkaBootstrap: raw}, keyspacetest.New())
+		handler, _ := api(t, &config.Config{Mode: "dev", ServiceRoleKey: serviceKey, KafkaBootstrap: raw}, keyspacetest.New())
 		rec := call(t, handler, http.MethodGet, "/database/connection", serviceKey, "")
 		if rec.Code != http.StatusInternalServerError {
 			t.Errorf("%s: status = %d, want 500 (%s)", name, rec.Code, rec.Body.String())

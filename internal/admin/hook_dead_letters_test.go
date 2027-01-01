@@ -88,8 +88,8 @@ func TestDeadLetterRoutesNeedTheServiceRoleKey(t *testing.T) {
 }
 
 func TestDeadLetterRoutesAnswer503WhereNoneAreKept(t *testing.T) {
-	h := fullHandler(&config.Config{Mode: "dev"}, nil)
-	if rec := call(t, h, http.MethodGet, "/hooks/dead-letters", "", ""); rec.Code != http.StatusServiceUnavailable {
+	h := fullHandler(&config.Config{Mode: "dev", ServiceRoleKey: serviceKey}, nil)
+	if rec := call(t, h, http.MethodGet, "/hooks/dead-letters", serviceKey, ""); rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("want 503, got %d", rec.Code)
 	}
 }

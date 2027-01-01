@@ -53,11 +53,11 @@ func (s *memStore) Set(_ context.Context, cfg apiconfig.ApiConfig) error {
 
 // api returns the handler and its store.
 //
-// Outside dev mode the service-role key is filled in unless the test is about
+// The service-role key is filled in unless the test is about
 // its absence, so a test that forgets it gets a 403 it did not mean to assert.
 func api(t *testing.T, cfg *config.Config, cache keyspace.Client) (http.Handler, *memStore) {
 	t.Helper()
-	if cfg.Mode != "dev" && cfg.ServiceRoleKey == "" {
+	if cfg.ServiceRoleKey == "" {
 		cfg.ServiceRoleKey = serviceKey
 	}
 	store := newMemStore()
@@ -91,8 +91,8 @@ func permissiveCeiling(*http.Request) map[string]proxy.TableCache {
 	return out
 }
 
-// devConfig is the mode in which the admin API needs no token.
-func devConfig() *config.Config { return &config.Config{Mode: "dev"} }
+// devConfig is a local dev server, which holds a key like any other.
+func devConfig() *config.Config { return &config.Config{Mode: "dev", ServiceRoleKey: serviceKey} }
 
 // call runs one request.
 func call(t *testing.T, handler http.Handler, method, path, bearer, body string) *httptest.ResponseRecorder {
@@ -120,41 +120,78 @@ func errorOf(t *testing.T, rec *httptest.ResponseRecorder) string {
 // ─── The gate ─────────────────────────────────────────────────────────────────
 
 // Everything under /admin/v1 changes the data plane or reveals a secret, so
-// nothing reaches it without the service role.
+// nothing reaches it without the service role, in any mode.
 func TestEveryRouteNeedsTheServiceRole(t *testing.T) {
-	cfg := &config.Config{Mode: "standalone", ServiceRoleKey: serviceKey}
-	handler, _ := api(t, cfg, keyspacetest.New())
-
-	routes := []struct{ method, path string }{
-		{http.MethodGet, "/config/rest"},
-		{http.MethodPatch, "/config/rest"},
-		{http.MethodGet, "/config/graphql"},
-		{http.MethodPatch, "/config/graphql"},
-		{http.MethodGet, "/database/credentials/status"},
-		{http.MethodPost, "/database/credentials/first-view"},
-		{http.MethodPost, "/database/credentials/rotate"},
-		{http.MethodGet, "/database/connection"},
-		{http.MethodGet, "/cache"},
-		{http.MethodDelete, "/cache"},
-		{http.MethodGet, "/cache/entries/abc"},
-	}
-
-	for _, route := range routes {
-		for name, bearer := range map[string]string{
-			"no token":    "",
-			"a bad token": "nope",
-		} {
-			rec := call(t, handler, route.method, route.path, bearer, "{}")
-			if rec.Code != http.StatusForbidden {
-				t.Errorf("%s %s with %s: status = %d, want 403", route.method, route.path, name, rec.Code)
+	for _, mode := range []string{"dev", "standalone", "managed"} {
+		t.Run(mode, func(t *testing.T) {
+			cfg := &config.Config{Mode: mode, ServiceRoleKey: serviceKey}
+			handler, store := api(t, cfg, keyspacetest.New())
+			for _, route := range adminRoutes {
+				assertRefused(t, handler, route.method, route.path)
 			}
+			if store.sets != 0 {
+				t.Errorf("a refused request wrote the config %d times", store.sets)
+			}
+			for _, route := range adminRoutes {
+				assertAdmitted(t, handler, route.method, route.path)
+			}
+		})
+	}
+}
+
+// adminRoutes is every route the admin API serves, by method.
+var adminRoutes = []struct{ method, path string }{
+	{http.MethodGet, "/config/rest"},
+	{http.MethodPatch, "/config/rest"},
+	{http.MethodGet, "/config/graphql"},
+	{http.MethodPatch, "/config/graphql"},
+	{http.MethodGet, "/config/mcp"},
+	{http.MethodPatch, "/config/mcp"},
+	{http.MethodGet, "/database/credentials/status"},
+	{http.MethodPost, "/database/credentials/first-view"},
+	{http.MethodPost, "/database/credentials/rotate"},
+	{http.MethodGet, "/database/connection"},
+	{http.MethodGet, "/site/status"},
+	{http.MethodGet, "/hooks/dead-letters"},
+	{http.MethodGet, "/cache"},
+	{http.MethodDelete, "/cache"},
+	{http.MethodGet, "/cache/entries/abc"},
+	{http.MethodDelete, "/cache/entries/abc"},
+	{http.MethodGet, "/cache/stats"},
+	{http.MethodGet, "/cache/keyspace"},
+	{http.MethodGet, "/cache/rowcache"},
+	{http.MethodPost, "/cache/rowcache/reconcile"},
+}
+
+func assertRefused(t *testing.T, handler http.Handler, method, path string) {
+	t.Helper()
+	for name, bearer := range map[string]string{"no token": "", "a bad token": "nope"} {
+		rec := call(t, handler, method, path, bearer, "{}")
+		if rec.Code != http.StatusForbidden {
+			t.Errorf("%s %s with %s: status = %d, want 403", method, path, name, rec.Code)
 		}
-		// The gate and some handlers both answer 403, so the message is what
-		// distinguishes "you may not be here" from "that is disabled".
-		rec := call(t, handler, route.method, route.path, serviceKey, "{}")
-		if strings.Contains(errorOf(t, rec), "service role key") {
-			t.Errorf("%s %s with the service role was refused by the gate", route.method, route.path)
-		}
+	}
+}
+
+func assertAdmitted(t *testing.T, handler http.Handler, method, path string) {
+	t.Helper()
+	// The gate and some handlers both answer 403, so the message is what
+	// distinguishes "you may not be here" from "that is disabled".
+	rec := call(t, handler, method, path, serviceKey, "{}")
+	if strings.Contains(rec.Body.String(), "service role key") {
+		t.Errorf("%s %s with the service role was refused by the gate", method, path)
+	}
+}
+
+// A dev server may start with no key at all. The refusal then names the setting to fill.
+func TestAnUnsetServiceRoleKeyNamesTheSettingToFill(t *testing.T) {
+	handler := oneKeyspace(newMemStore(), &config.Config{Mode: "dev"}, keyspacetest.New(), restcache.NewCounter())
+	rec := call(t, handler, http.MethodGet, "/config/rest", "anything", "")
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("status = %d, want 403", rec.Code)
+	}
+	if got := errorOf(t, rec); !strings.Contains(got, "SUPATYPE_SERVICE_ROLE_KEY") {
+		t.Errorf("error = %q, want it to name SUPATYPE_SERVICE_ROLE_KEY", got)
 	}
 }
 
@@ -168,17 +205,8 @@ func TestNoKeyConfiguredFailsClosed(t *testing.T) {
 	if rec.Code != http.StatusForbidden {
 		t.Fatalf("status = %d, want 403", rec.Code)
 	}
-	if got := errorOf(t, rec); got != "service role key not configured" {
+	if got := errorOf(t, rec); got != errNoServiceKey {
 		t.Errorf("error = %q", got)
-	}
-}
-
-// Dev mode is a local machine, where there is no key to have.
-func TestDevModeNeedsNoToken(t *testing.T) {
-	handler, _ := api(t, devConfig(), keyspacetest.New())
-
-	if rec := call(t, handler, http.MethodGet, "/config/rest", "", ""); rec.Code != http.StatusOK {
-		t.Errorf("status = %d (%s)", rec.Code, rec.Body.String())
 	}
 }
 
@@ -187,7 +215,7 @@ func TestDevModeNeedsNoToken(t *testing.T) {
 func TestGetAndPatchRestConfig(t *testing.T) {
 	handler, store := api(t, devConfig(), keyspacetest.New())
 
-	rec := call(t, handler, http.MethodGet, "/config/rest", "", "")
+	rec := call(t, handler, http.MethodGet, "/config/rest", serviceKey, "")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("get: %d %s", rec.Code, rec.Body.String())
 	}
@@ -199,7 +227,7 @@ func TestGetAndPatchRestConfig(t *testing.T) {
 		t.Errorf("config = %+v", got)
 	}
 
-	rec = call(t, handler, http.MethodPatch, "/config/rest", "",
+	rec = call(t, handler, http.MethodPatch, "/config/rest", serviceKey,
 		`{"schema":"app","max_rows":50,"cache_max_ttl":60,"cache_tables":{"posts":{"enabled":true}}}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("patch: %d %s", rec.Code, rec.Body.String())
@@ -218,7 +246,7 @@ func TestAnEmptyPatchLeavesTheConfigAlone(t *testing.T) {
 	handler, store := api(t, devConfig(), keyspacetest.New())
 	store.cfg.Rest.Schema = "app"
 
-	if rec := call(t, handler, http.MethodPatch, "/config/rest", "", `{}`); rec.Code != http.StatusOK {
+	if rec := call(t, handler, http.MethodPatch, "/config/rest", serviceKey, `{}`); rec.Code != http.StatusOK {
 		t.Fatalf("%d %s", rec.Code, rec.Body.String())
 	}
 	if store.cfg.Rest.Schema != "app" {
@@ -247,7 +275,7 @@ func TestRestConfigRefusals(t *testing.T) {
 		"a negative cache ttl":   {`{"cache_max_ttl":-1}`, "cache_max_ttl must be 0–86400"},
 		"a cache ttl over a day": {`{"cache_max_ttl":86401}`, "cache_max_ttl must be 0–86400"},
 	} {
-		rec := call(t, handler, http.MethodPatch, "/config/rest", "", tc.body)
+		rec := call(t, handler, http.MethodPatch, "/config/rest", serviceKey, tc.body)
 		if rec.Code != http.StatusBadRequest {
 			t.Errorf("%s: status = %d, want 400", name, rec.Code)
 		}
@@ -266,7 +294,7 @@ func TestSchemaNamesThatAreFine(t *testing.T) {
 
 	for _, schema := range []string{"public", "_private", "app_v2", "a$b", strings.Repeat("a", 63)} {
 		body := `{"schema":"` + schema + `"}`
-		if rec := call(t, handler, http.MethodPatch, "/config/rest", "", body); rec.Code != http.StatusOK {
+		if rec := call(t, handler, http.MethodPatch, "/config/rest", serviceKey, body); rec.Code != http.StatusOK {
 			t.Errorf("%q was refused: %s", schema, rec.Body.String())
 		}
 	}
@@ -277,11 +305,11 @@ func TestSchemaNamesThatAreFine(t *testing.T) {
 func TestGetAndPatchGraphQLConfig(t *testing.T) {
 	handler, store := api(t, devConfig(), keyspacetest.New())
 
-	if rec := call(t, handler, http.MethodGet, "/config/graphql", "", ""); rec.Code != http.StatusOK {
+	if rec := call(t, handler, http.MethodGet, "/config/graphql", serviceKey, ""); rec.Code != http.StatusOK {
 		t.Fatalf("get: %d", rec.Code)
 	}
 
-	rec := call(t, handler, http.MethodPatch, "/config/graphql", "",
+	rec := call(t, handler, http.MethodPatch, "/config/graphql", serviceKey,
 		`{"introspection":false,"max_query_depth":5,"max_rows":10}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("patch: %d %s", rec.Code, rec.Body.String())
@@ -303,7 +331,7 @@ func TestGraphQLConfigRefusals(t *testing.T) {
 		"max_rows of zero":   {`{"max_rows":0}`, "max_rows must be 1–100000"},
 		"max_rows too large": {`{"max_rows":100001}`, "max_rows must be 1–100000"},
 	} {
-		rec := call(t, handler, http.MethodPatch, "/config/graphql", "", tc.body)
+		rec := call(t, handler, http.MethodPatch, "/config/graphql", serviceKey, tc.body)
 		if rec.Code != http.StatusBadRequest {
 			t.Errorf("%s: status = %d, want 400", name, rec.Code)
 		}
@@ -327,7 +355,7 @@ func TestAStoreThatWillNotWork(t *testing.T) {
 		handler := oneKeyspace(store, devConfig(), keyspacetest.New(), restcache.NewCounter())
 
 		for _, method := range []string{http.MethodGet, http.MethodPatch} {
-			rec := call(t, handler, method, path, "", `{}`)
+			rec := call(t, handler, method, path, serviceKey, `{}`)
 			if rec.Code != http.StatusInternalServerError {
 				t.Errorf("%s %s unreadable: status = %d, want 500", method, name, rec.Code)
 			}
@@ -336,7 +364,7 @@ func TestAStoreThatWillNotWork(t *testing.T) {
 		store = newMemStore()
 		store.setErr = keyspacetest.ErrFailed
 		handler = oneKeyspace(store, devConfig(), keyspacetest.New(), restcache.NewCounter())
-		if rec := call(t, handler, http.MethodPatch, path, "", `{}`); rec.Code != http.StatusInternalServerError {
+		if rec := call(t, handler, http.MethodPatch, path, serviceKey, `{}`); rec.Code != http.StatusInternalServerError {
 			t.Errorf("%s unwritable: status = %d, want 500", name, rec.Code)
 		}
 	}
@@ -356,7 +384,7 @@ func TestMethodsThatAreNotAllowed(t *testing.T) {
 		"GET a rotation":            {http.MethodGet, "/database/credentials/rotate"},
 		"PATCH the cache":           {http.MethodPatch, "/cache"},
 	} {
-		rec := call(t, handler, tc.method, tc.path, "", "")
+		rec := call(t, handler, tc.method, tc.path, serviceKey, "")
 		if rec.Code != http.StatusMethodNotAllowed {
 			t.Errorf("%s: status = %d, want 405", name, rec.Code)
 		}
@@ -387,7 +415,7 @@ func TestCredentialStatusPerMode(t *testing.T) {
 		"self-host, readback off":    {&config.Config{Mode: "standalone", PostgresPassword: "pw"}, "self_host", false},
 		"self-host, readback on":     {&config.Config{Mode: "standalone", PostgresPassword: "pw", AllowSecretReadback: true}, "self_host", true},
 		"self-host with no password": {&config.Config{Mode: "standalone", AllowSecretReadback: true}, "self_host", false},
-		"local":                      {&config.Config{Mode: "dev"}, "local", true},
+		"local":                      {&config.Config{Mode: "dev", ServiceRoleKey: serviceKey}, "local", true},
 	} {
 		handler, _ := api(t, tc.cfg, keyspacetest.New())
 		rec := call(t, handler, http.MethodGet, "/database/credentials/status", serviceKey, "")
@@ -528,8 +556,8 @@ func TestLocalFirstView(t *testing.T) {
 		cfg  *config.Config
 		want string
 	}{
-		"a configured password": {&config.Config{Mode: "dev", PostgresPassword: "mine"}, "mine"},
-		"the local default":     {&config.Config{Mode: "dev"}, "postgres"},
+		"a configured password": {&config.Config{Mode: "dev", ServiceRoleKey: serviceKey, PostgresPassword: "mine"}, "mine"},
+		"the local default":     {&config.Config{Mode: "dev", ServiceRoleKey: serviceKey}, "postgres"},
 	} {
 		handler, _ := api(t, tc.cfg, keyspacetest.New())
 		rec := call(t, handler, http.MethodPost, "/database/credentials/first-view", serviceKey, "")
@@ -805,7 +833,7 @@ func TestListingAndFlushingTheCache(t *testing.T) {
 	storedEntry(t, cache, prefix+"two", "comments")
 	handler, _ := api(t, devConfig(), cache)
 
-	rec := call(t, handler, http.MethodGet, "/cache", "", "")
+	rec := call(t, handler, http.MethodGet, "/cache", serviceKey, "")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("list: %d %s", rec.Code, rec.Body.String())
 	}
@@ -826,7 +854,7 @@ func TestListingAndFlushingTheCache(t *testing.T) {
 	}
 
 	// Narrowed to one table.
-	rec = call(t, handler, http.MethodGet, "/cache?table=posts", "", "")
+	rec = call(t, handler, http.MethodGet, "/cache?table=posts", serviceKey, "")
 	if err := json.Unmarshal(rec.Body.Bytes(), &listing); err != nil {
 		t.Fatal(err)
 	}
@@ -835,7 +863,7 @@ func TestListingAndFlushingTheCache(t *testing.T) {
 	}
 
 	// Flushing one table leaves the other.
-	if rec := call(t, handler, http.MethodDelete, "/cache?table=posts", "", ""); rec.Code != http.StatusOK {
+	if rec := call(t, handler, http.MethodDelete, "/cache?table=posts", serviceKey, ""); rec.Code != http.StatusOK {
 		t.Fatalf("flush: %d %s", rec.Code, rec.Body.String())
 	}
 	if keys := cache.Keys(); len(keys) != 1 || keys[0] != prefix+"two" {
@@ -843,7 +871,7 @@ func TestListingAndFlushingTheCache(t *testing.T) {
 	}
 
 	// And flushing everything leaves nothing.
-	if rec := call(t, handler, http.MethodDelete, "/cache", "", ""); rec.Code != http.StatusOK {
+	if rec := call(t, handler, http.MethodDelete, "/cache", serviceKey, ""); rec.Code != http.StatusOK {
 		t.Fatalf("flush all: %d", rec.Code)
 	}
 	if keys := cache.Keys(); len(keys) != 0 {
@@ -859,7 +887,7 @@ func TestGettingAndDeletingOneEntry(t *testing.T) {
 	handler, _ := api(t, devConfig(), cache)
 
 	path := "/cache/entries/" + CacheKeyParam(key)
-	rec := call(t, handler, http.MethodGet, path, "", "")
+	rec := call(t, handler, http.MethodGet, path, serviceKey, "")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("get: %d %s", rec.Code, rec.Body.String())
 	}
@@ -874,7 +902,7 @@ func TestGettingAndDeletingOneEntry(t *testing.T) {
 		t.Errorf("body was not shown: %+v", detail)
 	}
 
-	if rec := call(t, handler, http.MethodDelete, path, "", ""); rec.Code != http.StatusOK {
+	if rec := call(t, handler, http.MethodDelete, path, serviceKey, ""); rec.Code != http.StatusOK {
 		t.Fatalf("delete: %d %s", rec.Code, rec.Body.String())
 	}
 	if len(cache.Keys()) != 0 {
@@ -898,7 +926,7 @@ func TestTheBodyPreview(t *testing.T) {
 	cache.Put(key, raw, 60)
 	handler, _ := api(t, devConfig(), cache)
 
-	rec := call(t, handler, http.MethodGet, "/cache/entries/"+CacheKeyParam(key), "", "")
+	rec := call(t, handler, http.MethodGet, "/cache/entries/"+CacheKeyParam(key), serviceKey, "")
 	var detail cacheEntryDetail
 	if err := json.Unmarshal(rec.Body.Bytes(), &detail); err != nil {
 		t.Fatal(err)
@@ -919,7 +947,7 @@ func TestAKeyOutsideTheTenantIsRefused(t *testing.T) {
 	storedEntry(t, cache, other, "posts")
 	handler, _ := api(t, devConfig(), cache)
 
-	rec := call(t, handler, http.MethodGet, "/cache/entries/"+CacheKeyParam(other), "", "")
+	rec := call(t, handler, http.MethodGet, "/cache/entries/"+CacheKeyParam(other), serviceKey, "")
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("status = %d, want 400", rec.Code)
 	}
@@ -939,7 +967,7 @@ func TestCacheEntryKeyRefusals(t *testing.T) {
 		"only whitespace": {"/cache/entries/%20", "key required"},
 		"not base64":      {"/cache/entries/!!!", "invalid key encoding"},
 	} {
-		rec := call(t, handler, http.MethodGet, tc.path, "", "")
+		rec := call(t, handler, http.MethodGet, tc.path, serviceKey, "")
 		if rec.Code != http.StatusBadRequest {
 			t.Errorf("%s: status = %d, want 400 (%s)", name, rec.Code, rec.Body.String())
 		}
@@ -953,7 +981,7 @@ func TestAnEntryThatIsNotThere(t *testing.T) {
 	handler, _ := api(t, devConfig(), keyspacetest.New())
 	key := restcache.RestKeyPrefix("local") + "ghost"
 
-	rec := call(t, handler, http.MethodGet, "/cache/entries/"+CacheKeyParam(key), "", "")
+	rec := call(t, handler, http.MethodGet, "/cache/entries/"+CacheKeyParam(key), serviceKey, "")
 	if rec.Code != http.StatusNotFound {
 		t.Errorf("status = %d, want 404", rec.Code)
 	}
@@ -968,7 +996,7 @@ func TestACorruptEntry(t *testing.T) {
 	cache.Put(prefix+"bad", []byte("{not json"), 60)
 	handler, _ := api(t, devConfig(), cache)
 
-	rec := call(t, handler, http.MethodGet, "/cache", "", "")
+	rec := call(t, handler, http.MethodGet, "/cache", serviceKey, "")
 	var listing struct {
 		Entries []cacheEntrySummary `json:"entries"`
 	}
@@ -979,7 +1007,7 @@ func TestACorruptEntry(t *testing.T) {
 		t.Errorf("entries = %+v, want the corrupt one skipped", listing.Entries)
 	}
 
-	rec = call(t, handler, http.MethodGet, "/cache/entries/"+CacheKeyParam(prefix+"bad"), "", "")
+	rec = call(t, handler, http.MethodGet, "/cache/entries/"+CacheKeyParam(prefix+"bad"), serviceKey, "")
 	if rec.Code != http.StatusInternalServerError {
 		t.Errorf("asked for directly: status = %d, want 500", rec.Code)
 	}
@@ -995,7 +1023,7 @@ func TestTheListingIsPagedByCursor(t *testing.T) {
 	}
 	handler, _ := api(t, devConfig(), cache)
 
-	rec := call(t, handler, http.MethodGet, "/cache?limit=2", "", "")
+	rec := call(t, handler, http.MethodGet, "/cache?limit=2", serviceKey, "")
 	var listing struct {
 		Entries []cacheEntrySummary `json:"entries"`
 		Cursor  string              `json:"cursor"`
@@ -1019,7 +1047,7 @@ func TestTheListingLimitIsBounded(t *testing.T) {
 	handler, _ := api(t, devConfig(), cache)
 
 	for _, query := range []string{"?limit=0", "?limit=-1", "?limit=201", "?limit=nonsense", ""} {
-		rec := call(t, handler, http.MethodGet, "/cache"+query, "", "")
+		rec := call(t, handler, http.MethodGet, "/cache"+query, serviceKey, "")
 		var listing struct {
 			Entries []cacheEntrySummary `json:"entries"`
 		}
@@ -1066,7 +1094,7 @@ func TestTheCacheAPIReportsAFailingCache(t *testing.T) {
 		"a flush cannot delete":      {delFails, http.MethodDelete, "/cache"},
 	} {
 		handler, _ := api(t, devConfig(), tc.cache)
-		rec := call(t, handler, tc.method, tc.path, "", "")
+		rec := call(t, handler, tc.method, tc.path, serviceKey, "")
 		if rec.Code != http.StatusBadGateway {
 			t.Errorf("%s: status = %d, want 502 (%s)", name, rec.Code, rec.Body.String())
 		}
@@ -1083,7 +1111,7 @@ func TestAFlushByTableSkipsWhatItCannotRead(t *testing.T) {
 	cache.Put(prefix+"unreadable", []byte("{not json"), 60)
 	handler, _ := api(t, devConfig(), cache)
 
-	if rec := call(t, handler, http.MethodDelete, "/cache?table=posts", "", ""); rec.Code != http.StatusOK {
+	if rec := call(t, handler, http.MethodDelete, "/cache?table=posts", serviceKey, ""); rec.Code != http.StatusOK {
 		t.Fatalf("%d %s", rec.Code, rec.Body.String())
 	}
 	if keys := cache.Keys(); len(keys) != 1 || keys[0] != prefix+"unreadable" {
@@ -1097,7 +1125,7 @@ func TestTheCacheAPIWithNoCacheConfigured(t *testing.T) {
 	handler, _ := api(t, devConfig(), keyspace.Unavailable())
 
 	for _, path := range []string{"/cache", "/cache/entries/abc"} {
-		rec := call(t, handler, http.MethodGet, path, "", "")
+		rec := call(t, handler, http.MethodGet, path, serviceKey, "")
 		if rec.Code != http.StatusServiceUnavailable {
 			t.Errorf("%s: status = %d, want 503", path, rec.Code)
 		}
@@ -1166,7 +1194,7 @@ func TestCacheKeyParamRoundTrips(t *testing.T) {
 	storedEntry(t, cache, key, "posts")
 	handler, _ := api(t, devConfig(), cache)
 
-	rec := call(t, handler, http.MethodGet, "/cache", "", "")
+	rec := call(t, handler, http.MethodGet, "/cache", serviceKey, "")
 	var listing struct {
 		Entries []cacheEntrySummary `json:"entries"`
 	}
@@ -1177,7 +1205,7 @@ func TestCacheKeyParamRoundTrips(t *testing.T) {
 		t.Fatalf("entries = %+v", listing.Entries)
 	}
 
-	rec = call(t, handler, http.MethodGet, "/cache/entries/"+CacheKeyParam(listing.Entries[0].Key), "", "")
+	rec = call(t, handler, http.MethodGet, "/cache/entries/"+CacheKeyParam(listing.Entries[0].Key), serviceKey, "")
 	if rec.Code != http.StatusOK {
 		t.Errorf("the listed key could not be fetched: %d %s", rec.Code, rec.Body.String())
 	}
@@ -1188,7 +1216,7 @@ func TestAnUnsupportedMethodOnOneEntry(t *testing.T) {
 	handler, _ := api(t, devConfig(), keyspacetest.New())
 	key := restcache.RestKeyPrefix("local") + "one"
 
-	rec := call(t, handler, http.MethodPatch, "/cache/entries/"+CacheKeyParam(key), "", "")
+	rec := call(t, handler, http.MethodPatch, "/cache/entries/"+CacheKeyParam(key), serviceKey, "")
 	if rec.Code != http.StatusMethodNotAllowed {
 		t.Errorf("status = %d, want 405", rec.Code)
 	}
@@ -1206,7 +1234,7 @@ func TestAnEntryThatVanishesMidListing(t *testing.T) {
 	cache.PutVanishing(prefix + "gone")
 	handler, _ := api(t, devConfig(), cache)
 
-	rec := call(t, handler, http.MethodGet, "/cache", "", "")
+	rec := call(t, handler, http.MethodGet, "/cache", serviceKey, "")
 	var listing struct {
 		Entries []cacheEntrySummary `json:"entries"`
 	}
@@ -1217,7 +1245,7 @@ func TestAnEntryThatVanishesMidListing(t *testing.T) {
 		t.Errorf("entries = %+v", listing.Entries)
 	}
 
-	if rec := call(t, handler, http.MethodDelete, "/cache?table=posts", "", ""); rec.Code != http.StatusOK {
+	if rec := call(t, handler, http.MethodDelete, "/cache?table=posts", serviceKey, ""); rec.Code != http.StatusOK {
 		t.Fatalf("flush: %d", rec.Code)
 	}
 	if keys := cache.Keys(); len(keys) != 1 || keys[0] != prefix+"gone" {
@@ -1236,7 +1264,7 @@ func TestAFlushWalksEveryPage(t *testing.T) {
 	}
 	handler, _ := api(t, devConfig(), cache)
 
-	if rec := call(t, handler, http.MethodDelete, "/cache", "", ""); rec.Code != http.StatusOK {
+	if rec := call(t, handler, http.MethodDelete, "/cache", serviceKey, ""); rec.Code != http.StatusOK {
 		t.Fatalf("%d %s", rec.Code, rec.Body.String())
 	}
 	if keys := cache.Keys(); len(keys) != 0 {
@@ -1258,7 +1286,7 @@ func TestAListingPagesWithACursor(t *testing.T) {
 	seen := map[string]bool{}
 	cursor := "0"
 	for page := 0; page < 10; page++ {
-		rec := call(t, handler, http.MethodGet, "/cache?limit=2&cursor="+cursor, "", "")
+		rec := call(t, handler, http.MethodGet, "/cache?limit=2&cursor="+cursor, serviceKey, "")
 		if rec.Code != http.StatusOK {
 			t.Fatalf("page %d: %d %s", page, rec.Code, rec.Body.String())
 		}
@@ -1412,7 +1440,7 @@ func TestCacheStatsAreScopedToTheAskingTenant(t *testing.T) {
 	cfg.ManagedProjectRef = "proj-1"
 	handler := oneKeyspace(newMemStore(), cfg, keyspacetest.New(), counter)
 
-	rec := call(t, handler, http.MethodGet, "/cache/stats", "", "")
+	rec := call(t, handler, http.MethodGet, "/cache/stats", serviceKey, "")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("stats: %d %s", rec.Code, rec.Body.String())
 	}
@@ -1474,7 +1502,7 @@ func TestCacheStatsSurviveAMissingKeyspace(t *testing.T) {
 
 	handler := oneKeyspace(newMemStore(), devConfig(), keyspace.Unavailable(), counter)
 
-	rec := call(t, handler, http.MethodGet, "/cache/stats", "", "")
+	rec := call(t, handler, http.MethodGet, "/cache/stats", serviceKey, "")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("stats: %d %s", rec.Code, rec.Body.String())
 	}
@@ -1493,7 +1521,7 @@ func TestCacheStatsSurviveAMissingKeyspace(t *testing.T) {
 func TestCacheStatsWithNoCounter(t *testing.T) {
 	handler := oneKeyspace(newMemStore(), devConfig(), keyspacetest.New(), nil)
 
-	rec := call(t, handler, http.MethodGet, "/cache/stats", "", "")
+	rec := call(t, handler, http.MethodGet, "/cache/stats", serviceKey, "")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("stats: %d %s", rec.Code, rec.Body.String())
 	}
@@ -1511,7 +1539,7 @@ func TestCacheStatsWithNoCounter(t *testing.T) {
 func TestCacheStatsRefusesAnythingButGET(t *testing.T) {
 	handler := oneKeyspace(newMemStore(), devConfig(), keyspacetest.New(), restcache.NewCounter())
 
-	rec := call(t, handler, http.MethodDelete, "/cache/stats", "", "")
+	rec := call(t, handler, http.MethodDelete, "/cache/stats", serviceKey, "")
 	if rec.Code != http.StatusMethodNotAllowed {
 		t.Errorf("status = %d, want 405", rec.Code)
 	}

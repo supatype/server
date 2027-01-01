@@ -25,7 +25,7 @@ import (
 // here is which outcomes reach the caller, and in what shape.
 
 // regDB answers by which statement it was sent, matched on substance rather
-// than on the exact SQL — the point is that the handler passes the allowlist
+// than on the exact SQL: the point is that the handler passes the allowlist
 // through, not that it spells the query a particular way.
 type regDB struct {
 	registered map[string]bool
@@ -48,7 +48,7 @@ func (d *regDB) Query(_ context.Context, sql string, args ...any) (pgx.Rows, err
 	}
 	// The two function calls first, and matched with their open bracket.
 	// "rowcache_reg" is a prefix of "rowcache_register", so a catalogue-first
-	// switch swallows every registration and answers it with catalogue rows —
+	// switch swallows every registration and answers it with catalogue rows,
 	// which reads back as "no primary key" and passes for a plausible result.
 	switch {
 	case strings.Contains(sql, "rowcache_register("):
@@ -180,7 +180,7 @@ func patchRestDeclaring(
 		Monitor:  db,
 		Declared: declared,
 	})
-	rec := call(t, h, http.MethodPatch, "/config/rest", "", body)
+	rec := call(t, h, http.MethodPatch, "/config/rest", serviceKey, body)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("patch: %d %s", rec.Code, rec.Body.String())
 	}
@@ -193,7 +193,7 @@ func patchRestDeclaring(
 
 func TestTheSchemaNotTheAllowlistDecidesTheRowCache(t *testing.T) {
 	// This is the behaviour §13.3 changed. Registration used to follow `cache_tables[].enabled`,
-	// which made Mode B a runtime toggle — and it is not one, because whether a table tolerates a
+	// which made Mode B a runtime toggle, and it is not one, because whether a table tolerates a
 	// read returning the previous row is a design-time invariant, not a 3am decision.
 	db := newRegDB()
 	got := patchRest(t, db, `{"cache_tables":{"orders":{"enabled":true}}}`)
@@ -208,7 +208,7 @@ func TestTheSchemaNotTheAllowlistDecidesTheRowCache(t *testing.T) {
 
 func TestDroppingRowsFromTheSchemaUnregistersIt(t *testing.T) {
 	// What "turn it off" looks like now: the schema stops declaring rows, and the next save
-	// reconciles the registration away. Turning the *allowlist* entry off does not do this — the
+	// reconciles the registration away. Turning the *allowlist* entry off does not do this: the
 	// two caches are separate, and a table may keep its response cache while losing the row cache.
 	db := newRegDB("public.orders")
 	got := patchRestDeclaring(t, db, declaring(map[string]bool{"orders": false}),
@@ -300,7 +300,7 @@ func TestNoDatabaseConfiguredIsAlsoUnavailable(t *testing.T) {
 }
 
 func TestARealReconcileFailureIsReportedWithoutFailingTheSave(t *testing.T) {
-	// Still 200, still saved — and still said out loud, because a registration
+	// Still 200, still saved, and still said out loud, because a registration
 	// that did not happen is a cache that will not be faster and a user who
 	// should know why.
 	db := newRegDB()
@@ -326,7 +326,7 @@ func TestTheAllowlistIsSavedEvenWhenTheRowCacheCannotBeReached(t *testing.T) {
 		Declared: declaring(map[string]bool{"orders": true}),
 	})
 
-	if rec := call(t, h, http.MethodPatch, "/config/rest", "",
+	if rec := call(t, h, http.MethodPatch, "/config/rest", serviceKey,
 		`{"cache_tables":{"orders":{"enabled":true}}}`); rec.Code != http.StatusOK {
 		t.Fatalf("patch: %d %s", rec.Code, rec.Body.String())
 	}
@@ -337,7 +337,7 @@ func TestTheAllowlistIsSavedEvenWhenTheRowCacheCannotBeReached(t *testing.T) {
 
 func TestTheRowCacheIsNotReconciledWhenTheCacheIsNotOffered(t *testing.T) {
 	// Refused before anything is read or written, so nothing should reach the
-	// database either — a forbidden request that still registered tables would
+	// database either: a forbidden request that still registered tables would
 	// be the paid feature leaking out through its own gate.
 	db := newRegDB()
 	h := Handler(Deps{
@@ -361,7 +361,7 @@ func TestTheRowCacheIsNotReconciledWhenTheCacheIsNotOffered(t *testing.T) {
 func TestAConfigWithNoSchemaFallsBackToTheDefault(t *testing.T) {
 	// RestConfig.Schema is only empty on a config written before it had the
 	// field, or hand-edited. Registering into "" would qualify every table as
-	// ".orders", which resolves to nothing — so the tables would all be skipped
+	// ".orders", which resolves to nothing, so the tables would all be skipped
 	// as missing and the row cache would quietly never come on.
 	ks := keyspacetest.New()
 	store := newMemStore()
@@ -373,7 +373,7 @@ func TestAConfigWithNoSchemaFallsBackToTheDefault(t *testing.T) {
 		Declared: declaring(map[string]bool{"orders": true}),
 	})
 
-	rec := call(t, h, http.MethodPatch, "/config/rest", "", `{"cache_tables":{"orders":{"enabled":true}}}`)
+	rec := call(t, h, http.MethodPatch, "/config/rest", serviceKey, `{"cache_tables":{"orders":{"enabled":true}}}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("patch: %d %s", rec.Code, rec.Body.String())
 	}
@@ -453,7 +453,7 @@ func TestWhatIsStoredIsWhatWasPermitted(t *testing.T) {
 		Declared: ceilingOf(map[string]proxy.TableCache{}),
 	})
 
-	if rec := call(t, h, http.MethodPatch, "/config/rest", "",
+	if rec := call(t, h, http.MethodPatch, "/config/rest", serviceKey,
 		`{"cache_tables":{"secrets":{"enabled":true}}}`); rec.Code != http.StatusOK {
 		t.Fatalf("patch: %d %s", rec.Code, rec.Body.String())
 	}
@@ -464,7 +464,7 @@ func TestWhatIsStoredIsWhatWasPermitted(t *testing.T) {
 
 func TestNoDeclarationHookAtAllPermitsNothing(t *testing.T) {
 	// A deployment whose manifest carries no cache block, or a Deps built without Declared. The
-	// safe reading is "nothing is permitted" — treating a missing declaration as permission would
+	// safe reading is "nothing is permitted": treating a missing declaration as permission would
 	// turn an old manifest into an open door.
 	ks := keyspacetest.New()
 	store := newMemStore()
@@ -473,7 +473,7 @@ func TestNoDeclarationHookAtAllPermitsNothing(t *testing.T) {
 		Stats: restcache.NewCounter(), Monitor: newRegDB(),
 	})
 
-	if rec := call(t, h, http.MethodPatch, "/config/rest", "",
+	if rec := call(t, h, http.MethodPatch, "/config/rest", serviceKey,
 		`{"cache_tables":{"orders":{"enabled":true}}}`); rec.Code != http.StatusOK {
 		t.Fatalf("patch: %d %s", rec.Code, rec.Body.String())
 	}
@@ -501,7 +501,7 @@ func TestTheGETCarriesWhatTheSchemaPermits(t *testing.T) {
 		}),
 	})
 
-	rec := call(t, h, http.MethodGet, "/config/rest", "", "")
+	rec := call(t, h, http.MethodGet, "/config/rest", serviceKey, "")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("get: %d %s", rec.Code, rec.Body.String())
 	}
@@ -532,7 +532,7 @@ func TestTheGETCarriesWhatTheSchemaPermits(t *testing.T) {
 }
 
 func TestTheGETSaysNothingWhereNothingIsDeclared(t *testing.T) {
-	// Omitted rather than an empty object, and read by a client as "nothing is permitted" — the
+	// Omitted rather than an empty object, and read by a client as "nothing is permitted", the
 	// same direction every other reader of a missing declaration takes. An empty map serialised
 	// here would be indistinguishable from a server too old to have the field.
 	ks := keyspacetest.New()
@@ -541,7 +541,7 @@ func TestTheGETSaysNothingWhereNothingIsDeclared(t *testing.T) {
 		Stats: restcache.NewCounter(),
 	})
 
-	rec := call(t, h, http.MethodGet, "/config/rest", "", "")
+	rec := call(t, h, http.MethodGet, "/config/rest", serviceKey, "")
 	if strings.Contains(rec.Body.String(), "declared") {
 		t.Fatalf("body = %s, want no declared key at all", rec.Body.String())
 	}

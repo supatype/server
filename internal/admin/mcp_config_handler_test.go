@@ -32,7 +32,7 @@ type mcpRig struct {
 
 func newMCPRig(t *testing.T) *mcpRig {
 	t.Helper()
-	return newMCPRigFor(t, &config.Config{Mode: "dev"})
+	return newMCPRigFor(t, &config.Config{Mode: "dev", ServiceRoleKey: serviceKey})
 }
 
 func newMCPRigFor(t *testing.T, cfg *config.Config) *mcpRig {
@@ -186,7 +186,7 @@ func TestMCPConfigStoreFailures(t *testing.T) {
 	}{"down": {errors.New("boom"), 500}, "unavailable": {apiconfig.ErrUnavailable, 503}} {
 		for _, method := range []string{http.MethodGet, http.MethodPatch} {
 			r := newMCPRig(t)
-			r.handler = mcpHandler(t, &config.Config{Mode: "dev"}, failingMCPStore{c.err}, func(*http.Request) *proxy.AppMCP { return mcpApp() })
+			r.handler = mcpHandler(t, &config.Config{Mode: "dev", ServiceRoleKey: serviceKey}, failingMCPStore{c.err}, func(*http.Request) *proxy.AppMCP { return mcpApp() })
 			if code, _ := r.call(method, `{"disabled_operations":{}}`); code != c.status {
 				t.Errorf("%s %s: status %d, want %d", name, method, code, c.status)
 			}
@@ -212,9 +212,11 @@ func TestMCPConfigMethodsAuthAndNoStore(t *testing.T) {
 			t.Errorf("auth %q: status %d, want 403", auth, rec.Code)
 		}
 	}
-	none := mcpHandler(t, &config.Config{Mode: "dev"}, nil, nil)
+	none := mcpHandler(t, &config.Config{Mode: "dev", ServiceRoleKey: serviceKey}, nil, nil)
 	rec := httptest.NewRecorder()
-	none.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/config/mcp", nil))
+	req := httptest.NewRequest(http.MethodGet, "/config/mcp", nil)
+	req.Header.Set("Authorization", "Bearer "+serviceKey)
+	none.ServeHTTP(rec, req)
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Errorf("no store: status %d, want 503", rec.Code)
 	}
@@ -291,11 +293,13 @@ func TestMCPConfigAnswersWithTheFullEffectiveAppMCPEntry(t *testing.T) {
 // forged header cannot name a project with an empty switch.
 func TestMCPConfigOnAProjectGatewayIgnoresTheTenantHeader(t *testing.T) {
 	store := apiconfig.NewFileMCPSwitchStore(filepath.Join(t.TempDir(), "sw.json"))
-	h := mcpHandler(t, &config.Config{Mode: "dev", ManagedProjectRef: "acme"}, store, func(*http.Request) *proxy.AppMCP { return mcpApp() })
+	h := mcpHandler(t, &config.Config{Mode: "dev", ServiceRoleKey: serviceKey, ManagedProjectRef: "acme"}, store, func(*http.Request) *proxy.AppMCP { return mcpApp() })
 	patch := httptest.NewRequest(http.MethodPatch, "/config/mcp", strings.NewReader(`{"disabled_operations":{"Note":"all"}}`))
+	patch.Header.Set("Authorization", "Bearer "+serviceKey)
 	h.ServeHTTP(httptest.NewRecorder(), patch)
 
 	get := httptest.NewRequest(http.MethodGet, "/config/mcp", nil)
+	get.Header.Set("Authorization", "Bearer "+serviceKey)
 	get.Header.Set("X-Supatype-Tenant", "globex")
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, get)

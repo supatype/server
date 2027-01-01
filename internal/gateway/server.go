@@ -39,6 +39,7 @@ import (
 	"github.com/supatype/server/internal/outerhealth"
 	"github.com/supatype/server/internal/platform"
 	"github.com/supatype/server/internal/proxy"
+	"github.com/supatype/server/internal/publicenv"
 	"github.com/supatype/server/internal/reloader"
 	"github.com/supatype/server/internal/security"
 	"github.com/supatype/server/internal/sessioncheck"
@@ -250,14 +251,26 @@ func NewWithApp(ctx context.Context) (http.Handler, http.Handler, func(), error)
 		webhookSender.Run(ctx)
 	}()
 
-	// Email designs: off until the manifest declares emails, then opened while the server runs.
+	// Email designs and the send queue: off until the manifest declares emails, then opened while the
+	// server runs. Built before the change-log listener, as webhooks are.
 	emails := newEmailsService(srvCfg, live.Served, perTenantManifest)
+	outbox := newEmailOutbox(srvCfg, live.Served, emails, perTenantManifest, publicenv.PublicURL(srvCfg.SupatypeURL, authCfg.API.ExternalURL))
+	outbox.UseAccount(emailAccount(authCfg))
+	// The queue uses the designs' database connections, so they close after it has stopped.
+	outboxDone := make(chan struct{})
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
 		defer emails.Close()
 		emails.Run(ctx)
 		<-ctx.Done()
+		<-outboxDone
+	}()
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		defer close(outboxDone)
+		outbox.Run(ctx)
 	}()
 
 	var appHandler http.Handler
@@ -322,7 +335,7 @@ func NewWithApp(ctx context.Context) (http.Handler, http.Handler, func(), error)
 	denoBaseStr := denoBaseURL(srvCfg, workerURL, dm)
 
 	// After hooks from the change log, on a pool of its own. Stops with ctx; drain waits for it.
-	afterHooks := newAfterHookListener(srvCfg, live.Served, dm != nil, perTenantManifest, withRebuildFold(rebuilds), withWebhookFold(webhookSender))
+	afterHooks := newAfterHookListener(srvCfg, live.Served, dm != nil, perTenantManifest, withRebuildFold(rebuilds), withWebhookFold(webhookSender), withEmailFold(outbox))
 	if afterHooks != nil {
 		wg.Add(1)
 		go func() {
@@ -382,7 +395,7 @@ func NewWithApp(ctx context.Context) (http.Handler, http.Handler, func(), error)
 	// same one.
 	corsPolicy := DefaultCORSPolicy(srvCfg, corsorigins.DBStore{DB: db}, authCfg.SiteURL)
 	outerOpts := append([]DepsOption{
-		WithCORSPolicy(corsPolicy), WithAfterHookListener(afterHooks), WithIntegrations(integ), WithSchedules(sched), WithWebhooks(webhookSender), WithEmails(emails), WithSiteRebuilds(rebuilds), WithAPIExternalURL(authCfg.API.ExternalURL), WithSiteURL(authCfg.SiteURL),
+		WithCORSPolicy(corsPolicy), WithAfterHookListener(afterHooks), WithIntegrations(integ), WithSchedules(sched), WithWebhooks(webhookSender), WithEmails(emails, outbox), WithSiteRebuilds(rebuilds), WithAPIExternalURL(authCfg.API.ExternalURL), WithSiteURL(authCfg.SiteURL),
 		WithSessionCheck(sessioncheck.New(sessioncheck.DBStore{DB: db}, authCfg.Sessions, time.Now)),
 		WithAppMCP(DBMCPKeyStore{DB: db}, authCfg.JWT.Issuer), WithAppMCPHosts(authCfg.OAuthServer.AllowedResources),
 		WithConsentCaptcha(func() *conf.CaptchaConfiguration { return &authCfg.Security.Captcha }),
@@ -446,6 +459,7 @@ func NewWithApp(ctx context.Context) (http.Handler, http.Handler, func(), error)
 				// Connection keys seal with the same settings as the auth half, so they follow each
 				// reload too: encryption switched on while the server runs reaches both at once.
 				encryption: integ.FollowEncryption,
+				mail:       func(cfg *conf.GlobalConfiguration) { outbox.UseAccount(emailAccount(cfg)) },
 			}
 
 			rl := reloader.NewReloader(rc, WatchDir)

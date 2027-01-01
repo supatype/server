@@ -27,11 +27,7 @@ type PgLeader struct {
 // the DSN at once, so one that cannot be read is refused here. Opening does not connect; the first
 // TryAcquire does.
 func NewPgLeader(dsn string) (*PgLeader, error) {
-	cfg, err := pgdial.ParseConfig(dsn)
-	if err != nil {
-		return nil, err
-	}
-	return pgLeaderFor(cfg, LockName), nil
+	return NewNamedLeader(dsn, LockName)
 }
 
 // NewPgLeaders is the clock's leader and the queues' locks, each on a connection of its own on dsn.

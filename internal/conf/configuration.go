@@ -699,6 +699,11 @@ type MailerConfiguration struct {
 	// sender; unset, as on self-host, nothing is locked.
 	WordingLocked bool `json:"wording_locked" split_words:"true"`
 
+	// RecordEmails (SUPATYPE_MAILER_RECORD_EMAILS) lets this server send the emails a model declares. It
+	// also says that the mail account configured here is the project's own, which nothing else can tell.
+	// Unset, such an email is recorded with the reason and not sent.
+	RecordEmails bool `json:"record_emails" split_words:"true"`
+
 	Subjects      EmailContentConfiguration  `json:"subjects"`
 	Templates     EmailContentConfiguration  `json:"templates"`
 	URLPaths      EmailContentConfiguration  `json:"url_paths"`

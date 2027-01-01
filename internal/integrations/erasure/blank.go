@@ -27,6 +27,10 @@ func (e *Eraser) blank(ctx context.Context, tx pgx.Tx, table string, rule spec.E
 	if err != nil {
 		return 0, err
 	}
+	where, about := subjectWhere("r.", match, rule.Tenant, tenant, subject)
+	if err := e.eraseEmails(ctx, tx, table, where, about...); err != nil {
+		return 0, err
+	}
 	sql, args := subjectSQL(qualify(e.schema, table), rule, match, sets, changed, tenant, subject)
 	tag, err := tx.Exec(ctx, sql, args...)
 	if err != nil {
@@ -39,14 +43,8 @@ func (e *Eraser) blank(ctx context.Context, tx pgx.Tx, table string, rule spec.E
 // whose match column (the subject column, or the subject fallback column) equals the subject, and of
 // the tenant when the table names a tenant column, that are not blank yet.
 func subjectSQL(qualified string, rule spec.Erasure, match string, sets, changed []string, tenant, subject string) (string, []any) {
-	sql := "UPDATE " + qualified + " SET " + strings.Join(sets, ", ") +
-		" WHERE " + pgx.Identifier{match}.Sanitize() + "::text = $1"
-	args := []any{subject}
-	if rule.Tenant != "" {
-		sql += " AND " + pgx.Identifier{rule.Tenant}.Sanitize() + " = $2"
-		args = append(args, tenant)
-	}
-	return sql + " AND (" + strings.Join(changed, " OR ") + ")", args
+	where, args := subjectWhere("", match, rule.Tenant, tenant, subject)
+	return "UPDATE " + qualified + " SET " + strings.Join(sets, ", ") + " WHERE " + where + " AND (" + strings.Join(changed, " OR ") + ")", args
 }
 
 // readColumns reads the table's columns at call time, so a column added or made NOT NULL since the

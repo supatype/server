@@ -26,6 +26,14 @@ type RouteLimits struct {
 	// WebhookDeliveryRetentionDays is how many days of webhook delivery history the project keeps.
 	// Zero means the server's own default applies.
 	WebhookDeliveryRetentionDays int `json:"webhook_delivery_retention_days,omitempty"`
+
+	// EmailDeliveryRetentionDays is how many days of sent emails the project keeps. Zero means the
+	// server's own default applies.
+	EmailDeliveryRetentionDays int `json:"email_delivery_retention_days,omitempty"`
+
+	// EmailsPerHour is how many emails record changes may send in an hour. Zero means the server's own
+	// default applies.
+	EmailsPerHour int `json:"emails_per_hour,omitempty"`
 }
 
 // FunctionsTimeout is the whole-call deadline, or zero for none.

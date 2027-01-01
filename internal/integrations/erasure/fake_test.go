@@ -29,6 +29,8 @@ type script struct {
 	query func(s stmt) ([][]any, error)
 	// queryRow answers a single-row SELECT.
 	queryRow func(s stmt) ([]any, error)
+	// emails answers whether the project keeps sent emails. Most do not.
+	emails bool
 	// commitErr is returned by Commit.
 	commitErr error
 	// beginErr is returned by Begin.
@@ -106,6 +108,13 @@ func (t *fakeTx) Query(_ context.Context, sql string, args ...any) (pgx.Rows, er
 
 func (t *fakeTx) QueryRow(_ context.Context, sql string, args ...any) pgx.Row {
 	s := stmt{sql: sql, args: args}
+	if sql == emailKeySQL {
+		key := []string{}
+		if t.script.emails {
+			key = append(key, "id")
+		}
+		return fakeRow{values: []any{key}}
+	}
 	t.stmts = append(t.stmts, s)
 	if t.script.queryRow == nil {
 		return fakeRow{values: []any{true}}
@@ -163,6 +172,8 @@ func assign(dest []any, values []any) error {
 		switch p := d.(type) {
 		case *string:
 			*p = values[i].(string)
+		case *[]string:
+			*p = values[i].([]string)
 		case *bool:
 			*p = values[i].(bool)
 		default:

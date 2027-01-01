@@ -23,6 +23,9 @@ type ModelEmail struct {
 	To   EmailTo               `json:"to"`
 	// Details maps a merge tag name to the column that fills it.
 	Details map[string]string `json:"details"`
+	// PerAddressPerDay is how many times one address may get this email in a day. Zero means the
+	// server's own number.
+	PerAddressPerDay int `json:"perAddressPerDay,omitempty"`
 }
 
 // EmailTo is a column of the record holding the address, or a variable holding a fixed one.

@@ -14,15 +14,15 @@ func webhookChangeSet() proxy.Webhooks {
 	return proxy.Webhooks{"posts": {"postEvents": {Model: "Post", Events: []string{"create"}}}}
 }
 
-func TestWatchedWebhookChecksSchemaAndTable(t *testing.T) {
+func TestWatchedTableChecksSchemaAndTable(t *testing.T) {
 	hooks := webhookChangeSet()
-	if !watchedWebhook(hooks, "public", "public", "posts") {
+	if !watchedTable(hooks, "public", "public", "posts") {
 		t.Error("a declared table in the manifest schema must be watched")
 	}
-	if watchedWebhook(hooks, "other", "public", "posts") {
+	if watchedTable(hooks, "other", "public", "posts") {
 		t.Error("a table in another schema must not be watched")
 	}
-	if watchedWebhook(hooks, "public", "public", "comments") {
+	if watchedTable(hooks, "public", "public", "comments") {
 		t.Error("an undeclared table must not be watched")
 	}
 }
@@ -182,6 +182,56 @@ func TestWebhooksMapAndWantedFollowTheConfig(t *testing.T) {
 	ready = true
 	if !l.wanted() {
 		t.Error("ready webhooks must want a slot")
+	}
+}
+
+// The push checked which columns an email may use, so unlike a webhook its change arrives whole.
+func TestFoldEmailsHandsOverWatchedChangesWhole(t *testing.T) {
+	emails := proxy.Emails{"posts": {"published": {Model: "Post"}}}
+	row := map[string]json.RawMessage{"id": json.RawMessage(`1`), "secret": json.RawMessage(`"s"`)}
+	skipped := stubTxn{lsn: "0/10", skip: true, changes: []Change{{Schema: "public", Table: "posts", Op: "insert", Row: row}}}
+	read := batchOf(t, skipped, stubTxn{lsn: "0/20", changes: []Change{
+		{Schema: "public", Table: "comments", Op: "insert", Row: row},
+		{Schema: "public", Table: "posts", Op: "insert", Row: row},
+		{Schema: "other", Table: "posts", Op: "insert", Row: row},
+	}})
+	var got []WebhookTxn
+	failure := errors.New("the queue is starting")
+	l := New(Config{
+		Emails: func() proxy.Emails { return emails },
+		Shapes: func() modelhooks.ShapeFunc {
+			return func(string) (modelhooks.TableShape, bool) {
+				return modelhooks.TableShape{RestrictedColumns: []string{"secret"}}, true
+			}
+		},
+		FoldEmails: func(_ context.Context, batch []WebhookTxn) error { got = append(got, batch...); return failure },
+	})
+	if err := l.foldEmails(context.Background(), read, l.emailsMap(), "public"); !errors.Is(err, failure) {
+		t.Fatalf("err = %v, want the queue's, so that the slot stays where it is", err)
+	}
+	if len(got) != 1 || len(got[0].Changes) != 1 || string(got[0].Changes[0].Row["secret"]) != `"s"` {
+		t.Fatalf("folded = %+v, want the one watched change with every column", got)
+	}
+	if err := l.foldEmails(context.Background(), batchOf(t, skipped), emails, "public"); err != nil {
+		t.Errorf("a batch with nothing to fold: %v", err)
+	}
+	if none := New(Config{}); none.emailsMap() != nil || none.foldEmails(context.Background(), read, emails, "public") != nil {
+		t.Error("a listener with no email queue folded")
+	}
+}
+
+func TestEmailsMakeTheListenerWantASlotOnceTheyCanBeQueued(t *testing.T) {
+	ready := false
+	l := New(Config{
+		Emails:      func() proxy.Emails { return proxy.Emails{"posts": {}} },
+		FoldEmails:  func(context.Context, []WebhookTxn) error { return nil },
+		EmailsReady: func() bool { return ready },
+	})
+	if l.wanted() {
+		t.Error("a slot is wanted before the queue can take anything")
+	}
+	if ready = true; !l.wanted() {
+		t.Error("no slot is wanted although emails can be queued")
 	}
 }
 

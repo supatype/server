@@ -19,6 +19,7 @@ import (
 	"github.com/supatype/server/internal/data/keyspace"
 	"github.com/supatype/server/internal/deno"
 	"github.com/supatype/server/internal/emaildesigns"
+	"github.com/supatype/server/internal/emailoutbox"
 	"github.com/supatype/server/internal/functions"
 	"github.com/supatype/server/internal/integrations"
 	"github.com/supatype/server/internal/modelhooks"
@@ -99,6 +100,8 @@ type Deps struct {
 	// Webhooks serves the schema-declared webhook admin routes, or is nil where the bootstrap built
 	// none (a test mux). Set by WithWebhooks.
 	Webhooks *webhooks.Service
+	// EmailOutbox serves the history of sent emails beside them, or is nil likewise. Set by WithEmails.
+	EmailOutbox *emailoutbox.Service
 	// Emails serves the email design admin routes, or is nil where the bootstrap built none (a test
 	// mux). Set by WithEmails.
 	Emails *emaildesigns.Service

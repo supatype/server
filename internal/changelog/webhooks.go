@@ -34,12 +34,10 @@ type WebhookTxn struct {
 // one transaction may come in several calls. An error holds the slot where it is.
 type WebhookFoldFunc func(ctx context.Context, txns []WebhookTxn) error
 
-func watchedWebhook(webhooks proxy.Webhooks, schema, wantSchema, table string) bool {
-	if schema != wantSchema {
-		return false
-	}
-	_, ok := webhooks[table]
-	return ok
+// watchedTable says whether a table of the project's schema has an entry in declared.
+func watchedTable[M ~map[string]V, V any](declared M, schema, wantSchema, table string) bool {
+	_, ok := declared[table]
+	return ok && schema == wantSchema
 }
 
 const (
@@ -86,6 +84,13 @@ func (w *webhookChunks) flush() error {
 // after hook uses applies here: an insert or update is shown the afterChange columns setting, and a
 // delete the afterDelete one.
 func (b *batch) eachWebhookChunk(webhooks proxy.Webhooks, schema string, shapes modelhooks.ShapeFunc, send func([]WebhookTxn) error) error {
+	watched := func(from, table string) bool { return watchedTable(webhooks, from, schema, table) }
+	return b.eachRowChunk(watched, shapes, send)
+}
+
+// eachRowChunk hands send the changes on watched tables of every transaction that did not ask to be
+// skipped, a bounded number at a time. With no shapes the rows travel whole.
+func (b *batch) eachRowChunk(watches func(schema, table string) bool, shapes modelhooks.ShapeFunc, send func([]WebhookTxn) error) error {
 	chunks := webhookChunks{send: send}
 	for _, txn := range b.txns {
 		if txn.Skipped() {
@@ -93,7 +98,7 @@ func (b *batch) eachWebhookChunk(webhooks proxy.Webhooks, schema string, shapes 
 		}
 		n := 0
 		watched := func(i int) bool {
-			return watchedWebhook(webhooks, txn.Sections[i].Schema, schema, txn.Sections[i].Table)
+			return watches(txn.Sections[i].Schema, txn.Sections[i].Table)
 		}
 		err := b.each(txn, watched, func(c Change, size int) error {
 			change := WebhookChange(c)

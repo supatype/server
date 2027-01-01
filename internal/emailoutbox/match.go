@@ -2,9 +2,11 @@ package emailoutbox
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"maps"
+	"math"
 	"math/big"
 	"regexp"
 	"slices"
@@ -88,13 +90,40 @@ func fires(decl proxy.ModelEmail, change changelog.WebhookChange, after row) boo
 	return change.Op == "insert" || len(decl.When) == 0 || !matches(decl.When, change.Old)
 }
 
-func matches(when map[string]proxy.EmailValue, record row) bool {
+func matches(when map[string]proxy.EmailCondition, record row) bool {
 	for column, want := range when {
-		if !same(record[column], json.RawMessage(want)) {
+		// A record that does not say what the column holds matches nothing, not even "is empty".
+		if have, known := record[column]; !known || !holds(want, have) {
 			return false
 		}
 	}
 	return true
+}
+
+// holds says whether a column's value passes every check of a condition. One with no value is not
+// equal to anything, and neither more nor less than anything.
+func holds(want proxy.EmailCondition, have json.RawMessage) bool {
+	equals := func(v proxy.EmailValue) bool { return same(have, json.RawMessage(v)) }
+	text, _ := asText(have)
+	switch {
+	case want.Eq != nil && !equals(want.Eq),
+		want.Neq != nil && equals(want.Neq),
+		want.Gt != nil && !ordered(have, want.Gt, 1),
+		want.Lt != nil && !ordered(have, want.Lt, -1),
+		len(want.In) > 0 && !slices.ContainsFunc(want.In, equals),
+		want.Empty != nil && *want.Empty != (text == ""):
+		return false
+	}
+	return true
+}
+
+// ordered says whether a stored number is on one side of a declared one: 1 for more, -1 for less. It is
+// false when either is not a number.
+func ordered(have json.RawMessage, want proxy.EmailValue, side int) bool {
+	a, _ := asText(have)
+	b, _ := asText(json.RawMessage(want))
+	order, ok := compareNumbers(a, b)
+	return ok && order == side
 }
 
 // same compares a stored value with a declared one. A number is compared as a number, whichever side
@@ -108,7 +137,11 @@ func same(have, want json.RawMessage) bool {
 	if a == b {
 		return true
 	}
-	return (isNumber(have) || isNumber(want)) && sameNumber(a, b)
+	if !isNumber(have) && !isNumber(want) {
+		return false
+	}
+	order, ok := compareNumbers(a, b)
+	return ok && order == 0
 }
 
 func isNumber(raw json.RawMessage) bool {
@@ -118,16 +151,23 @@ func isNumber(raw json.RawMessage) bool {
 
 var plainNumber = regexp.MustCompile(`^-?[0-9]{1,400}(\.[0-9]{1,400})?$`)
 
-func sameNumber(a, b string) bool {
+// compareNumbers is cmp.Compare for two written numbers. ok is false when either is not one.
+func compareNumbers(a, b string) (order int, ok bool) {
 	if plainNumber.MatchString(a) && plainNumber.MatchString(b) {
 		x, okX := new(big.Rat).SetString(a)
 		y, okY := new(big.Rat).SetString(b)
-		return okX && okY && x.Cmp(y) == 0
+		if !okX || !okY {
+			return 0, false
+		}
+		return x.Cmp(y), true
 	}
 	// An exponent: only a floating point column writes one.
 	x, errX := strconv.ParseFloat(a, 64)
 	y, errY := strconv.ParseFloat(b, 64)
-	return errX == nil && errY == nil && x == y
+	if errX != nil || errY != nil || math.IsNaN(x) || math.IsNaN(y) {
+		return 0, false
+	}
+	return cmp.Compare(x, y), true
 }
 
 // asText is a column's value as an email shows it, and false for a null or missing one. A number is

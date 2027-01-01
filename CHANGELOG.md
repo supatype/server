@@ -1,5 +1,13 @@
 # Changelog
 
+## [2.41.0](https://github.com/supatype/server/compare/v2.40.1...v2.41.0) (2027-01-01)
+
+
+### Features
+
+* **emails:** let a condition say more than "equals" ([#317](https://github.com/supatype/server/issues/317)) ([f88a6f3](https://github.com/supatype/server/commit/f88a6f349f0d91e9c3961cfbd4347c5fafe279f9))
+* **emails:** send the emails a schema declares when a record changes ([#312](https://github.com/supatype/server/issues/312)) ([b93ab90](https://github.com/supatype/server/commit/b93ab90022f75b773ad9182f4ae59127ffb93098))
+
 ## [2.40.1](https://github.com/supatype/server/compare/v2.40.0...v2.40.1) (2027-01-01)
 
 

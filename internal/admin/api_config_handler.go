@@ -1,7 +1,7 @@
 // Package admin provides HTTP handlers for the /admin/v1 API.
 //
-// All routes require a service-role Bearer JWT verified against
-// SUPATYPE_JWT_SECRET. In SUPATYPE_MODE=dev, JWT verification is skipped.
+// All routes require the service role key as a Bearer token, in every
+// SUPATYPE_MODE.
 package admin
 
 import (
@@ -405,8 +405,12 @@ func saveAPIConfig(w http.ResponseWriter, r *http.Request, store apiconfig.Store
 
 // ─── Auth ─────────────────────────────────────────────────────────────────────
 
-// RequireServiceRole wraps next with service-role enforcement. In dev mode all
-// requests pass through without a token.
+// errNoServiceKey answers every request on a server that was started without a key.
+const errNoServiceKey = "service role key not configured: set SUPATYPE_SERVICE_ROLE_KEY on the server " +
+	"(`supatype dev` passes it from SERVICE_ROLE_KEY in .env)"
+
+// RequireServiceRole wraps next with service-role enforcement, in every mode.
+// A dev server may start with no key, and then refuses and names the setting.
 //
 // This answers 403 where the functions admin API answers 401 for the same
 // condition. The difference is preserved rather than tidied away: a client may
@@ -414,12 +418,8 @@ func saveAPIConfig(w http.ResponseWriter, r *http.Request, store apiconfig.Store
 // that does not belong in a configuration refactor.
 func RequireServiceRole(cfg *config.Config, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.TrimSpace(cfg.Mode) == "dev" {
-			next.ServeHTTP(w, r)
-			return
-		}
 		if strings.TrimSpace(cfg.ServiceRoleKey) == "" {
-			writeErr(w, http.StatusForbidden, "service role key not configured")
+			writeErr(w, http.StatusForbidden, errNoServiceKey)
 			return
 		}
 		if !modes.ServiceRoleBearer(r, cfg.ServiceRoleKey) {

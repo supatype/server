@@ -29,16 +29,16 @@ func TestWatchedWebhookChecksSchemaAndTable(t *testing.T) {
 
 func TestWebhookFoldsKeepsOnlyWatchedChangesInCommitOrder(t *testing.T) {
 	hooks := webhookChangeSet()
-	txns := []*Txn{
-		{CommitLSN: "0/10", skipSeen: true, Changes: []Change{{Schema: "public", Table: "posts", Op: "insert"}}},
-		{CommitLSN: "0/20", Changes: []Change{{Schema: "public", Table: "comments", Op: "insert"}}},
-		{CommitLSN: "0/30", Changes: []Change{
+	txns := []stubTxn{
+		{lsn: "0/10", skip: true, changes: []Change{{Schema: "public", Table: "posts", Op: "insert"}}},
+		{lsn: "0/20", changes: []Change{{Schema: "public", Table: "comments", Op: "insert"}}},
+		{lsn: "0/30", changes: []Change{
 			{Schema: "public", Table: "posts", Op: "update", Row: map[string]json.RawMessage{"id": json.RawMessage(`1`), "title": json.RawMessage(`"new"`)}, Old: map[string]json.RawMessage{"id": json.RawMessage(`1`), "title": json.RawMessage(`"old"`)}, Key: []string{"id"}},
 			{Schema: "other", Table: "posts", Op: "insert"},
 			{Schema: "public", Table: "posts", Op: "delete", Old: map[string]json.RawMessage{"id": json.RawMessage(`2`)}},
 		}},
 	}
-	got := webhookFolds(txns, hooks, "public")
+	got := webhookFolds(t, batchOf(t, txns...), hooks)
 	if len(got) != 1 {
 		t.Fatalf("folded %d transactions, want only the watched one: %+v", len(got), got)
 	}
@@ -52,7 +52,7 @@ func TestWebhookFoldsKeepsOnlyWatchedChangesInCommitOrder(t *testing.T) {
 	if second := got[0].Changes[1]; second.Op != "delete" || string(second.Old["id"]) != `2` || second.Row != nil {
 		t.Errorf("delete change = %+v", second)
 	}
-	if none := webhookFolds(txns[:2], hooks, "public"); len(none) != 0 {
+	if none := webhookFolds(t, batchOf(t, txns[:2]...), hooks); len(none) != 0 {
 		t.Errorf("unwatched and skipped transactions folded: %+v", none)
 	}
 }
@@ -66,9 +66,9 @@ func TestFoldWebhooksStripsRestrictedColumnsUnlessOptedIn(t *testing.T) {
 	}
 	fold := func(t *testing.T, op string, columns map[string]string) []WebhookChange {
 		t.Helper()
-		txns := []*Txn{{CommitLSN: "0/50", Changes: []Change{
+		txns := batchOf(t, stubTxn{lsn: "0/50", changes: []Change{
 			{Schema: "public", Table: "posts", Op: op, Row: row("new", "new"), Old: row("old", "old")},
-		}}}
+		}})
 		var got [][]WebhookTxn
 		l := New(Config{
 			Shapes: func() modelhooks.ShapeFunc {
@@ -120,7 +120,7 @@ func TestFoldWebhooksStripsRestrictedColumnsUnlessOptedIn(t *testing.T) {
 }
 
 func TestFoldWebhooksSkipsWhenUnconfiguredOrEmpty(t *testing.T) {
-	txns := []*Txn{{CommitLSN: "0/10", Changes: []Change{{Schema: "public", Table: "posts", Op: "insert"}}}}
+	txns := batchOf(t, stubTxn{lsn: "0/10", changes: []Change{{Schema: "public", Table: "posts", Op: "insert"}}})
 	hooks := webhookChangeSet()
 	called := false
 	noFold := New(Config{})
@@ -138,7 +138,7 @@ func TestFoldWebhooksSkipsWhenUnconfiguredOrEmpty(t *testing.T) {
 }
 
 func TestFoldWebhooksHandsTheBatchOver(t *testing.T) {
-	txns := []*Txn{{CommitLSN: "0/40", Changes: []Change{{Schema: "public", Table: "posts", Op: "insert", Row: map[string]json.RawMessage{"id": json.RawMessage(`1`)}}}}}
+	txns := batchOf(t, stubTxn{lsn: "0/40", changes: []Change{{Schema: "public", Table: "posts", Op: "insert", Row: map[string]json.RawMessage{"id": json.RawMessage(`1`)}}}})
 	var batches [][]WebhookTxn
 	l := New(Config{FoldWebhooks: func(_ context.Context, batch []WebhookTxn) error {
 		batches = append(batches, batch)
@@ -182,5 +182,57 @@ func TestWebhooksMapAndWantedFollowTheConfig(t *testing.T) {
 	ready = true
 	if !l.wanted() {
 		t.Error("ready webhooks must want a slot")
+	}
+}
+
+// webhookFolds is every transaction a batch hands over, whatever the hand-overs.
+func webhookFolds(t *testing.T, read *batch, hooks proxy.Webhooks) []WebhookTxn {
+	t.Helper()
+	var out []WebhookTxn
+	err := read.eachWebhookChunk(hooks, "public", nil, func(txns []WebhookTxn) error {
+		out = append(out, txns...)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+func TestALargeSaveIsHandedToWebhooksInNumberedChunks(t *testing.T) {
+	read := batchOf(t, stubTxn{lsn: "0/10", changes: inserts(2, 10)}, stubTxn{lsn: "0/20", changes: inserts(1200, 10)})
+	var sizes []int
+	next := map[string]int{}
+	err := read.eachWebhookChunk(webhookChangeSet(), "public", nil, func(txns []WebhookTxn) error {
+		rows := 0
+		for _, txn := range txns {
+			if txn.First != next[txn.CommitLSN] {
+				t.Fatalf("%s starts at %d, want %d", txn.CommitLSN, txn.First, next[txn.CommitLSN])
+			}
+			next[txn.CommitLSN] += len(txn.Changes)
+			rows += len(txn.Changes)
+		}
+		sizes = append(sizes, rows)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sizes) != 3 || sizes[0] != webhookChunkRows || next["0/10"] != 2 || next["0/20"] != 1200 {
+		t.Fatalf("hand-overs %v, changes %v", sizes, next)
+	}
+}
+
+func TestWebhookChunksAreBoundedByBytes(t *testing.T) {
+	calls := 0
+	err := batchOf(t, stubTxn{lsn: "0/10", changes: inserts(6, 400<<10)}).eachWebhookChunk(webhookChangeSet(), "public", nil, func(txns []WebhookTxn) error {
+		calls++
+		if n := len(txns[0].Changes); n > 2 {
+			t.Fatalf("%d rows of 400 KiB in one hand-over", n)
+		}
+		return nil
+	})
+	if err != nil || calls != 3 {
+		t.Fatalf("%d hand-overs, %v", calls, err)
 	}
 }

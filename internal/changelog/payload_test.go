@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/supatype/server/internal/modelhooks"
@@ -15,6 +16,8 @@ type sentPayload struct {
 	User       *modelhooks.Claims           `json:"user"`
 	RequestID  string                       `json:"requestId"`
 	DeliveryID string                       `json:"deliveryId"`
+	SaveID     string                       `json:"saveId"`
+	Part       part                         `json:"part"`
 	Rows       []map[string]json.RawMessage `json:"rows"`
 	Old        []map[string]json.RawMessage `json:"old"`
 }
@@ -50,12 +53,12 @@ func testBuilder(columns string) builder {
 	return builder{schema: "public", hooks: postsHooks(), shapes: shapesWith(columns), newID: func() string { return "generated" }}
 }
 
-func build(t *testing.T, txn *Txn, columns string) []Delivery {
+func build(t *testing.T, txn readTxn, columns string) []Delivery {
 	t.Helper()
-	return testBuilder(columns).deliveries(txn)
+	return deliveriesOf(t, testBuilder(columns), txn.read, nil)
 }
 
-func fullTxn(t *testing.T, records ...string) *Txn {
+func fullTxn(t *testing.T, records ...string) readTxn {
 	t.Helper()
 	all := append([]string{recBegin}, records...)
 	return onlyTxn(t, feedAll(t, append(all, recCommit)...))
@@ -160,7 +163,7 @@ func TestSkippedTransactionsDeliverNothing(t *testing.T) {
 func TestDeliveriesSkipOperationsWithoutAHook(t *testing.T) {
 	b := testBuilder("")
 	b.hooks = map[string]modelhooks.TableHooksView{"posts": {modelhooks.EventAfterDelete: {Function: "unindex-post"}}}
-	ds := b.deliveries(fullTxn(t, recInsert, recDelete))
+	ds := deliveriesOf(t, b, fullTxn(t, recInsert, recDelete).read, nil)
 	if len(ds) != 1 || ds[0].Event != modelhooks.EventAfterDelete {
 		t.Fatalf("only the delete has a hook: %+v", ds)
 	}
@@ -187,27 +190,12 @@ func TestATableTheRequestPathAlreadyFiredIsNotDeliveredAgain(t *testing.T) {
 	b.hooks["other"] = modelhooks.TableHooksView{modelhooks.EventAfterChange: {Function: "other-fn"}}
 	b.shapes = func(string) (modelhooks.TableShape, bool) { return modelhooks.TableShape{}, true }
 	b.firedOnRequest = func(token string) (string, bool) { return "posts", token == "genuine" }
-	asm := newAssembler(b.handles)
-	feed := func(records ...string) *Txn {
-		var txn *Txn
-		for _, r := range records {
-			got, err := asm.feed([]byte(r))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if got != nil {
-				txn = got
-			}
-		}
-		return txn
-	}
-
-	ds := b.deliveries(feed(recBegin, actorWithRequestPath("genuine"), recInsert, recOther, recCommit))
+	ds := deliveriesOf(t, b, feedWith(t, b.handles, recBegin, actorWithRequestPath("genuine"), recInsert, recOther, recCommit), nil)
 	if len(ds) != 1 || decodeSent(t, ds[0]).Table != "other" {
 		t.Fatalf("posts fired on the request path; only the write to other is owed: %+v", ds)
 	}
 
-	ds = b.deliveries(feed(recBegin, actorWithRequestPath("forged"), recInsert, recCommit))
+	ds = deliveriesOf(t, b, feedWith(t, b.handles, recBegin, actorWithRequestPath("forged"), recInsert, recCommit), nil)
 	if len(ds) != 1 || decodeSent(t, ds[0]).Table != "posts" {
 		t.Fatalf("a token that does not verify must not suppress a delivery: %+v", ds)
 	}
@@ -229,19 +217,28 @@ func (f fakeRenderer) render(_ context.Context, _, _ string, rows []map[string]j
 
 func TestRenderingRewritesRowsAndOldAndKeepsDecodedValuesOnFailure(t *testing.T) {
 	b := testBuilder("")
-	p := b.plan(fullTxn(t, recUpdate))
-	p.render(context.Background(), fakeRenderer{}, func(string, error) { t.Fatal("unexpected render error") })
-	got := decodeSent(t, p.deliveries()[0])
+	got := decodeSent(t, deliveriesOf(t, b, fullTxn(t, recUpdate).read, fakeRenderer{})[0])
 	if string(got.Rows[0]["rendered"]) != "true" || string(got.Old[0]["rendered"]) != "true" {
 		t.Fatalf("rows and old should both be rendered: %+v", got)
 	}
+	got = decodeSent(t, deliveriesOf(t, b, fullTxn(t, recUpdate).read, fakeRenderer{fail: true})[0])
+	if string(got.Rows[0]["title"]) != `"b"` || string(got.Old[0]["title"]) != `"a"` {
+		t.Fatalf("a render failure keeps the decoded rows: %+v", got)
+	}
+}
 
-	p = b.plan(fullTxn(t, recUpdate))
-	var failures int
-	p.render(context.Background(), fakeRenderer{fail: true}, func(string, error) { failures++ })
-	got = decodeSent(t, p.deliveries()[0])
-	if failures == 0 || string(got.Rows[0]["title"]) != `"b"` {
-		t.Fatalf("a render failure keeps the decoded row and is reported: %d %+v", failures, got)
+// lostRenderer is a renderer whose database session has gone.
+type lostRenderer struct{}
+
+func (lostRenderer) render(context.Context, string, string, []map[string]json.RawMessage) ([]map[string]json.RawMessage, error) {
+	return nil, fmt.Errorf("%w: closed", errSessionLost)
+}
+
+func TestALostSessionStopsTheBatchRatherThanSendingDecodedRows(t *testing.T) {
+	out := newSpool()
+	defer out.close()
+	if _, err := testBuilder("").series(context.Background(), fullTxn(t, recUpdate).read, lostRenderer{}, out); !errors.Is(err, errSessionLost) {
+		t.Fatalf("got %v, want the lost session", err)
 	}
 }
 

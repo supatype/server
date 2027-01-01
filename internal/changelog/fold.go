@@ -41,18 +41,18 @@ func foldTxn(txn *Txn, rebuild map[string]proxy.TableSiteRebuild, schema string)
 		return FoldTxn{}, false
 	}
 	out := FoldTxn{CommitLSN: txn.CommitLSN, Tables: map[string]OpCounts{}}
-	for _, c := range txn.Changes {
+	for _, c := range txn.Sections {
 		if !watchedRebuild(rebuild, c.Schema, schema, c.Table) {
 			continue
 		}
 		counts := out.Tables[c.Table]
 		switch c.Op {
 		case "insert":
-			counts.Insert++
+			counts.Insert += c.Rows
 		case "update":
-			counts.Update++
+			counts.Update += c.Rows
 		case "delete":
-			counts.Delete++
+			counts.Delete += c.Rows
 		}
 		out.Tables[c.Table] = counts
 	}

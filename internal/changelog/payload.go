@@ -7,7 +7,8 @@ import (
 	"github.com/supatype/server/internal/modelhooks"
 )
 
-// Delivery is one hook call: every change of one operation on one table in one transaction.
+// Delivery is one hook call: changes of one operation on one table in one transaction, all of them or,
+// for a large save, one part of them.
 type Delivery struct {
 	Event    string
 	Function string
@@ -24,13 +25,15 @@ type Delivery struct {
 
 // payload is what the functions worker receives, per the build contract.
 type payload struct {
-	Table      string                       `json:"table"`
-	Operation  string                       `json:"operation"`
-	User       *modelhooks.Claims           `json:"user"`
-	RequestID  string                       `json:"requestId"`
-	DeliveryID string                       `json:"deliveryId"`
-	Rows       []map[string]json.RawMessage `json:"rows,omitempty"`
-	Old        []map[string]json.RawMessage `json:"old,omitempty"`
+	Table      string             `json:"table"`
+	Operation  string             `json:"operation"`
+	User       *modelhooks.Claims `json:"user"`
+	RequestID  string             `json:"requestId"`
+	DeliveryID string             `json:"deliveryId"`
+	SaveID     string             `json:"saveId"`
+	Part       part               `json:"part"`
+	Rows       json.RawMessage    `json:"rows,omitempty"`
+	Old        json.RawMessage    `json:"old,omitempty"`
 }
 
 // builder turns a transaction into the deliveries it owes.
@@ -66,44 +69,38 @@ func hasAfterHook(view modelhooks.TableHooksView) bool {
 	return view[modelhooks.EventAfterChange].Function != "" || view[modelhooks.EventAfterDelete].Function != ""
 }
 
-// group is the changes of one operation on one table in one transaction, which is one hook call.
+// group is the changes of one operation on one table in one transaction, which is one hook call, or
+// several in order when there are too many rows for one.
 type group struct {
 	schema, table, op, event string
 	cfg                      modelhooks.HookConfigEntry
 	shape                    modelhooks.TableShape
-	// rows and old are aligned by index: old[i] is the row rows[i] replaced.
-	rows, old []map[string]json.RawMessage
+	// section is which of the transaction's sections holds the changes.
+	section int
 }
 
-// plan is what a committed transaction owes, before its values are rendered.
+// plan is what a committed transaction owes, before its rows are read back.
 type plan struct {
-	commitLSN string
-	who       identity
-	groups    []*group
+	who    identity
+	groups []*group
 }
 
-// plan groups a transaction's changes by table and operation, in the order each first appears.
+// plan is a group for each of a transaction's sections that a hook wants, in the order each first
+// appears.
 func (b builder) plan(txn *Txn) plan {
-	p := plan{commitLSN: txn.CommitLSN}
-	if txn.Skipped() || len(txn.Changes) == 0 {
+	var p plan
+	if txn.Skipped() || len(txn.Sections) == 0 {
 		return p
 	}
 	p.who = b.identity(txn.Actor)
 	skipTable := b.requestPathTable(txn.Actor)
-	index := map[string]*group{}
-	for _, c := range txn.Changes {
-		if c.Table == skipTable {
+	for i, s := range txn.Sections {
+		if s.Table == skipTable {
 			continue
 		}
-		g := index[c.Table+"\x00"+c.Op]
-		if g == nil {
-			if g = b.newGroup(c); g == nil {
-				continue
-			}
-			index[c.Table+"\x00"+c.Op] = g
+		if g := b.newGroup(i, s); g != nil {
 			p.groups = append(p.groups, g)
 		}
-		g.add(c)
 	}
 	return p
 }
@@ -122,116 +119,19 @@ func (b builder) requestPathTable(actor *Actor) string {
 	return table
 }
 
-func (b builder) newGroup(c Change) *group {
-	event := eventFor(c.Op)
-	cfg := b.hooks[c.Table][event]
-	shape, known := b.shapes(c.Table)
-	if cfg.Function == "" || !known || c.Schema != b.schema {
+func (b builder) newGroup(section int, s Section) *group {
+	event := eventFor(s.Op)
+	cfg := b.hooks[s.Table][event]
+	shape, known := b.shapes(s.Table)
+	if cfg.Function == "" || !known || s.Schema != b.schema {
 		return nil
 	}
-	return &group{schema: c.Schema, table: c.Table, op: c.Op, event: event, cfg: cfg, shape: shape}
-}
-
-func (g *group) add(c Change) {
-	if c.Row != nil {
-		g.rows = append(g.rows, c.Row)
-	}
-	if c.Op != "insert" {
-		g.old = append(g.old, oldRow(c))
-	}
+	return &group{schema: s.Schema, table: s.Table, op: s.Op, event: event, cfg: cfg, shape: shape, section: section}
 }
 
 // renderer turns decoded rows into the JSON PostgREST would return for them.
 type renderer interface {
 	render(ctx context.Context, schema, table string, rows []map[string]json.RawMessage) ([]map[string]json.RawMessage, error)
-}
-
-// render rewrites every group's rows through r. A group that cannot be rendered, say its table was
-// dropped since the change, keeps the values as decoded rather than losing its delivery.
-func (p plan) render(ctx context.Context, r renderer, onError func(table string, err error)) {
-	for _, g := range p.groups {
-		if rows, err := renderAll(ctx, r, g, g.rows); err == nil {
-			g.rows = rows
-		} else {
-			onError(g.table, err)
-		}
-		if old, err := renderAll(ctx, r, g, g.old); err == nil {
-			g.old = old
-		} else {
-			onError(g.table, err)
-		}
-	}
-}
-
-func renderAll(ctx context.Context, r renderer, g *group, rows []map[string]json.RawMessage) ([]map[string]json.RawMessage, error) {
-	if len(rows) == 0 {
-		return rows, nil
-	}
-	return r.render(ctx, g.schema, g.table, rows)
-}
-
-// deliveries encodes the plan's groups as hook calls.
-func (p plan) deliveries() []Delivery {
-	out := make([]Delivery, 0, len(p.groups))
-	for _, g := range p.groups {
-		if d, ok := p.encode(g); ok {
-			out = append(out, d)
-		}
-	}
-	return out
-}
-
-func (p plan) encode(g *group) (Delivery, bool) {
-	// deliveryId names one call: commit LSN, table and operation. A transaction has one call per
-	// table and operation, so the id is unique, and stable on redelivery.
-	id := p.commitLSN + ":" + g.schema + "." + g.table + ":" + g.op
-	body, err := json.Marshal(payload{
-		Table: g.table, Operation: g.op, User: p.who.user, RequestID: p.who.requestID, DeliveryID: id,
-		Rows: g.shape.StripAll(g.event, g.rows), Old: g.shape.StripAll(g.event, g.old),
-	})
-	if err != nil {
-		// Built from rows already encoded as JSON, so this cannot fail. Skipping beats sending a
-		// hook half a payload.
-		return Delivery{}, false
-	}
-	return Delivery{
-		Event:      g.event,
-		Function:   g.cfg.Function,
-		View:       modelhooks.HookConfigView{TimeoutMs: g.cfg.TimeoutMs, OnUnavailable: g.cfg.OnUnavailable},
-		Depth:      p.who.depth + 1,
-		DeliveryID: id,
-		Body:       body,
-		Schema:     g.schema, Table: g.table, Operation: g.op,
-		RowKeys: g.rowKeys(),
-	}, true
-}
-
-// rowKeys is the primary key of the first rows of the group, as a JSON array. A delete has only its
-// old rows to name.
-func (g *group) rowKeys() json.RawMessage {
-	rows := g.rows
-	if len(rows) == 0 {
-		rows = g.old
-	}
-	n := min(len(rows), maxRowKeys)
-	keys := make([]map[string]json.RawMessage, 0, n)
-	for _, r := range rows[:n] {
-		key := make(map[string]json.RawMessage, len(g.shape.PrimaryKey))
-		for _, col := range g.shape.PrimaryKey {
-			if v, ok := r[col]; ok {
-				key[col] = v
-			}
-		}
-		keys = append(keys, key)
-	}
-	// The values are decoded JSON, which always marshals; newDeadLetter turns an empty result into [].
-	out, _ := json.Marshal(keys)
-	return out
-}
-
-// deliveries is plan, unrendered, then encoded. Used where values need no rendering.
-func (b builder) deliveries(txn *Txn) []Delivery {
-	return b.plan(txn).deliveries()
 }
 
 // identity is who a transaction's deliveries say made the write.
@@ -264,13 +164,18 @@ func oldRow(c Change) map[string]json.RawMessage {
 	if c.Old != nil {
 		return c.Old
 	}
-	key := make(map[string]json.RawMessage, len(c.Key))
-	for _, name := range c.Key {
-		if v, ok := c.Row[name]; ok {
-			key[name] = v
+	return pick(c.Row, c.Key)
+}
+
+// pick is the named columns of a row, leaving out any it does not carry.
+func pick(row map[string]json.RawMessage, columns []string) map[string]json.RawMessage {
+	out := make(map[string]json.RawMessage, len(columns))
+	for _, name := range columns {
+		if v, ok := row[name]; ok {
+			out[name] = v
 		}
 	}
-	return key
+	return out
 }
 
 func eventFor(op string) string {

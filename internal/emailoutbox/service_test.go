@@ -543,3 +543,37 @@ func TestRunSendsUntilItIsStopped(t *testing.T) {
 	assert.Len(t, r.account.sent, 1)
 	New(Deps{}).Run(context.Background()) // No leader to ask, so it returns.
 }
+
+func TestAnEmailWhoseEndCannotBeWrittenIsStillBeingSent(t *testing.T) {
+	r := newRig(t)
+	r.create("bookings", ada)
+	_, err := r.pool.Exec(context.Background(), "alter table email.delivery_attempts rename to gone")
+	require.NoError(t, err)
+	assert.ErrorContains(t, r.svc.Step(context.Background()), "record the attempt")
+	e := r.only()
+	assert.Equal(t, StatusSending, e.Status, "its end and its attempt are written together or not at all")
+	_, err = r.svc.Get(context.Background(), e.ID)
+	assert.ErrorContains(t, err, "attempts")
+}
+
+// A failure must never read as "none", which would let an email past a limit.
+func TestEveryReadAndWriteSaysThatTheDatabaseIsGone(t *testing.T) {
+	r := newRig(t)
+	r.create("bookings", ada)
+	e, st, ctx := r.only(), store{r.pool}, context.Background()
+	r.pool.Close()
+	for doing, call := range map[string]func() error{
+		"claim":                func() error { return st.claim(ctx, &e, r.now) },
+		"keep the drawn email": func() error { return st.keep(ctx, &e) },
+		"read the drawn email": func() error { return st.written(ctx, &e) },
+		"wait":                 func() error { return st.wait(ctx, "full") },
+		"read the hour":        func() error { _, err := st.nthNewestSent(ctx, r.now, 1); return err },
+		"list":                 func() error { _, err := st.due(ctx, r.now, 1, false); return err },
+		"count":                func() error { _, err := st.usedBy(ctx, r.now, e.Name, "ada@mail.test"); return err },
+		"prune":                func() error { return st.prune(ctx, r.now) },
+	} {
+		assert.ErrorContains(t, call(), "emailoutbox: "+doing+": ")
+	}
+	_, err := r.svc.Hour(ctx)
+	assert.ErrorContains(t, err, "emailoutbox: count: ")
+}

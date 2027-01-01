@@ -24,23 +24,17 @@ const (
 
 func hookedPosts(schema, table string) bool { return schema == "public" && table == "posts" }
 
-func feedAll(t *testing.T, records ...string) []*Txn {
+func feedAll(t *testing.T, records ...string) []readTxn {
 	t.Helper()
-	asm := newAssembler(hookedPosts)
-	var done []*Txn
-	for _, r := range records {
-		txn, err := asm.feed([]byte(r))
-		if err != nil {
-			t.Fatalf("feed %s: %v", r, err)
-		}
-		if txn != nil {
-			done = append(done, txn)
-		}
+	read := feedWith(t, hookedPosts, records...)
+	out := make([]readTxn, len(read.txns))
+	for i, txn := range read.txns {
+		out[i] = readTxn{Txn: txn, read: read}
 	}
-	return done
+	return out
 }
 
-func onlyTxn(t *testing.T, txns []*Txn) *Txn {
+func onlyTxn(t *testing.T, txns []readTxn) readTxn {
 	t.Helper()
 	if len(txns) != 1 {
 		t.Fatalf("want one transaction, got %d", len(txns))
@@ -50,10 +44,10 @@ func onlyTxn(t *testing.T, txns []*Txn) *Txn {
 
 func TestAssemblerKeepsOnlyHookedTables(t *testing.T) {
 	txn := onlyTxn(t, feedAll(t, recBegin, recActor, recInsert, recOther, recUpdate, recDelete, recCommit))
-	if len(txn.Changes) != 3 {
-		t.Fatalf("want insert, update, delete on posts; got %d changes", len(txn.Changes))
+	if len(txn.changes(t)) != 3 {
+		t.Fatalf("want insert, update, delete on posts; got %d changes", len(txn.changes(t)))
 	}
-	for _, c := range txn.Changes {
+	for _, c := range txn.changes(t) {
 		if c.Table != "posts" {
 			t.Fatalf("unhooked table kept: %s", c.Table)
 		}
@@ -65,7 +59,7 @@ func TestAssemblerKeepsOnlyHookedTables(t *testing.T) {
 
 func TestAssemblerReadsRowsAndOldRows(t *testing.T) {
 	txn := onlyTxn(t, feedAll(t, recBegin, recInsert, recUpdate, recDelete, recCommit))
-	ins, upd, del := txn.Changes[0], txn.Changes[1], txn.Changes[2]
+	ins, upd, del := txn.changes(t)[0], txn.changes(t)[1], txn.changes(t)[2]
 
 	if ins.Op != "insert" || string(ins.Row["title"]) != `"a"` || ins.Old != nil {
 		t.Fatalf("insert: %+v", ins)
@@ -119,7 +113,7 @@ func TestAssemblerIgnoresNonTransactionalMarkers(t *testing.T) {
 
 func TestAssemblerEmbedsJSONColumnsAndKeepsNumbersExact(t *testing.T) {
 	txn := onlyTxn(t, feedAll(t, recBegin, recJSONColumn, recCommit))
-	r := txn.Changes[0].Row
+	r := txn.changes(t)[0].Row
 	if string(r["id"]) != "9007199254740993" {
 		t.Fatalf("bigint lost precision: %s", r["id"])
 	}
@@ -133,7 +127,7 @@ func TestAssemblerEmbedsJSONColumnsAndKeepsNumbersExact(t *testing.T) {
 }
 
 func TestAssemblerRejectsAChangeOutsideATransaction(t *testing.T) {
-	asm := newAssembler(hookedPosts)
+	asm := newAssembler(hookedPosts, newSpool())
 	if _, err := asm.feed([]byte(recInsert)); err == nil {
 		t.Fatal("a change with no begin is a stream we have lost track of, and must be an error")
 	}
@@ -142,7 +136,7 @@ func TestAssemblerRejectsAChangeOutsideATransaction(t *testing.T) {
 func TestAssemblerRestoresTheByteaPrefix(t *testing.T) {
 	rec := `{"action":"I","lsn":"0/1","schema":"public","table":"posts","columns":[{"name":"id","type":"integer","value":1},{"name":"by","type":"bytea","value":"deadbeef"}],"pk":[{"name":"id","type":"integer"}]}`
 	txn := onlyTxn(t, feedAll(t, recBegin, rec, recCommit))
-	if got := string(txn.Changes[0].Row["by"]); got != `"\\xdeadbeef"` {
+	if got := string(txn.changes(t)[0].Row["by"]); got != `"\\xdeadbeef"` {
 		t.Fatalf("bytea should read back as the same bytes, got %s", got)
 	}
 }

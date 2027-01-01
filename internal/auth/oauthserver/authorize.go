@@ -514,14 +514,7 @@ func (s *Server) validateRemainingAuthorizeParams(params *AuthorizeParams) error
 	}
 
 	// PKCE validation
-	if err := s.validatePKCEParams(params.CodeChallengeMethod, params.CodeChallenge); err != nil {
-		return err
-	}
-	if err := checkResourcePKCE(params.Resource, params.CodeChallengeMethod); err != nil {
-		return err
-	}
-
-	return nil
+	return s.validatePKCEParams(params.CodeChallengeMethod, params.CodeChallenge)
 }
 
 func (s *Server) validatePKCEParams(codeChallengeMethod, codeChallenge string) error {
@@ -532,8 +525,8 @@ func (s *Server) validatePKCEParams(codeChallengeMethod, codeChallenge string) e
 	}
 
 	// Validate code challenge method (case-insensitive)
-	if strings.ToLower(codeChallengeMethod) != "s256" && strings.ToLower(codeChallengeMethod) != "plain" {
-		return errors.New("code_challenge_method must be 'S256' or 'plain'")
+	if !strings.EqualFold(codeChallengeMethod, "s256") {
+		return errors.New("code_challenge_method must be 'S256'")
 	}
 
 	// Validate code challenge format and length (per OAuth2 spec)

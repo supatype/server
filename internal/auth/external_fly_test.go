@@ -73,8 +73,6 @@ func (ts *ExternalTestSuite) TestSignupExternalFly_PKCE() {
 	tokenCount, userCount := 0, 0
 	code := "authcode"
 
-	// for the plain challenge method, the code verifier == code challenge
-	// code challenge has to be between 43 - 128 chars for the plain challenge method
 	codeVerifier := "testtesttesttesttesttesttesttesttesttesttesttesttesttest"
 
 	email := "fly@example.com"
@@ -93,13 +91,8 @@ func (ts *ExternalTestSuite) TestSignupExternalFly_PKCE() {
 
 	for _, c := range cases {
 		ts.Run(c.desc, func() {
-			var codeChallenge string
-			if c.codeChallengeMethod == "s256" {
-				hashedCodeVerifier := sha256.Sum256([]byte(codeVerifier))
-				codeChallenge = base64.RawURLEncoding.EncodeToString(hashedCodeVerifier[:])
-			} else {
-				codeChallenge = codeVerifier
-			}
+			hashedCodeVerifier := sha256.Sum256([]byte(codeVerifier))
+			codeChallenge := base64.RawURLEncoding.EncodeToString(hashedCodeVerifier[:])
 			// Check for valid auth code returned
 			u := performPKCEAuthorization(ts, "fly", code, codeChallenge, c.codeChallengeMethod)
 			m, err := url.ParseQuery(u.RawQuery)

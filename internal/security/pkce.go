@@ -21,10 +21,6 @@ func VerifyPKCEChallenge(codeChallenge, codeChallengeMethod, codeVerifier string
 		if subtle.ConstantTimeCompare([]byte(codeChallenge), []byte(encodedCodeVerifier)) != 1 {
 			return errors.New(PKCEInvalidCodeChallengeError)
 		}
-	case "plain":
-		if subtle.ConstantTimeCompare([]byte(codeChallenge), []byte(codeVerifier)) != 1 {
-			return errors.New(PKCEInvalidCodeChallengeError)
-		}
 	default:
 		return errors.New(PKCEInvalidCodeMethodError)
 	}

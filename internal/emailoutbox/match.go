@@ -35,7 +35,8 @@ func seedsFor(emails proxy.Emails, txns []changelog.WebhookTxn) []seed {
 				}
 				s := newSeed(declared[name], change, after)
 				s.name = name
-				s.eventID = fmt.Sprintf("%s:%s.%s:%d:%s", txn.CommitLSN, change.Schema, change.Table, i, name)
+				// Numbered within the transaction: a large one comes in several parts.
+				s.eventID = fmt.Sprintf("%s:%s.%s:%d:%s", txn.CommitLSN, change.Schema, change.Table, txn.First+i, name)
 				out = append(out, s)
 			}
 		}

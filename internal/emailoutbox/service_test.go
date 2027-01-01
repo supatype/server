@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/supatype/server/internal/changelog"
 	"github.com/supatype/server/internal/emaildesigns"
 	"github.com/supatype/server/internal/mailsend"
 	"github.com/supatype/server/internal/outbound"
@@ -141,6 +142,16 @@ func TestWhatCannotBeSentFailsWithItsReason(t *testing.T) {
 			assert.Equal(t, c.reason, *e.Reason)
 		})
 	}
+}
+
+func TestALargeSaveHandedOverInPartsQueuesEveryEmail(t *testing.T) {
+	r := newRig(t)
+	part := r.txn("orders", `{"id":1}`)
+	next := []changelog.WebhookTxn{{CommitLSN: part[0].CommitLSN, First: 1, Changes: part[0].Changes}}
+	for _, txns := range [][]changelog.WebhookTxn{part, next, part, next} {
+		require.NoError(t, r.svc.Fold(context.Background(), txns))
+	}
+	assert.Len(t, r.emails(), 2, "one for each change, and none for the parts read again")
 }
 
 func TestAnEmailTakenOutOfTheSchemaIsNotSent(t *testing.T) {

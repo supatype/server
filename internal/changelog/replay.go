@@ -3,6 +3,7 @@ package changelog
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/supatype/server/internal/modelhooks"
 )
@@ -28,9 +29,13 @@ type ReplayResult struct {
 // ReplayReport is what a replay did.
 type ReplayReport struct {
 	Results []ReplayResult `json:"results"`
-	// More is true when further dead letters matched than one replay runs. Run it again.
+	// More is true when dead letters matched that this replay did not get to. Run it again.
 	More bool `json:"more"`
 }
+
+// replayBudget is how long one replay goes on starting calls. A gateway in front commonly gives up on
+// a request after a minute, and the caller would then never see the report.
+const replayBudget = 45 * time.Second
 
 // DeadLetters lists, replays and discards dead letters.
 type DeadLetters struct {
@@ -40,11 +45,13 @@ type DeadLetters struct {
 	// hooks returns the manifest's hooks as they are configured now. A hook replayed because it was
 	// too slow should get the longer limit that was set since. May be nil.
 	hooks func() map[string]modelhooks.TableHooksView
+	// budget is replayBudget. A test shortens it.
+	budget time.Duration
 }
 
 // NewDeadLetters builds the service. hooks may be nil.
 func NewDeadLetters(store DeadLetterStore, call caller, resolve func(string) (string, error), hooks func() map[string]modelhooks.TableHooksView) *DeadLetters {
-	return &DeadLetters{store: store, call: call, resolve: resolve, hooks: hooks}
+	return &DeadLetters{store: store, call: call, resolve: resolve, hooks: hooks, budget: replayBudget}
 }
 
 // List returns one page of dead letters, oldest first, without payloads. The filter's limit is read
@@ -64,7 +71,8 @@ func (d *DeadLetters) Discard(ctx context.Context, sel Selector) (int64, error) 
 
 // Replay calls the hook again for each selected dead letter, one attempt each, with the delivery id
 // it first had. A dead letter whose hook answers is removed; one whose hook does not stays and has
-// the attempt counted. At most MaxReplayBatch run. An error means the context ended or the store
+// the attempt counted. At most MaxReplayBatch run, and none starts once the budget is spent. An error
+// means the context ended or the store
 // failed, and the report holds what was done before it.
 func (d *DeadLetters) Replay(ctx context.Context, sel Selector) (ReplayReport, error) {
 	report := ReplayReport{Results: []ReplayResult{}}
@@ -82,9 +90,14 @@ func (d *DeadLetters) Replay(ctx context.Context, sel Selector) (ReplayReport, e
 	if d.hooks != nil {
 		hooks = d.hooks()
 	}
+	started := time.Now()
 	for _, l := range letters {
 		if err := ctx.Err(); err != nil {
 			return report, err
+		}
+		if time.Since(started) >= d.budget {
+			report.More = true
+			break
 		}
 		report.Results = append(report.Results, d.replayOne(ctx, l, hooks))
 	}

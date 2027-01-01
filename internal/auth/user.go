@@ -31,6 +31,10 @@ type UserUpdateParams struct {
 func (a *API) validateUserUpdateParams(ctx context.Context, p *UserUpdateParams) error {
 	config := a.config
 
+	if err := checkCodeChallengeMethod(p.CodeChallengeMethod); err != nil {
+		return err
+	}
+
 	var err error
 	if p.Email != "" {
 		p.Email, err = a.validateEmail(p.Email)

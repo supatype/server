@@ -2,6 +2,7 @@ package oauthserver
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/supatype/server/internal/auth/models"
@@ -61,19 +62,6 @@ func checkResource(resource, userAud string, cfg *conf.OAuthServerConfiguration)
 	return checkResourceAllowed(resource, cfg.AllowedResources)
 }
 
-// checkResourcePKCE requires S256 when a resource is requested. A token bound to a resource is
-// accepted by a third party server, so the code behind it must not be exchangeable by anyone who
-// saw a plain challenge. Requests without a resource may still use plain.
-func checkResourcePKCE(resource, codeChallengeMethod string) error {
-	if resource == "" {
-		return nil
-	}
-	if !strings.EqualFold(codeChallengeMethod, "s256") {
-		return &authorizeError{code: oAuth2ErrorInvalidRequest, message: "code_challenge_method must be 'S256' when resource is requested"}
-	}
-	return nil
-}
-
 // checkOpenIDSigning refuses the openid scope when the project signs with a shared secret. An ID
 // token needs an asymmetric key, so the request would otherwise succeed up to the consent screen and
 // fail with a 500 at the token exchange. A signing key that cannot be read is refused the same way.
@@ -89,4 +77,25 @@ func checkOpenIDSigning(scope string, jwtConfig *conf.JWTConfiguration) error {
 		code:    oAuth2ErrorInvalidScope,
 		message: "the openid scope is not available: this project signs tokens with a shared secret (HS256), and ID tokens need an asymmetric signing key",
 	}
+}
+
+// GrantableMCPScopes are the MCP scopes authorize can grant on a server with this configuration: a
+// resource with a scope policy grants what the policy lists, and an app MCP resource without one
+// grants read and write. With no allow-list any app MCP resource of the project is accepted.
+func GrantableMCPScopes(cfg *conf.OAuthServerConfiguration) []string {
+	appScopes := []string{models.ScopeMCPRead, models.ScopeMCPWrite}
+	if len(cfg.AllowedResources) == 0 {
+		return appScopes
+	}
+	var granted []string
+	for _, resource := range cfg.AllowedResources {
+		resource = strings.TrimSpace(resource)
+		if p, ok := scopePolicyFor(cfg.ResourceScopes, resource); ok {
+			granted = append(granted, p.base...)
+		} else if isAppMCPResource(resource) {
+			granted = append(granted, appScopes...)
+		}
+	}
+	all := []string{models.ScopeMCPRead, models.ScopeMCPWrite, models.ScopeMCPDeploy}
+	return slices.DeleteFunc(all, func(scope string) bool { return !models.HasScope(granted, scope) })
 }

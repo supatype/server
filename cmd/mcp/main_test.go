@@ -25,6 +25,8 @@ func TestEachSurfaceGetsItsOwnPathsAndMetadata(t *testing.T) {
 		"/.well-known/oauth-protected-resource": "studio",
 		"/.well-known/oauth-protected-resource/mcp":    "studio",
 		"/.well-known/oauth-protected-resource/mcp/v1": "app",
+		// A client may write the address with a trailing slash.
+		"/.well-known/oauth-protected-resource/mcp/v1/": "app",
 		"/health": "studio",
 	}
 	for path, surface := range want {

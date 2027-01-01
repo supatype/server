@@ -375,7 +375,7 @@ func (s *Service) Fold(ctx context.Context, txns []changelog.WebhookTxn) error {
 					continue
 				}
 				id := uuid.Must(uuid.NewV4()).String()
-				eventID := fmt.Sprintf("%s:%s.%s:%s:%d:%s", txn.CommitLSN, change.Schema, change.Table, change.Op, i, name)
+				eventID := fmt.Sprintf("%s:%s.%s:%s:%d:%s", txn.CommitLSN, change.Schema, change.Table, change.Op, txn.First+i, name)
 				fields := map[string]any{
 					"id": id, "delivery_id": id, "event": event, "model": decl.Model,
 					"table": change.Table, "webhook": name, "object": "webhook_delivery",

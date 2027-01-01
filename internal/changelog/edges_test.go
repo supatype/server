@@ -65,17 +65,6 @@ func TestHandlesOnlyHookedTablesInTheSchema(t *testing.T) {
 	}
 }
 
-func TestAGroupThatCannotBeEncodedIsSkipped(t *testing.T) {
-	p := plan{commitLSN: "0/1", groups: []*group{{
-		schema: "public", table: "posts", op: "insert", event: modelhooks.EventAfterChange,
-		cfg:  modelhooks.HookConfigEntry{Function: "f"},
-		rows: []map[string]json.RawMessage{{"id": json.RawMessage("{not json")}},
-	}}}
-	if ds := p.deliveries(); len(ds) != 0 {
-		t.Fatalf("half a payload must not be sent: %+v", ds)
-	}
-}
-
 func TestAnUpdateWithoutAnOldRowReportsItsKey(t *testing.T) {
 	keyOnly := `{"action":"U","lsn":"0/2","schema":"public","table":"posts","columns":[{"name":"id","type":"integer","value":1},{"name":"title","type":"text","value":"b"}],"pk":[{"name":"id","type":"integer"}]}`
 	p := decodeSent(t, build(t, fullTxn(t, keyOnly), "")[0])
@@ -93,7 +82,7 @@ func TestUnsupportedErrorNamesTheReasonAndWrapsTheCause(t *testing.T) {
 }
 
 func TestAssemblerEdges(t *testing.T) {
-	asm := newAssembler(hookedPosts)
+	asm := newAssembler(hookedPosts, newSpool())
 	if _, err := asm.feed([]byte("not json")); err == nil {
 		t.Fatal("an unreadable row is an error")
 	}
@@ -107,8 +96,8 @@ func TestAssemblerEdges(t *testing.T) {
 	truncate := `{"action":"T","lsn":"0/3","schema":"public","table":"posts"}`
 	garbled := `{"action":"M","lsn":"0/4","transactional":true,"prefix":"supatype.actor","content":"not json"}`
 	txn := onlyTxn(t, feedAll(t, recBegin, garbled, recSkip, truncate, recInsert, recCommit))
-	if len(txn.Changes) != 1 {
-		t.Fatalf("a truncate is not a row change: %+v", txn.Changes)
+	if len(txn.Sections) != 1 || txn.Sections[0].Rows != 1 {
+		t.Fatalf("a truncate is not a row change: %+v", txn.Sections)
 	}
 	if txn.Actor != nil || txn.Skipped() {
 		t.Fatalf("a garbled first actor still counts as an actor, so the skip loses: %+v", txn)
@@ -159,7 +148,7 @@ func TestSendAllStopsQueuingWhenTheContextEnds(t *testing.T) {
 	s := testSender(c, 1)
 	ctx, cancel := context.WithCancel(context.Background())
 	go func() { <-c.started; cancel() }()
-	if err := s.sendAll(ctx, []Delivery{{Function: "a"}, {Function: "b"}}); !errors.Is(err, context.Canceled) {
+	if err := s.sendAll(ctx, singles(Delivery{Function: "a"}, Delivery{Function: "b"})); !errors.Is(err, context.Canceled) {
 		t.Fatalf("a delivery still waiting for a worker when shutdown comes must be reported, got %v", err)
 	}
 }

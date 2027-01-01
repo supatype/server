@@ -215,6 +215,7 @@ func ViewsFromManifest(hooks map[string]proxy.TableHooks) map[string]TableHooksV
 				Function:      cfg.Function,
 				TimeoutMs:     cfg.TimeoutMs,
 				OnUnavailable: cfg.OnUnavailable,
+				RowsPerCall:   cfg.RowsPerCall,
 			}
 		}
 		views[table] = view

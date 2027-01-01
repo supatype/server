@@ -181,6 +181,7 @@ func combine(studio, app http.Handler) http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle(appmcp.Path, app)
 	mux.Handle(appmcp.MetadataPath, app)
+	mux.Handle(appmcp.MetadataPath+"/{$}", app)
 	mux.Handle("/", studio)
 	return mcpserver.CORS(mux)
 }

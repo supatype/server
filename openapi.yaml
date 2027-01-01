@@ -349,11 +349,10 @@ paths:
             format: uri
         - name: code_challenge_method
           in: query
-          description: (Optional) Method used to encrypt the verifier. Can be `plain` (no transformation) or `s256` (where SHA-256 is used). It is always recommended that `s256` is used.
+          description: (Optional) Method used to derive the challenge from the verifier. Only `s256` (SHA-256) is accepted.
           schema:
             type: string
             enum:
-              - plain
               - s256
       responses:
         302:
@@ -414,7 +413,6 @@ paths:
                 code_challenge_method:
                   type: string
                   enum:
-                    - plain
                     - s256
                 supatype_meta_security:
                   $ref: "#/components/schemas/MetaSecurity"
@@ -458,7 +456,6 @@ paths:
                 code_challenge_method:
                   type: string
                   enum:
-                    - plain
                     - s256
                 supatype_meta_security:
                   $ref: "#/components/schemas/MetaSecurity"
@@ -610,7 +607,6 @@ paths:
                   type: string
                   enum:
                     - s256
-                    - plain
                 code_challenge:
                   type: string
                 supatype_meta_security:
@@ -729,11 +725,10 @@ paths:
             format: uri
         - name: code_challenge_method
           in: query
-          description: (Optional) Method used to encrypt the verifier. Can be `plain` (no transformation) or `s256` (where SHA-256 is used). It is always recommended that `s256` is used.
+          description: (Optional) Method used to derive the challenge from the verifier. Only `s256` (SHA-256) is accepted.
           schema:
             type: string
             enum:
-              - plain
               - s256
       responses:
         302:
@@ -1352,7 +1347,6 @@ paths:
                 code_challenge_method:
                   type: string
                   enum:
-                    - plain
                     - s256
                 studio:
                   type: boolean

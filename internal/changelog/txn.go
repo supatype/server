@@ -35,14 +35,29 @@ type Change struct {
 	Key []string
 }
 
+// Section is the changes of one operation on one table in one transaction. The rows are in the
+// batch's spool, and only how many there are is here.
+type Section struct {
+	Schema string
+	Table  string
+	// Op is insert, update or delete.
+	Op string
+	// Key names the primary key columns, as wal2json reported them.
+	Key  []string
+	Rows int
+}
+
 // Txn is one committed transaction, reduced to what the hooks need.
 type Txn struct {
 	// CommitLSN is the transaction's commit position, which names its deliveries.
 	CommitLSN string
 	// EndLSN is where the slot may move once this transaction is handled.
-	EndLSN  string
-	Actor   *Actor
-	Changes []Change
+	EndLSN string
+	Actor  *Actor
+	// Sections are in the order each first appears. A change's tag in the spool is its section's index.
+	Sections []Section
+	// from and to are where the transaction's changes start and end in the spool.
+	from, to int64
 
 	actorSeen bool
 	skipSeen  bool
@@ -57,14 +72,15 @@ func (t *Txn) Skipped() bool {
 	return t.skipSeen && !t.actorSeen
 }
 
-// assembler groups wal2json rows into transactions.
+// assembler groups wal2json rows into transactions, writing the row changes to a spool.
 type assembler struct {
-	wants func(schema, table string) bool
-	open  *Txn
+	wants   func(schema, table string) bool
+	changes *spool
+	open    *Txn
 }
 
-func newAssembler(wants func(schema, table string) bool) *assembler {
-	return &assembler{wants: wants}
+func newAssembler(wants func(schema, table string) bool, changes *spool) *assembler {
+	return &assembler{wants: wants, changes: changes}
 }
 
 // feed takes one row and returns the transaction it completes, if it is a commit.
@@ -75,7 +91,7 @@ func (a *assembler) feed(data []byte) (*Txn, error) {
 	}
 	switch rec.Action {
 	case "B":
-		a.open = &Txn{CommitLSN: rec.LSN, EndLSN: rec.NextLSN}
+		a.open = &Txn{CommitLSN: rec.LSN, EndLSN: rec.NextLSN, from: a.changes.size}
 		return nil, nil
 	case "C":
 		return a.commit(rec)
@@ -94,6 +110,7 @@ func (a *assembler) commit(rec record) (*Txn, error) {
 	}
 	txn := a.open
 	a.open = nil
+	txn.to = a.changes.size
 	if rec.LSN != "" {
 		txn.CommitLSN = rec.LSN
 	}
@@ -143,13 +160,30 @@ func (a *assembler) change(rec record) error {
 	if !a.wants(rec.Schema, rec.Table) {
 		return nil
 	}
-	c := Change{Schema: rec.Schema, Table: rec.Table, Op: operations[rec.Action], Key: keyNames(rec.PK)}
+	var c storedChange
 	if rec.Action != "D" {
 		c.Row = rowOf(rec.Columns)
 	}
 	if rec.Action != "I" {
 		c.Old = rowOf(rec.Identity)
 	}
-	a.open.Changes = append(a.open.Changes, c)
-	return nil
+	stored, err := json.Marshal(c)
+	if err != nil {
+		return fmt.Errorf("holding %s on %s.%s: %w", rec.Action, rec.Schema, rec.Table, err)
+	}
+	return a.changes.add(a.open.count(rec), stored)
+}
+
+// count adds a change to its section, making the section when it is the first, and returns the
+// section's index.
+func (t *Txn) count(rec record) int {
+	op := operations[rec.Action]
+	for i := range t.Sections {
+		if s := &t.Sections[i]; s.Table == rec.Table && s.Op == op && s.Schema == rec.Schema {
+			s.Rows++
+			return i
+		}
+	}
+	t.Sections = append(t.Sections, Section{Schema: rec.Schema, Table: rec.Table, Op: op, Key: keyNames(rec.PK), Rows: 1})
+	return len(t.Sections) - 1
 }

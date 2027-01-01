@@ -99,7 +99,7 @@ const (
 	// hand outside a push be noticed.
 	fingerprintSQL = `SELECT md5(
 	    (SELECT coalesce(string_agg(p.oid::text || ':' || p.polrelid::text || ':' || p.polname || ':'
-	                    || p.polcmd || ':' || p.polpermissive::text || ':' || p.polroles::text || ':'
+	                    || p.polcmd::text || ':' || p.polpermissive::text || ':' || p.polroles::text || ':'
 	                    || coalesce(pg_get_expr(p.polqual, p.polrelid), '') || ':'
 	                    || coalesce(pg_get_expr(p.polwithcheck, p.polrelid), ''), ',' ORDER BY p.oid), '')
 	       FROM pg_policy p)

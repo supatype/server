@@ -8,17 +8,21 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 // The catalogue queries are checked against a real Postgres: what pg_depend records for a policy is not
-// something a fake can be trusted to agree with. Skipped unless SUPATYPE_TEST_ROWCACHE_DSN names a
-// throwaway database.
+// something a fake can be trusted to agree with. They need a superuser on a throwaway database:
+// SUPATYPE_TEST_ROWCACHE_DSN, or SUPATYPE_SECSQL_DSN, which CI sets, so they run on every pull request.
 func livePool(t *testing.T) *pgxpool.Pool {
 	t.Helper()
 	dsn := os.Getenv("SUPATYPE_TEST_ROWCACHE_DSN")
 	if dsn == "" {
-		t.Skip("SUPATYPE_TEST_ROWCACHE_DSN is not set")
+		dsn = os.Getenv("SUPATYPE_SECSQL_DSN")
+	}
+	if dsn == "" {
+		t.Skip("SUPATYPE_TEST_ROWCACHE_DSN and SUPATYPE_SECSQL_DSN are not set")
 	}
 	pool, err := pgxpool.New(context.Background(), dsn)
 	if err != nil {
@@ -224,5 +228,71 @@ func TestACatalogueChangeMadeByHandChangesTheFingerprint(t *testing.T) {
 	}
 	if changed, _ := p.Changed(ctx, pool); !changed {
 		t.Error("a new column was not noticed")
+	}
+}
+
+// The fingerprint is how a change made outside a push is noticed, so every kind of change it names has
+// to move it. Each case runs in its own repeatable-read transaction that is rolled back: it sees its own
+// change and nothing another test does to the same database.
+func TestRealFingerprintMovesWithWhatASnapshotIsBuiltFrom(t *testing.T) {
+	pool := livePool(t)
+	ctx := context.Background()
+	setup := []string{
+		"create role tf_fp_reader",
+		"create role tf_fp_group",
+		"create schema tf_fp",
+		"create table tf_fp.notes (id int primary key, body text)",
+		"create table tf_fp.other (id int primary key)",
+		"create policy p on tf_fp.notes for select using (id > 0)",
+		"create function tf_fp.fn() returns int language sql as $$ select 1 $$",
+	}
+	for _, c := range []struct {
+		name, change string
+		wantMoved    bool
+	}{
+		{"nothing changed", "select 1", false},
+		{"a policy's rule", "alter policy p on tf_fp.notes using (id > 1)", true},
+		{"a policy's roles", "alter policy p on tf_fp.notes to tf_fp_reader", true},
+		{"a policy for another command", "create policy q on tf_fp.notes for delete using (true)", true},
+		{"row level security switched on", "alter table tf_fp.notes enable row level security", true},
+		{"row level security forced", "alter table tf_fp.notes force row level security", true},
+		{"a table grant", "grant select on tf_fp.notes to tf_fp_reader", true},
+		{"a column grant", "grant select (body) on tf_fp.notes to tf_fp_reader", true},
+		{"a function grant", "grant execute on function tf_fp.fn() to tf_fp_reader", true},
+		{"a schema grant", "grant usage on schema tf_fp to tf_fp_reader", true},
+		{"a role membership", "grant tf_fp_group to tf_fp_reader", true},
+		{"a foreign key", "alter table tf_fp.notes add foreign key (id) references tf_fp.other (id)", true},
+		{"a column", "alter table tf_fp.notes add column extra int", true},
+		{"a table", "create table tf_fp.more (id int)", true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = tx.Rollback(ctx) }()
+			exec := func(sql string) {
+				t.Helper()
+				if _, err := tx.Exec(ctx, sql); err != nil {
+					t.Fatalf("%s: %v", sql, err)
+				}
+			}
+			read := func() string {
+				t.Helper()
+				fp, err := readFingerprint(ctx, tx)
+				if err != nil {
+					t.Fatalf("reading the fingerprint: %v", err)
+				}
+				return fp
+			}
+			for _, sql := range setup {
+				exec(sql)
+			}
+			before := read()
+			exec(c.change)
+			if moved := read() != before; moved != c.wantMoved {
+				t.Errorf("fingerprint moved = %v, want %v", moved, c.wantMoved)
+			}
+		})
 	}
 }

@@ -1,5 +1,13 @@
 # Changelog
 
+## [2.39.2](https://github.com/supatype/server/compare/v2.39.1...v2.39.2) (2027-01-01)
+
+
+### Bug Fixes
+
+* **hooks:** give previous() the rows a Studio editor's write changes ([#304](https://github.com/supatype/server/issues/304)) ([7e6835f](https://github.com/supatype/server/commit/7e6835f63705ed0e46d1990421189121a79b2018))
+* **rest:** let the catalogue check run on Postgres again ([#306](https://github.com/supatype/server/issues/306)) ([3cca362](https://github.com/supatype/server/commit/3cca36266b09a9acb8151f9e5ff1df29b3c1cc3a))
+
 ## [2.39.1](https://github.com/supatype/server/compare/v2.39.0...v2.39.1) (2026-12-31)
 
 

@@ -70,7 +70,7 @@ func Classify(status int, header http.Header, now time.Time) Result {
 		res.Outcome = Retry
 		res.Reason = "the target answered " + strconv.Itoa(status)
 		if status == http.StatusTooManyRequests {
-			res.RetryAfter = parseRetryAfter(header.Get("Retry-After"), now)
+			res.RetryAfter = ParseRetryAfter(header.Get("Retry-After"), now)
 		}
 	default:
 		res.Outcome = Final
@@ -79,9 +79,9 @@ func Classify(status int, header http.Header, now time.Time) Result {
 	return res
 }
 
-// parseRetryAfter reads delay-seconds or an HTTP date, and returns zero for anything unreadable or
+// ParseRetryAfter reads delay-seconds or an HTTP date, and returns zero for anything unreadable or
 // past MaxRetryAfter.
-func parseRetryAfter(value string, now time.Time) time.Duration {
+func ParseRetryAfter(value string, now time.Time) time.Duration {
 	value = strings.TrimSpace(value)
 	var wait time.Duration
 	if secs, err := strconv.Atoi(value); err == nil {

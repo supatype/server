@@ -195,12 +195,19 @@ func (s *Service) send(ctx context.Context, st store, account Account, limit int
 		if room <= 0 && !e.pastLimits() {
 			continue
 		}
-		if err := s.handle(ctx, st, e, account); err != nil {
+		// Each email can take a while, and the lock can be lost meanwhile.
+		if leads, err := s.election.Lead(ctx); err != nil || !leads {
 			return err
 		}
-		if e.Status == StatusSent {
-			room--
+		before := e.takesPlace()
+		err := s.handle(ctx, st, e, account)
+		if errors.Is(err, errChanged) {
+			continue // A person asked for it meanwhile, so it is read again on the next pass.
 		}
+		if err != nil {
+			return err
+		}
+		room += before - e.takesPlace()
 	}
 	if room > 0 {
 		return nil
@@ -208,13 +215,14 @@ func (s *Service) send(ctx context.Context, st store, account Account, limit int
 	return st.wait(ctx, fmt.Sprintf("the project reached its limit of %d emails an hour. This one goes out by itself when there is room", limit))
 }
 
-// room is how many more emails the project may send now.
+// room is how many more emails the project may send now. One that is being retried takes its place
+// already, or every email queued while a provider is down would go out at once when it is back.
 func (s *Service) room(ctx context.Context, st store, account Account, limit int) (int, error) {
 	if account.Off != "" || limit <= 0 {
 		return math.MaxInt, nil
 	}
-	sent, err := st.sentSince(ctx, s.now().Add(-time.Hour))
-	return limit - sent, err
+	sent, retrying, err := st.used(ctx, s.now().Add(-time.Hour))
+	return limit - sent - retrying, err
 }
 
 func (s *Service) prune(ctx context.Context, st store) error {
@@ -276,19 +284,20 @@ func (s *Service) overDay(ctx context.Context, st store, e *Email) (string, erro
 	if refused != "" || limit <= 0 {
 		return "", nil
 	}
-	n, err := st.sentTo(ctx, s.now().Add(-24*time.Hour), e.Name, to)
+	n, err := st.usedBy(ctx, s.now().Add(-24*time.Hour), e.Name, to)
 	if err != nil || n < limit {
 		return "", err
 	}
 	return fmt.Sprintf("this address already got this email as often as it may in a day, which is %d", limit), nil
 }
 
-// roomAt is when a project at its hourly limit can send again, or nil when it can now.
-func (s *Service) roomAt(ctx context.Context, st store, limit int) (*time.Time, error) {
-	if limit <= 0 {
+// roomAt is when a project can send again, or nil when it can now or when that depends on retries.
+func (s *Service) roomAt(ctx context.Context, st store, hour Hour) (*time.Time, error) {
+	places := hour.Limit - hour.Retrying
+	if places <= 0 {
 		return nil, nil
 	}
-	sent, err := st.nthNewestSent(ctx, s.now().Add(-time.Hour), limit)
+	sent, err := st.nthNewestSent(ctx, s.now().Add(-time.Hour), places)
 	if err != nil || sent == nil {
 		return nil, err
 	}
@@ -303,13 +312,13 @@ func (s *Service) Hour(ctx context.Context) (Hour, error) {
 		return Hour{}, err
 	}
 	hour := Hour{Limit: s.perHour()}
-	if hour.Sent, err = st.sentSince(ctx, s.now().Add(-time.Hour)); err != nil {
+	if hour.Sent, hour.Retrying, err = st.used(ctx, s.now().Add(-time.Hour)); err != nil {
 		return Hour{}, err
 	}
 	if hour.Waiting, err = st.waiting(ctx); err != nil {
 		return Hour{}, err
 	}
-	hour.RoomAt, err = s.roomAt(ctx, st, hour.Limit)
+	hour.RoomAt, err = s.roomAt(ctx, st, hour)
 	return hour, err
 }
 

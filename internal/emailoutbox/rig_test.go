@@ -46,11 +46,15 @@ type designs struct {
 	pool *pgxpool.Pool
 	*emaildesigns.Store
 	off, live error
+	onLive    func()
 }
 
 func (d *designs) Pool() (*pgxpool.Pool, error) { return d.pool, d.off }
 
 func (d *designs) Live(ctx context.Context, name string) (emaildesigns.Published, error) {
+	if d.onLive != nil {
+		d.onLive()
+	}
 	if d.live != nil {
 		return emaildesigns.Published{}, d.live
 	}

@@ -283,7 +283,8 @@ func (a *API) signUp(w http.ResponseWriter, r *http.Request, forSignInCode bool)
 			// With either identifier confirmed the account is somebody's, and a
 			// sign-up proves nothing about who is asking. Auto-confirm vouches for
 			// new accounts only, so there the account has to confirm by a code.
-			if user.HasConfirmedContact() || (autoconfirm && !forSignInCode) {
+			if user.HasConfirmedContact() || (autoconfirm && !forSignInCode) ||
+				(params.Provider == "email" && a.isUsedUnconfirmed(user)) {
 				return UserExistsError
 			}
 			// do not update the user because we can't be sure of their claimed identity

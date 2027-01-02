@@ -83,7 +83,7 @@ func (a *API) MagicLink(w http.ResponseWriter, r *http.Request) error {
 		}
 	}
 	if user != nil {
-		isNewUser = !user.HasConfirmedContact()
+		isNewUser = !user.HasConfirmedContact() && !a.isUsedUnconfirmed(user)
 	}
 	if isNewUser {
 		// User either doesn't exist or hasn't completed the signup process.

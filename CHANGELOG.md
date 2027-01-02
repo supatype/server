@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.42.1](https://github.com/supatype/server/compare/v2.42.0...v2.42.1) (2027-01-02)
+
+
+### Bug Fixes
+
+* **appmcp:** remember a working API key for 10 seconds, not 30 ([#322](https://github.com/supatype/server/issues/322)) ([834798e](https://github.com/supatype/server/commit/834798e59c49c0a1b6efe92dddb6470ce3471e8e))
+
 ## [2.42.0](https://github.com/supatype/server/compare/v2.41.0...v2.42.0) (2027-01-02)
 
 

@@ -238,3 +238,23 @@ func TestAnUnverifiedWebAuthnFactorMustRegister(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, stored.IsUnverified())
 }
+
+// Once a person has a verified factor, another one counts only when a session raised by the first
+// verifies it, whenever it was enrolled.
+func TestAnotherFactorIsVerifiedFromARaisedSession(t *testing.T) {
+	r := newStepUpRig(t)
+	u := r.user("another-factor@example.com")
+	first := r.stepUpFactor(u, models.Phone)
+	second := models.NewFactor(u, "second", models.TOTP, models.FactorStateUnverified)
+	second.Secret = stepUpSecret
+	require.NoError(t, r.api.db.Create(second))
+	token, _ := r.signIn(u, models.PasswordGrant, models.GrantParams{})
+
+	added := &stepUpFactor{Factor: second}
+	w := r.verifyFactor(token.Token, added, r.answer(token.Token, added))
+	r.requireRefused(w, apierrors.ErrorCodeInsufficientAAL, "from a session at AAL1")
+
+	raised := decodeToken(t, r.verifyFactor(token.Token, first, r.answer(token.Token, first)))
+	w = r.verifyFactor(raised.Token, added, r.answer(raised.Token, added))
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+}

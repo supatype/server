@@ -534,6 +534,8 @@ func (ts *MFATestSuite) TestMFAVerifyFactor() {
 	}
 	for _, v := range cases {
 		ts.Run(v.desc, func() {
+			// A first factor each time: another one would need a session at AAL2.
+			require.NoError(ts.T(), models.DeleteFactorsByUserId(ts.API.db, ts.TestUser.ID))
 			// Authenticate users and set secret
 			var buffer bytes.Buffer
 			r, err := models.GrantAuthenticatedUser(ts.API.db, ts.TestUser, models.GrantParams{})

@@ -595,28 +595,32 @@ func (a *API) validateChallenge(r *http.Request, db *storage.Connection, factor 
 	return challenge, nil
 }
 
-// holdFactor locks the user and then the factor for the rest of the transaction, and reads the factor
-// as it is now.
-func holdFactor(tx *storage.Connection, factor *models.Factor) (*models.Factor, error) {
-	_, err := models.LockUserAgainstChange(tx, factor.UserID)
+// holdFactor locks the user and then the factor for the rest of the transaction, and reads both
+// as they are now.
+func holdFactor(tx *storage.Connection, factor *models.Factor) (*models.User, *models.Factor, error) {
+	user, err := models.LockUserAgainstChange(tx, factor.UserID)
 	if err == nil {
 		factor, err = models.LockFactor(tx, factor.ID)
 	}
 	if models.IsNotFoundError(err) {
-		return nil, apierrors.NewNotFoundError(apierrors.ErrorCodeMFAFactorNotFound, "Factor not found")
+		return nil, nil, apierrors.NewNotFoundError(apierrors.ErrorCodeMFAFactorNotFound, "Factor not found")
 	}
 	if err != nil {
-		return nil, apierrors.NewInternalServerError("Database error locking factor").WithInternalError(err)
+		return nil, nil, apierrors.NewInternalServerError("Database error locking factor").WithInternalError(err)
 	}
-	return factor, nil
+	return user, factor, nil
 }
 
 // claimChallenge holds the user, the factor and the challenge for the rest of the transaction, and
-// refuses a factor that was removed, or a challenge that was answered, since they were read.
+// refuses a factor that was removed, or a challenge that was answered, since they were read. Another
+// factor of a user who has a verified one is verified from a session at AAL2, as it is enrolled.
 func (a *API) claimChallenge(r *http.Request, tx *storage.Connection, factor *models.Factor, challengeID uuid.UUID) (*models.Factor, *models.Challenge, error) {
-	factor, err := holdFactor(tx, factor)
+	user, factor, err := holdFactor(tx, factor)
 	if err != nil {
 		return nil, nil, err
+	}
+	if session := getSession(r.Context()); !factor.IsVerified() && user.HasMFAEnabled() && (session == nil || !session.IsAAL2()) {
+		return nil, nil, apierrors.NewForbiddenError(apierrors.ErrorCodeInsufficientAAL, "AAL2 required to verify a new factor")
 	}
 	if err := models.LockChallenge(tx, challengeID); err != nil {
 		return nil, nil, apierrors.NewInternalServerError("Database error locking challenge").WithInternalError(err)
@@ -1129,7 +1133,7 @@ func (a *API) UnenrollFactor(w http.ResponseWriter, r *http.Request) error {
 
 	err = db.Transaction(func(tx *storage.Connection) error {
 		var terr error
-		if factor, terr = holdFactor(tx, factor); terr != nil {
+		if _, factor, terr = holdFactor(tx, factor); terr != nil {
 			return terr
 		}
 		if terr = checkMayUnenroll(factor, session); terr != nil {

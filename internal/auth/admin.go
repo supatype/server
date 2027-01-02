@@ -682,7 +682,7 @@ func (a *API) adminUserDeleteFactor(w http.ResponseWriter, r *http.Request) erro
 
 	err := db.Transaction(func(tx *storage.Connection) error {
 		var terr error
-		if factor, terr = holdFactor(tx, factor); terr != nil {
+		if _, factor, terr = holdFactor(tx, factor); terr != nil {
 			return terr
 		}
 		if terr := models.NewAuditLogEntry(config.AuditLog, r, tx, user, models.DeleteFactorAction, utilities.GetIPAddress(r), map[string]interface{}{

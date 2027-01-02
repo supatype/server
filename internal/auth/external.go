@@ -224,10 +224,11 @@ func (a *API) internalExternalProviderCallback(w http.ResponseWriter, r *http.Re
 				return terr
 			}
 		} else {
-			createdUser = true
-			if _, user, terr = a.createAccountFromExternalIdentity(tx, r, userData, providerType, emailOptional); terr != nil {
+			var decision models.AccountLinkingDecision
+			if decision, user, terr = a.createAccountFromExternalIdentity(tx, r, userData, providerType, emailOptional); terr != nil {
 				return terr
 			}
+			createdUser = decision == models.CreateAccount
 		}
 		if flowState != nil && flowState.IsPKCE() {
 			// PKCE flow: update flow state with user ID and tokens
@@ -416,7 +417,7 @@ func (a *API) createAccountFromExternalIdentity(tx *storage.Connection, r *http.
 		// combination, phone or oauth identities. These identities
 		// need to be removed when a new oauth identity is being added
 		// to prevent pre-account takeover attacks from happening.
-		if terr = user.RemoveUnconfirmedIdentities(tx, identity); terr != nil {
+		if terr = user.RemoveUnconfirmedIdentities(tx, identity, identity.IdentityData); terr != nil {
 			return 0, nil, apierrors.NewInternalServerError("Error updating user").WithInternalError(terr)
 		}
 		if decision.CandidateEmail.IsTrusted(config.Mailer.Autoconfirm) {
@@ -524,7 +525,7 @@ func (a *API) processInvite(r *http.Request, tx *storage.Connection, userData *p
 	// confirmed their email or phone, they are unaware that a
 	// potentially malicious door exists into their account; thus
 	// the password and phone needs to be removed.
-	if err := user.RemoveUnconfirmedIdentities(tx, identity); err != nil {
+	if err := user.RemoveUnconfirmedIdentities(tx, identity, identity.IdentityData); err != nil {
 		return nil, apierrors.NewInternalServerError("Error updating user").WithInternalError(err)
 	}
 

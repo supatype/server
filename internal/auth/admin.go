@@ -177,6 +177,13 @@ func (a *API) adminUserGet(w http.ResponseWriter, r *http.Request) error {
 	return sendJSON(w, http.StatusOK, user)
 }
 
+// replacesContact reports whether p gives user an email or a phone other than
+// the one they have.
+func (p *AdminUserParams) replacesContact(user *models.User) bool {
+	return (p.Email != "" && !strings.EqualFold(p.Email, user.GetEmail())) ||
+		(p.Phone != "" && p.Phone != user.GetPhone())
+}
+
 // adminUserUpdate updates a single user object
 func (a *API) adminUserUpdate(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
@@ -226,6 +233,8 @@ func (a *API) adminUserUpdate(w http.ResponseWriter, r *http.Request) error {
 			return err
 		}
 	}
+
+	contactReplaced := params.replacesContact(user)
 
 	err = db.Transaction(func(tx *storage.Connection) error {
 		if params.Role != "" {
@@ -323,6 +332,11 @@ func (a *API) adminUserUpdate(w http.ResponseWriter, r *http.Request) error {
 				return terr
 			}
 		}
+		if contactReplaced {
+			if terr := user.ClearPendingTokens(tx); terr != nil {
+				return terr
+			}
+		}
 		user.Identities = append(user.Identities, identities...)
 
 		if params.AppMetaData != nil {
@@ -410,6 +424,13 @@ func (a *API) adminUserCreate(w http.ResponseWriter, r *http.Request) error {
 
 	if params.Password != nil && params.PasswordHash != "" {
 		return apierrors.NewBadRequestError(apierrors.ErrorCodeValidationFailed, "Only a password or a password hash should be provided")
+	}
+
+	// a password an admin chooses meets the same rules as one a user chooses
+	if params.Password != nil && *params.Password != "" {
+		if err := a.checkPasswordStrength(ctx, *params.Password); err != nil {
+			return err
+		}
 	}
 
 	if (params.Password == nil || *params.Password == "") && params.PasswordHash == "" {

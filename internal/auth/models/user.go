@@ -146,6 +146,11 @@ func (User) TableName() string {
 	return tableName
 }
 
+// HasConfirmedContact reports whether the user has confirmed an email or a phone.
+func (u *User) HasConfirmedContact() bool {
+	return u.IsConfirmed() || u.IsPhoneConfirmed()
+}
+
 func (u *User) HasPassword() bool {
 	var pwd string
 
@@ -287,8 +292,9 @@ func (u *User) UpdateAppMetaDataProviders(tx *storage.Connection) error {
 }
 
 // UpdateUserEmail updates the user's email to one of the identity's email
-// if the current email used doesn't match any of the identities email
-func (u *User) UpdateUserEmailFromIdentities(tx *storage.Connection) error {
+// if the current email used doesn't match any of the identities email. The new
+// email stays confirmed if its identity is verified or mailerAutoconfirm is on.
+func (u *User) UpdateUserEmailFromIdentities(tx *storage.Connection, mailerAutoconfirm bool) error {
 	identities, terr := FindIdentitiesByUserID(tx, u.ID)
 	if terr != nil {
 		return terr
@@ -317,10 +323,17 @@ func (u *User) UpdateUserEmailFromIdentities(tx *storage.Connection) error {
 		return UserEmailUniqueConflictError{}
 	}
 	// default to the first identity's email
+	previousEmail := u.GetEmail()
 	if terr := u.SetEmail(tx, primaryIdentity.GetEmail()); terr != nil {
 		return terr
 	}
-	if primaryIdentity.GetEmail() == "" || !primaryIdentity.IsEmailVerified() {
+	if previousEmail != "" {
+		// what was sent to the previous email no longer speaks for the user
+		if terr := u.ClearPendingTokens(tx); terr != nil {
+			return terr
+		}
+	}
+	if primaryIdentity.GetEmail() == "" || (!primaryIdentity.IsEmailVerified() && !mailerAutoconfirm) {
 		u.EmailConfirmedAt = nil
 		if terr := tx.UpdateOnly(u, "email_confirmed_at"); terr != nil {
 			return terr
@@ -366,9 +379,9 @@ func (u *User) SetPassword(ctx context.Context, password string, encrypt bool, e
 	return nil
 }
 
-// UpdatePassword updates the user's password. Use SetPassword outside of a transaction first!
-func (u *User) UpdatePassword(tx *storage.Connection, sessionID *uuid.UUID) error {
-	// These need to be reset because password change may mean the user no longer trusts the actions performed by the previous password.
+// resetTokens drops every emailed or texted token from u and returns the columns
+// that have to be written.
+func (u *User) resetTokens() []string {
 	u.ConfirmationToken = ""
 	u.ConfirmationSentAt = nil
 	u.RecoveryToken = ""
@@ -380,8 +393,28 @@ func (u *User) UpdatePassword(tx *storage.Connection, sessionID *uuid.UUID) erro
 	u.PhoneChangeSentAt = nil
 	u.ReauthenticationToken = ""
 	u.ReauthenticationSentAt = nil
+	return []string{"confirmation_token", "confirmation_sent_at", "recovery_token", "recovery_sent_at",
+		"email_change_token_current", "email_change_token_new", "email_change_sent_at",
+		"phone_change_token", "phone_change_sent_at", "reauthentication_token", "reauthentication_sent_at"}
+}
 
-	if err := tx.UpdateOnly(u, "encrypted_password", "confirmation_token", "confirmation_sent_at", "recovery_token", "recovery_sent_at", "email_change_token_current", "email_change_token_new", "email_change_sent_at", "phone_change_token", "phone_change_sent_at", "reauthentication_token", "reauthentication_sent_at"); err != nil {
+// ClearPendingTokens ends every outstanding token and pending email or phone
+// change. It is for when the user's email or phone is replaced.
+func (u *User) ClearPendingTokens(tx *storage.Connection) error {
+	u.EmailChange, u.PhoneChange = "", ""
+	u.EmailChangeConfirmStatus = 0
+	columns := append(u.resetTokens(), "email_change", "phone_change", "email_change_confirm_status")
+	if err := tx.UpdateOnly(u, columns...); err != nil {
+		return err
+	}
+	return ClearAllOneTimeTokensForUser(tx, u.ID)
+}
+
+// UpdatePassword updates the user's password. Use SetPassword outside of a transaction first!
+func (u *User) UpdatePassword(tx *storage.Connection, sessionID *uuid.UUID) error {
+	// These need to be reset because password change may mean the user no longer trusts the actions performed by the previous password.
+	columns := append(u.resetTokens(), "encrypted_password")
+	if err := tx.UpdateOnly(u, columns...); err != nil {
 		return err
 	}
 
@@ -965,7 +998,8 @@ func (u *User) UpdateBannedUntil(tx *storage.Connection) error {
 }
 
 // RemoveUnconfirmedIdentities removes potentially malicious unconfirmed identities from a user (if any)
-func (u *User) RemoveUnconfirmedIdentities(tx *storage.Connection, identity *Identity) error {
+// and replaces the user's metadata with userMetaData.
+func (u *User) RemoveUnconfirmedIdentities(tx *storage.Connection, identity *Identity, userMetaData map[string]interface{}) error {
 	if identity.Provider != "email" && identity.Provider != "phone" {
 		// user is unconfirmed so the password should be reset
 		u.EncryptedPassword = nil
@@ -975,8 +1009,7 @@ func (u *User) RemoveUnconfirmedIdentities(tx *storage.Connection, identity *Ide
 	}
 
 	// user is unconfirmed so existing user_metadata should be overwritten
-	// to use the current identity metadata
-	u.UserMetaData = identity.IdentityData
+	u.UserMetaData = userMetaData
 	if terr := u.UpdateUserMetaData(tx, u.UserMetaData); terr != nil {
 		return terr
 	}

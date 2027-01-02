@@ -428,7 +428,8 @@ func (a *API) adminUserCreate(w http.ResponseWriter, r *http.Request) error {
 	}
 
 	if err != nil {
-		if errors.Is(err, bcrypt.ErrPasswordTooLong) {
+		// With a hash given, what can fail is reading that hash, which is the caller's input.
+		if params.PasswordHash != "" || errors.Is(err, bcrypt.ErrPasswordTooLong) {
 			return apierrors.NewBadRequestError(apierrors.ErrorCodeValidationFailed, "%s", err.Error())
 		}
 		return apierrors.NewInternalServerError("Error creating user").WithInternalError(err)

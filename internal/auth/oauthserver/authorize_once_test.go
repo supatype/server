@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"sync"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/golang-jwt/jwt/v5"
@@ -14,6 +15,7 @@ import (
 	"github.com/supatype/server/internal/auth/hooks/v0hooks"
 	"github.com/supatype/server/internal/auth/models"
 	"github.com/supatype/server/internal/auth/shared"
+	"github.com/supatype/server/internal/auth/storage"
 )
 
 const onceRounds = 60
@@ -114,20 +116,70 @@ func (ts *OAuthClientTestSuite) TestOneCodeRedeemedTwiceAtOnce() {
 	require.Zero(ts.T(), twice, "one code gave two sets of tokens")
 }
 
-// A page that loads an authorization twice for the same person gets its details both times.
+// openTwice has one person open an authorization twice, both requests waiting for its row before
+// either goes on.
+func (ts *OAuthClientTestSuite) openTwice(user *models.User, authz *models.OAuthServerAuthorization) (bodies []ConsentResponse, errs []error) {
+	type answer struct {
+		w   *httptest.ResponseRecorder
+		err error
+	}
+	answers := make(chan answer, 2)
+	require.NoError(ts.T(), ts.DB.Transaction(func(tx *storage.Connection) error {
+		if err := tx.RawQuery("SELECT id FROM oauth_authorizations WHERE id = ? FOR UPDATE", authz.ID).Exec(); err != nil {
+			return err
+		}
+		for range 2 {
+			go func() {
+				w, err := ts.openAuthorization(user, authz.AuthorizationID)
+				answers <- answer{w, err}
+			}()
+		}
+		ts.awaitLockWaiters(2)
+		return nil
+	}))
+	for range 2 {
+		a := <-answers
+		if a.err != nil {
+			errs = append(errs, a.err)
+			continue
+		}
+		var body ConsentResponse
+		require.NoError(ts.T(), json.Unmarshal(a.w.Body.Bytes(), &body))
+		bodies = append(bodies, body)
+	}
+	return bodies, errs
+}
+
+// awaitLockWaiters waits until n sessions in this database are blocked on a lock.
+func (ts *OAuthClientTestSuite) awaitLockWaiters(n int) {
+	require.Eventually(ts.T(), func() bool {
+		var row struct {
+			Waiting int `db:"waiting"`
+		}
+		err := ts.DB.RawQuery(`SELECT count(*) AS waiting FROM pg_stat_activity
+			 WHERE datname = current_database() AND wait_event_type = 'Lock'`).First(&row)
+		return err == nil && row.Waiting >= n
+	}, 10*time.Second, 20*time.Millisecond, "fewer than %d sessions waited on a lock", n)
+}
+
+// A page that loads an authorization twice for the same person gets its details both times, until it
+// is answered. One that an earlier consent answers gives one code, and that code works.
 func (ts *OAuthClientTestSuite) TestOneAuthorizationOpenedTwiceByOnePerson() {
 	user := ts.createTestUser("reload@example.com")
 	client, _ := ts.createTestOAuthClient()
-	for range onceRounds {
-		authz := ts.pendingFlowAuthorization(nil, client, appResource, "mcp:read")
-		var first, second error
-		together(
-			func() { _, first = ts.openAuthorization(user, authz.AuthorizationID) },
-			func() { _, second = ts.openAuthorization(user, authz.AuthorizationID) },
-		)
-		require.NoError(ts.T(), first)
-		require.NoError(ts.T(), second)
-	}
+	bodies, errs := ts.openTwice(user, ts.pendingFlowAuthorization(nil, client, appResource, "mcp:read"))
+	require.Empty(ts.T(), errs)
+	require.Len(ts.T(), bodies, 2)
+
+	ts.createTestConsent(user.ID.String(), client.ID.String(), []string{"mcp:read"})
+	bodies, errs = ts.openTwice(user, ts.pendingFlowAuthorization(nil, client, appResource, "mcp:read"))
+	require.Len(ts.T(), bodies, 1, "one authorization gave more than one code")
+	require.Len(ts.T(), errs, 1)
+	require.ErrorContains(ts.T(), errs[0], "no longer pending")
+	redirect, err := url.Parse(bodies[0].RedirectURL)
+	require.NoError(ts.T(), err)
+	_, err = ts.redeem(client, redirect.Query().Get("code"))
+	require.NoError(ts.T(), err)
 }
 
 // An authorization answered yes and no at once takes one answer.

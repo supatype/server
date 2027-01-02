@@ -225,10 +225,11 @@ func (a *API) internalExternalProviderCallback(w http.ResponseWriter, r *http.Re
 			}
 		} else {
 			var decision models.AccountLinkingDecision
-			if decision, user, terr = a.createAccountFromExternalIdentity(tx, r, userData, providerType, emailOptional); terr != nil {
+			decision, user, terr = a.createAccountFromExternalIdentity(tx, r, userData, providerType, emailOptional)
+			createdUser = decision == models.CreateAccount
+			if terr != nil {
 				return terr
 			}
-			createdUser = decision == models.CreateAccount
 		}
 		if flowState != nil && flowState.IsPKCE() {
 			// PKCE flow: update flow state with user ID and tokens
@@ -252,13 +253,8 @@ func (a *API) internalExternalProviderCallback(w http.ResponseWriter, r *http.Re
 		}
 		return nil
 	})
-	if err != nil {
+	if err := a.afterAccountTransaction(r, db, user, createdUser, err); err != nil {
 		return err
-	}
-	if createdUser {
-		if err := a.triggerAfterUserCreated(r, db, user); err != nil {
-			return err
-		}
 	}
 
 	// Record login for analytics - only when token is issued (not during pkce authorize)
@@ -292,6 +288,9 @@ func (a *API) internalExternalProviderCallback(w http.ResponseWriter, r *http.Re
 	return nil
 }
 
+// createAccountFromExternalIdentity finds, links or creates the account for a
+// provider identity. An error that is to be committed comes with the decision
+// and the user, since what was decided stands; any other comes without.
 func (a *API) createAccountFromExternalIdentity(tx *storage.Connection, r *http.Request, userData *provider.UserProvidedData, providerType string, emailOptional bool) (models.AccountLinkingDecision, *models.User, error) {
 	ctx := r.Context()
 	aud := a.requestAud(ctx, r)
@@ -445,13 +444,13 @@ func (a *API) createAccountFromExternalIdentity(tx *storage.Connection, r *http.
 						apierrors.ErrorCodeProviderEmailNeedsVerification,
 						"%s", unverifiedProviderEmailMessage(providerType, true),
 					)
-					return 0, nil, storage.NewCommitWithError(err)
+					return decision.Decision, user, storage.NewCommitWithError(err)
 				}
 
 				err := apierrors.NewUnprocessableEntityError(
 					apierrors.ErrorCodeProviderEmailNeedsVerification,
 					"%s", unverifiedProviderEmailMessage(providerType, false))
-				return 0, nil, storage.NewCommitWithError(err)
+				return decision.Decision, user, storage.NewCommitWithError(err)
 			}
 		}
 	} else {

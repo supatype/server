@@ -36,6 +36,7 @@ func TestExternal(t *testing.T) {
 func (ts *ExternalTestSuite) SetupTest() {
 	ts.Config.DisableSignup = false
 	ts.Config.Mailer.Autoconfirm = false
+	ts.Config.SMTP.MaxFrequency = 0
 
 	models.TruncateAll(ts.API.db)
 }

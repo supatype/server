@@ -17,7 +17,8 @@ import (
 
 // Per-user API keys for the app MCP (/mcp/v1). They are made here, by the signed-in end user, and
 // exchanged for a short app-resource token by the MCP's gateway. These routes take a normal user
-// token: parseJWTClaims refuses a token issued for the MCP, so a key cannot make another key.
+// token: parseJWTClaims refuses a token issued for the MCP, and requireAuthentication refuses any
+// client's token, so a key cannot make another key.
 
 type mcpKeyCreateParams struct {
 	Name   string   `json:"name"`

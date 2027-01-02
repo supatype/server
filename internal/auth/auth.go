@@ -15,8 +15,20 @@ import (
 	"github.com/supatype/server/internal/tokenaud"
 )
 
-// requireAuthentication checks incoming requests for tokens presented using the Authorization header
+// requireAuthentication checks the bearer token of a route that acts for the account itself. A
+// token issued to an OAuth client is refused: the user granted it scopes, not their account. Every
+// route that takes a user token uses this unless it only reads the user.
 func (a *API) requireAuthentication(w http.ResponseWriter, r *http.Request) (context.Context, error) {
+	ctx, err := a.requireAuthenticationAllowOAuthClient(w, r)
+	if err != nil {
+		return ctx, err
+	}
+	return ctx, refuseOAuthClient(ctx)
+}
+
+// requireAuthenticationAllowOAuthClient is requireAuthentication for the routes an OAuth client may
+// read: GET /user and the userinfo endpoint.
+func (a *API) requireAuthenticationAllowOAuthClient(w http.ResponseWriter, r *http.Request) (context.Context, error) {
 	token, err := a.extractBearerToken(r)
 	if err != nil {
 		return nil, err
@@ -38,6 +50,22 @@ func (a *API) requireAuthentication(w http.ResponseWriter, r *http.Request) (con
 func refuseBannedUser(user *models.User) error {
 	if user != nil && user.IsBanned() {
 		return apierrors.NewForbiddenError(apierrors.ErrorCodeUserBanned, "User is banned")
+	}
+	return nil
+}
+
+// refuseOAuthClient refuses a token that belongs to a client rather than to the user's own sign-in.
+// The session decides, since a token hook can change claims. A token with no session is a client's
+// when it names one, as the app MCP's tokens made from an API key do.
+func refuseOAuthClient(ctx context.Context) error {
+	client := false
+	if session := getSession(ctx); session != nil {
+		client = session.IsOAuthClientSession()
+	} else if claims := getClaims(ctx); claims != nil {
+		client = claims.ClientID != ""
+	}
+	if client {
+		return apierrors.NewForbiddenError(apierrors.ErrorCodeNoAuthorization, "OAuth client access tokens are not allowed on this endpoint")
 	}
 	return nil
 }
@@ -112,6 +140,10 @@ func (a *API) parseJWTClaims(bearer string, r *http.Request) (context.Context, e
 	return withToken(ctx, token), nil
 }
 
+func namesSession(claims *AccessTokenClaims) bool {
+	return claims.SessionId != "" && claims.SessionId != uuid.Nil.String()
+}
+
 func (a *API) maybeLoadUserOrSession(ctx context.Context) (context.Context, error) {
 	db := a.db.WithContext(ctx)
 	claims := getClaims(ctx)
@@ -141,7 +173,7 @@ func (a *API) maybeLoadUserOrSession(ctx context.Context) (context.Context, erro
 	}
 
 	var session *models.Session
-	if claims.SessionId != "" && claims.SessionId != uuid.Nil.String() {
+	if namesSession(claims) {
 		sessionId, err := uuid.FromString(claims.SessionId)
 		if err != nil {
 			return ctx, apierrors.NewForbiddenError(apierrors.ErrorCodeBadJWT, "invalid claim: session_id claim must be a UUID").WithInternalError(err)

@@ -106,6 +106,11 @@ func (Session) TableName() string {
 	return tableName
 }
 
+// IsOAuthClientSession reports whether the session was opened by an OAuth client.
+func (s *Session) IsOAuthClientSession() bool {
+	return s.OAuthClientID != nil && *s.OAuthClientID != uuid.Nil
+}
+
 func (s *Session) GetRefreshTokenHmacKey(dbEncryption conf.DatabaseEncryptionConfiguration) ([]byte, bool, error) {
 	if s.RefreshTokenHmacKey == nil {
 		return nil, false, nil

@@ -692,6 +692,19 @@ func LockUserAgainstChange(tx *storage.Connection, id uuid.UUID) (*User, error) 
 	return lockUser(tx, id, "FOR NO KEY UPDATE")
 }
 
+// LockUserIfFree is LockUserAgainstChange for a caller that asks again later rather than wait in the
+// database. A user someone else holds is reported as UserNotFoundError.
+func LockUserIfFree(tx *storage.Connection, id uuid.UUID) error {
+	query := fmt.Sprintf("SELECT id FROM %q WHERE id = ? LIMIT 1 FOR NO KEY UPDATE SKIP LOCKED", User{}.TableName())
+	if err := tx.RawQuery(query, id).First(&User{}); err != nil {
+		if errors.Cause(err) == sql.ErrNoRows {
+			return UserNotFoundError{}
+		}
+		return errors.Wrap(err, "error locking user")
+	}
+	return nil
+}
+
 func lockUser(tx *storage.Connection, id uuid.UUID, strength string) (*User, error) {
 	if err := tx.RawQuery(fmt.Sprintf("SELECT id FROM %q WHERE id = ? %s", User{}.TableName(), strength), id).Exec(); err != nil {
 		return nil, errors.Wrap(err, "error locking user")

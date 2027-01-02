@@ -341,6 +341,16 @@ func FindFactorByFactorID(conn *storage.Connection, factorID uuid.UUID) (*Factor
 	return &factor, nil
 }
 
+// LockFactor takes the factor's row lock for the rest of the transaction, then reads it. The caller
+// holds the user's lock already: whatever raises a session with a factor, or removes one, takes the
+// user, the factor and the challenge in that order.
+func LockFactor(tx *storage.Connection, id uuid.UUID) (*Factor, error) {
+	if err := lockRow(tx, Factor{}.TableName(), id, "FOR UPDATE"); err != nil {
+		return nil, errors.Wrap(err, "error locking factor")
+	}
+	return FindFactorByFactorID(tx, id)
+}
+
 func DeleteUnverifiedFactors(tx *storage.Connection, user *User, factorType string) error {
 	if err := tx.RawQuery("DELETE FROM "+(&pop.Model{Value: Factor{}}).TableName()+" WHERE user_id = ? and status = ? and factor_type = ?", user.ID, FactorStateUnverified.String(), factorType).Exec(); err != nil {
 		return err

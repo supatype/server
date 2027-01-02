@@ -689,8 +689,13 @@ func LockUserAgainstChange(tx *storage.Connection, id uuid.UUID) (*User, error) 
 	return lockUser(tx, id, "FOR NO KEY UPDATE")
 }
 
+// lockRow waits for the row's lock and holds it for the rest of the transaction.
+func lockRow(tx *storage.Connection, table string, id uuid.UUID, strength string) error {
+	return tx.RawQuery(fmt.Sprintf("SELECT id FROM %q WHERE id = ? %s", table, strength), id).Exec()
+}
+
 func lockUser(tx *storage.Connection, id uuid.UUID, strength string) (*User, error) {
-	if err := tx.RawQuery(fmt.Sprintf("SELECT id FROM %q WHERE id = ? %s", User{}.TableName(), strength), id).Exec(); err != nil {
+	if err := lockRow(tx, User{}.TableName(), id, strength); err != nil {
 		return nil, errors.Wrap(err, "error locking user")
 	}
 	return FindUserByID(tx, id)

@@ -146,6 +146,11 @@ func (User) TableName() string {
 	return tableName
 }
 
+// HasConfirmedContact reports whether the user has confirmed an email or a phone.
+func (u *User) HasConfirmedContact() bool {
+	return u.IsConfirmed() || u.IsPhoneConfirmed()
+}
+
 func (u *User) HasPassword() bool {
 	var pwd string
 

@@ -68,6 +68,9 @@ func (a *API) Invite(w http.ResponseWriter, r *http.Request) error {
 			if isConfirmed {
 				return apierrors.NewUnprocessableEntityError(apierrors.ErrorCodeEmailExists, DuplicateEmailMsg)
 			}
+			if terr := a.discardPendingPassword(r, tx, user.ID); terr != nil {
+				return terr
+			}
 		} else {
 			user, err = a.signupNewUser(tx, user)
 			if err != nil {

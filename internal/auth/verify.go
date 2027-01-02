@@ -353,24 +353,29 @@ func (a *API) signupVerify(r *http.Request, ctx context.Context, conn *storage.C
 			return apierrors.NewInternalServerError("Error confirming user").WithInternalError(terr)
 		}
 
-		for _, identity := range user.Identities {
-			if identity.Email == "" || user.Email == "" || identity.Email != user.Email {
-				continue
-			}
-
-			if terr = identity.UpdateIdentityData(tx, map[string]interface{}{
-				"email_verified": true,
-			}); terr != nil {
-				return apierrors.NewInternalServerError("Error setting email_verified to true on identity").WithInternalError(terr)
-			}
-		}
-
-		return nil
+		return markEmailVerified(tx, user)
 	})
 	if err != nil {
 		return nil, err
 	}
 	return user, nil
+}
+
+// markEmailVerified records on the user's identities that the address which has
+// just been confirmed is verified.
+func markEmailVerified(tx *storage.Connection, user *models.User) error {
+	for _, identity := range user.Identities {
+		if identity.Email == "" || user.Email == "" || identity.Email != user.Email {
+			continue
+		}
+
+		if err := identity.UpdateIdentityData(tx, map[string]interface{}{
+			"email_verified": true,
+		}); err != nil {
+			return apierrors.NewInternalServerError("Error setting email_verified to true on identity").WithInternalError(err)
+		}
+	}
+	return nil
 }
 
 func (a *API) recoverVerify(r *http.Request, conn *storage.Connection, user *models.User) (*models.User, error) {
@@ -388,7 +393,14 @@ func (a *API) recoverVerify(r *http.Request, conn *storage.Connection, user *mod
 				return terr
 			}
 
+			if terr = a.discardPendingPassword(r, tx, user.ID); terr != nil {
+				return terr
+			}
+
 			if terr = user.Confirm(tx); terr != nil {
+				return terr
+			}
+			if terr = markEmailVerified(tx, user); terr != nil {
 				return terr
 			}
 		} else {

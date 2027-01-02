@@ -111,8 +111,8 @@ func (a *API) MagicLink(w http.ResponseWriter, r *http.Request) error {
 		r.ContentLength = int64(len(string(newBodyContent)))
 
 		fakeResponse := &responseStub{}
-		if config.Mailer.Autoconfirm {
-			// signups are autoconfirmed, send magic link after signup
+		if config.Mailer.Autoconfirm && user == nil {
+			// new signups are autoconfirmed, send magic link after signup
 			if err := a.Signup(fakeResponse, r); err != nil {
 				return err
 			}
@@ -131,7 +131,7 @@ func (a *API) MagicLink(w http.ResponseWriter, r *http.Request) error {
 			return a.MagicLink(w, r)
 		}
 		// otherwise confirmation email already contains 'magic link'
-		if err := a.Signup(fakeResponse, r); err != nil {
+		if err := a.signUp(fakeResponse, r, true); err != nil {
 			return err
 		}
 

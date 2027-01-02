@@ -172,6 +172,20 @@ func (params *SignupParams) ToUserModel(isSSOUser bool) (user *models.User, err 
 
 // Signup is the endpoint for registering a new user
 func (a *API) Signup(w http.ResponseWriter, r *http.Request) error {
+	return a.signUp(w, r, false)
+}
+
+// autoconfirms reports whether a new account that signs up with provider is
+// confirmed at once, with nothing sent.
+func (a *API) autoconfirms(provider string) bool {
+	return provider == "email" && a.config.Mailer.Autoconfirm ||
+		provider == "phone" && a.config.Sms.Autoconfirm
+}
+
+// signUp registers a new user, or sends an unconfirmed one their confirmation
+// again. forSignInCode is set when the request is for a sign-in code or link:
+// the confirmation that is sent then is that code.
+func (a *API) signUp(w http.ResponseWriter, r *http.Request, forSignInCode bool) error {
 	ctx := r.Context()
 	config := a.config
 	db := a.db.WithContext(ctx)
@@ -246,8 +260,11 @@ func (a *API) Signup(w http.ResponseWriter, r *http.Request) error {
 		return apierrors.NewInternalServerError("Database error finding user").WithInternalError(err)
 	}
 
+	isExisting := user != nil
+	autoconfirm := a.autoconfirms(params.Provider)
+
 	var signupUser *models.User
-	if user == nil {
+	if !isExisting {
 		// always call this outside of a database transaction as this method
 		// can be computationally hard and block due to password hashing
 		signupUser, err = params.ToUserModel(false /* <- isSSOUser */)
@@ -261,10 +278,11 @@ func (a *API) Signup(w http.ResponseWriter, r *http.Request) error {
 
 	err = db.Transaction(func(tx *storage.Connection) error {
 		var terr error
-		if user != nil {
+		if isExisting {
 			// With either identifier confirmed the account is somebody's, and a
-			// sign-up proves nothing about who is asking.
-			if user.HasConfirmedContact() {
+			// sign-up proves nothing about who is asking. Auto-confirm vouches for
+			// new accounts only, so there the account has to confirm by a code.
+			if user.HasConfirmedContact() || (autoconfirm && !forSignInCode) {
 				return UserExistsError
 			}
 			// do not update the user because we can't be sure of their claimed identity
@@ -295,7 +313,7 @@ func (a *API) Signup(w http.ResponseWriter, r *http.Request) error {
 		user.Identities = []models.Identity{*identity}
 
 		if params.Provider == "email" && !user.IsConfirmed() {
-			if config.Mailer.Autoconfirm {
+			if autoconfirm && !isExisting {
 				if terr = models.NewAuditLogEntry(config.AuditLog, r, tx, user, models.UserSignedUpAction, "", map[string]interface{}{
 					"provider": params.Provider,
 				}); terr != nil {
@@ -321,7 +339,7 @@ func (a *API) Signup(w http.ResponseWriter, r *http.Request) error {
 				}
 			}
 		} else if params.Provider == "phone" && !user.IsPhoneConfirmed() {
-			if config.Sms.Autoconfirm {
+			if autoconfirm && !isExisting {
 				if terr = models.NewAuditLogEntry(config.AuditLog, r, tx, user, models.UserSignedUpAction, "", map[string]interface{}{
 					"provider": params.Provider,
 					"channel":  params.Channel,

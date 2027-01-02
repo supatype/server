@@ -784,8 +784,15 @@ func (ts *MFATestSuite) TestChallengeFactorNotOwnedByUser() {
 
 }
 
+// signUp opens a session for a new account, or for the suite's own account once
+// its email is confirmed, which a sign-up does not do.
 func signUp(ts *MFATestSuite, email, password string) (signUpResp AccessTokenResponse) {
 	ts.API.config.Mailer.Autoconfirm = true
+	path := "/signup"
+	if email == ts.TestEmail {
+		require.NoError(ts.T(), ts.TestUser.Confirm(ts.API.db))
+		path = "/token?grant_type=password"
+	}
 	var buffer bytes.Buffer
 
 	require.NoError(ts.T(), json.NewEncoder(&buffer).Encode(map[string]interface{}{
@@ -794,7 +801,7 @@ func signUp(ts *MFATestSuite, email, password string) (signUpResp AccessTokenRes
 	}))
 
 	// Setup request
-	req := httptest.NewRequest(http.MethodPost, "http://localhost/signup", &buffer)
+	req := httptest.NewRequest(http.MethodPost, "http://localhost"+path, &buffer)
 	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
 	ts.API.handler.ServeHTTP(w, req)

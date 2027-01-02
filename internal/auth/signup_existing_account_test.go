@@ -70,6 +70,41 @@ func (ts *ConfirmationTestSuite) TestSignupForAccountWithOtherIdentifierConfirme
 	}
 }
 
+// Auto-confirm is for new accounts. One that is waiting to be confirmed stays
+// so, whether it came from an invite, an administrator or an earlier sign-up.
+func (ts *ConfirmationTestSuite) TestAutoconfirmLeavesUnconfirmedAccountUnconfirmed() {
+	email := map[string]interface{}{"email": pendingEmail, "password": "another-password-1"}
+	phone := map[string]interface{}{"phone": pendingPhone, "password": "another-password-1"}
+	cases := map[string]struct {
+		create func()
+		body   map[string]interface{}
+	}{
+		"invited": {func() {
+			code, out := ts.admin(http.MethodPost, "/invite", map[string]interface{}{"email": pendingEmail})
+			ts.Require().Equal(http.StatusOK, code, "%v", out)
+		}, email},
+		"earlier sign-up":      {ts.signUp, email},
+		"earlier phone signup": {func() { ts.ok("/signup", map[string]interface{}{"phone": pendingPhone, "password": signupPassword}) }, phone},
+	}
+	for name, c := range cases {
+		ts.Run(name, func() {
+			ts.SetupTest()
+			c.create()
+			ts.Config.Mailer.Autoconfirm, ts.Config.Sms.Autoconfirm = true, true
+			ts.requireRepeatedSignup(ts.onlyUser(), c.body)
+		})
+	}
+}
+
+// onlyUser is the one account the test made.
+func (ts *ConfirmationTestSuite) onlyUser() *models.User {
+	u := &models.User{}
+	ts.Require().NoError(ts.API.db.Q().First(u))
+	u, err := models.FindUserByID(ts.API.db, u.ID)
+	ts.Require().NoError(err)
+	return u
+}
+
 func (ts *ConfirmationTestSuite) TestAutoconfirmStillSignsInNewUsers() {
 	ts.Config.Mailer.Autoconfirm, ts.Config.Sms.Autoconfirm = true, true
 	for _, body := range []map[string]interface{}{

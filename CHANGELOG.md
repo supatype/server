@@ -1,5 +1,17 @@
 # Changelog
 
+## [2.42.0](https://github.com/supatype/server/compare/v2.41.0...v2.42.0) (2027-01-02)
+
+
+### Features
+
+* **hooks:** send very large saves from a stored queue ([#320](https://github.com/supatype/server/issues/320)) ([7617e02](https://github.com/supatype/server/commit/7617e02532888f5ab5ec7395ebcdae1f32ca3767))
+
+
+### Bug Fixes
+
+* **admin:** read the key setting the same way in every mode ([#319](https://github.com/supatype/server/issues/319)) ([e7761f7](https://github.com/supatype/server/commit/e7761f78211246eca45ccb290a059215762bde8f))
+
 ## [2.41.0](https://github.com/supatype/server/compare/v2.40.1...v2.41.0) (2027-01-01)
 
 

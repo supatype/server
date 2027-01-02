@@ -319,6 +319,10 @@ func (a *API) updateMFASessionAndClaims(r *http.Request, tx *storage.Connection,
 	}
 
 	err = tx.Transaction(func(tx *storage.Connection) error {
+		// Held first, so a refresh of this session is over before its tokens are replaced.
+		if terr := models.LockSession(tx, sessionId); terr != nil {
+			return terr
+		}
 		if terr := models.AddClaimToSession(tx, sessionId, authenticationMethod); terr != nil {
 			return terr
 		}
@@ -359,14 +363,8 @@ func (a *API) updateMFASessionAndClaims(r *http.Request, tx *storage.Connection,
 				return apierrors.NewInternalServerError("Failed to update session").WithInternalError(terr)
 			}
 		} else {
-			// Legacy RTs: swap to ensure current token is the latest one
-
-			currentToken, terr := models.FindTokenBySessionID(tx, &session.ID)
-			if terr != nil {
-				return terr
-			}
-
-			refreshToken, terr := models.GrantRefreshTokenSwap(config.AuditLog, r, tx, user, currentToken)
+			// Legacy RTs: only the token issued here may refresh the session from now on.
+			refreshToken, terr := models.ReplaceSessionRefreshTokens(config.AuditLog, r, tx, user, session.ID)
 			if terr != nil {
 				return terr
 			}

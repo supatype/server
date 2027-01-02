@@ -257,6 +257,12 @@ func NewSession(userID uuid.UUID, factorID *uuid.UUID) (*Session, error) {
 	return session, nil
 }
 
+// LockSession waits for the session's row lock and holds it for the rest of the transaction.
+func LockSession(tx *storage.Connection, id uuid.UUID) error {
+	query := fmt.Sprintf("SELECT id FROM %q WHERE id = ? FOR UPDATE", Session{}.TableName())
+	return errors.Wrap(tx.RawQuery(query, id).Exec(), "error locking session")
+}
+
 // FindSessionByID looks up a Session by the provided id. If forUpdate is set
 // to true, then the SELECT statement used by the query has the form SELECT ...
 // FOR UPDATE SKIP LOCKED. This means that a FOR UPDATE lock will only be

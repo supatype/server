@@ -339,6 +339,14 @@ func EndCodesInProgress(tx *storage.Connection, userID uuid.UUID) error {
 	return EndFlowStatesInProgress(tx, userID)
 }
 
+// EndClientCodes makes the codes one client holds for the user unusable. It goes with revoking the
+// client's grant, and before it: an authorization is locked before the consent and the user.
+func EndClientCodes(tx *storage.Connection, userID, clientID uuid.UUID) error {
+	table := OAuthServerAuthorization{}.TableName()
+	query := fmt.Sprintf("DELETE FROM %q WHERE id IN (SELECT id FROM %q WHERE "+codesHeldByClients+" AND client_id = ? ORDER BY id FOR UPDATE)", table, table)
+	return errors.Wrap(tx.RawQuery(query, userID, clientID).Exec(), "error ending the client's authorization codes")
+}
+
 // Error types for OAuth authorization operations
 
 type OAuthServerAuthorizationNotFoundError struct{}

@@ -95,6 +95,26 @@ func TestClientCodeEndsWhenTheClientsSessionsDo(t *testing.T) {
 	}
 }
 
+// Revoking a client's grant ends the code it holds with its sessions, and no other client's.
+func TestClientCodeEndsWithItsGrant(t *testing.T) {
+	r, client := clientRig(t)
+	u := r.user("grantor@example.com")
+	another := *client
+	another.ID = uuid.Must(uuid.NewV4())
+	require.NoError(t, models.CreateOAuthServerClient(r.api.db, &another))
+	require.NoError(t, models.UpsertOAuthServerConsent(r.api.db, models.NewOAuthServerConsent(u.ID, client.ID, []string{"email"})))
+	token, _ := r.signIn(u, models.PasswordGrant, models.GrantParams{})
+	code, anothersCode, unanswered := r.clientCode(client, u), r.clientCode(&another, u), r.askedBy(client, u)
+
+	requireDone(t, r.do(http.MethodDelete, "/user/oauth/grants?client_id="+client.ID.String(), token.Token, nil))
+	w := r.redeemClientCode(client, code)
+	require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+	require.Equal(t, http.StatusOK, r.redeemClientCode(&another, anothersCode).Code, "another client's code")
+	kept, err := models.FindOAuthServerAuthorizationByID(r.api.db, unanswered.AuthorizationID)
+	require.NoError(t, err)
+	require.Equal(t, models.OAuthServerAuthorizationPending, kept.Status)
+}
+
 // A code being redeemed while the password changes gives no session that outlives the change.
 func TestClientCodeRedeemedDuringAPasswordChange(t *testing.T) {
 	r, client := clientRig(t)

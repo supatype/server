@@ -399,9 +399,13 @@ func LogoutSession(tx *storage.Connection, sessionId uuid.UUID) error {
 	return tx.RawQuery("DELETE FROM "+(&pop.Model{Value: Session{}}).TableName()+" WHERE id = ?", sessionId).Exec()
 }
 
-// LogoutAllExceptMe deletes all sessions for a user except the current one
+// LogoutAllExceptMe deletes all sessions for a user except the current one, and the identity links
+// they started.
 func LogoutAllExceptMe(conn *storage.Connection, sessionId uuid.UUID, userID uuid.UUID) error {
 	return conn.Transaction(func(tx *storage.Connection) error {
+		if err := EndIdentityLinks(tx, userID); err != nil {
+			return err
+		}
 		if err := lockUserOfSessions(tx, userID); err != nil {
 			return err
 		}

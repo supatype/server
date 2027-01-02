@@ -4,12 +4,39 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/require"
 	"github.com/supatype/server/internal/auth/models"
 	"github.com/supatype/server/internal/auth/storage"
 )
+
+// Refreshes of several sessions of one user take turns on the user, and each gets its answer however
+// long the turns before it took.
+func TestRefreshesOfOneUserQueue(t *testing.T) {
+	const sessions = 4
+	r := newSessionRig(t, nil)
+	u := r.user("refreshing@example.com")
+	var open []string
+	for range sessions {
+		token, _ := r.signIn(u, models.PasswordGrant, models.GrantParams{})
+		open = append(open, token.RefreshToken)
+	}
+	done := make(chan *httptest.ResponseRecorder, sessions)
+	require.NoError(t, r.api.db.Transaction(func(tx *storage.Connection) error {
+		if _, err := models.LockUserAgainstChange(tx, u.ID); err != nil {
+			return err
+		}
+		for _, refreshToken := range open {
+			go func() { done <- r.refresh(refreshToken) }()
+		}
+		r.awaitLockWaiters(sessions)
+		return nil
+	}))
+	for range sessions {
+		w := <-done
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	}
+}
 
 // A refresh that starts while the user's sessions are being ended leaves the session free until the
 // user is, so both finish: the sessions end and the refresh is refused.
@@ -24,8 +51,7 @@ func TestRefreshWhileSessionsEnd(t *testing.T) {
 			return err
 		}
 		go func() { done <- r.refresh(open.RefreshToken) }()
-		// The refresh asks again rather than wait in the database, so there is no waiter to look for.
-		time.Sleep(500 * time.Millisecond)
+		r.awaitLockWaiter()
 		return models.Logout(tx, u.ID)
 	}))
 	w := <-done

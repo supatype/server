@@ -326,14 +326,6 @@ func FindSessionByUserID(tx *storage.Connection, userId uuid.UUID) (*Session, er
 	return session, nil
 }
 
-func FindSessionsByFactorID(tx *storage.Connection, factorID uuid.UUID) ([]*Session, error) {
-	sessions := []*Session{}
-	if err := tx.Q().Where("factor_id = ?", factorID).All(&sessions); err != nil {
-		return nil, err
-	}
-	return sessions, nil
-}
-
 // FindAllSessionsForUser finds all of the sessions for a user. If forUpdate is
 // set, it will first lock on the user row which can be used to prevent issues
 // with concurrency. If the lock is acquired, it will return a
@@ -361,10 +353,6 @@ func FindAllSessionsForUser(tx *storage.Connection, userId uuid.UUID, forUpdate 
 	}
 
 	return sessions, nil
-}
-
-func updateFactorAssociatedSessions(tx *storage.Connection, userID, factorID uuid.UUID, aal string) error {
-	return tx.RawQuery("UPDATE "+(&pop.Model{Value: Session{}}).TableName()+" set aal = ?, factor_id = ? WHERE user_id = ? AND factor_id = ?", aal, nil, userID, factorID).Exec()
 }
 
 // InvalidateSessionsWithAALLessThan ends the user's own sessions below level, those with no level

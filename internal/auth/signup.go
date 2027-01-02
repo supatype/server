@@ -184,7 +184,8 @@ func (a *API) autoconfirms(provider string) bool {
 
 // signUp registers a new user, or sends an unconfirmed one their confirmation
 // again. forSignInCode is set when the request is for a sign-in code or link:
-// the confirmation that is sent then is that code.
+// the confirmation that is sent then is that code, and the account's pending
+// password goes with the sending, so a refused request leaves it alone.
 func (a *API) signUp(w http.ResponseWriter, r *http.Request, forSignInCode bool) error {
 	ctx := r.Context()
 	config := a.config
@@ -361,6 +362,13 @@ func (a *API) signUp(w http.ResponseWriter, r *http.Request, forSignInCode bool)
 			}
 		}
 
+		if isExisting && forSignInCode {
+			// After the sending, which can wait on a hook: the user row is not
+			// locked meanwhile.
+			if terr = a.discardPendingPassword(r, tx, user.ID); terr != nil {
+				return apierrors.NewInternalServerError("Database error updating user").WithInternalError(terr)
+			}
+		}
 		return nil
 	})
 

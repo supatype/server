@@ -140,11 +140,6 @@ func (a *API) SmsOtp(w http.ResponseWriter, r *http.Request) error {
 	if user != nil {
 		isNewUser = !user.HasConfirmedContact()
 	}
-	if user != nil && isNewUser {
-		if err := a.discardPendingPassword(r, db, user.ID); err != nil {
-			return apierrors.NewInternalServerError("Database error updating user").WithInternalError(err)
-		}
-	}
 	if isNewUser {
 		// User either doesn't exist or hasn't completed the signup process.
 		// Sign them up with temporary password.

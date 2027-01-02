@@ -1,7 +1,9 @@
 package auth
 
 import (
+	"fmt"
 	"net/http"
+	"time"
 
 	"github.com/supatype/server/internal/auth/models"
 )
@@ -102,6 +104,36 @@ func (ts *ConfirmationTestSuite) TestPhoneSignInCodeConfirmationDropsEarlierPass
 	ts.ok("/otp", map[string]interface{}{"phone": pendingPhone})
 	ts.ok("/verify", map[string]interface{}{"type": "sms", "phone": pendingPhone, "token": confirmationOTP})
 	ts.Equal(http.StatusBadRequest, ts.passwordSignIn("phone", pendingPhone))
+}
+
+// A request for a sign-in code that is refused changes nothing, so the sign-up
+// still waiting to be confirmed keeps its password.
+func (ts *ConfirmationTestSuite) TestRefusedSignInCodeKeepsPendingPassword() {
+	refusals := map[string]struct {
+		status int
+		apply  func()
+	}{
+		"asked again too soon": {http.StatusTooManyRequests, func() {
+			ts.Config.SMTP.MaxFrequency, ts.Config.Sms.MaxFrequency = time.Minute, time.Minute
+		}},
+		"sign-ups turned off": {http.StatusUnprocessableEntity, func() { ts.Config.DisableSignup = true }},
+	}
+	for name, refusal := range refusals {
+		for field, value := range map[string]string{"email": pendingEmail, "phone": pendingPhone} {
+			for _, autoconfirm := range []bool{false, true} {
+				ts.Run(fmt.Sprintf("%s/%s/autoconfirm=%v", name, field, autoconfirm), func() {
+					ts.SetupTest()
+					ts.ok("/signup", map[string]interface{}{field: value, "password": signupPassword})
+					before := ts.onlyUser()
+					refusal.apply()
+					ts.Config.Mailer.Autoconfirm, ts.Config.Sms.Autoconfirm = autoconfirm, autoconfirm
+					code, out := ts.post("/otp", map[string]interface{}{field: value})
+					ts.Equal(refusal.status, code, "%v", out)
+					ts.Equal(before.EncryptedPassword, ts.onlyUser().EncryptedPassword)
+				})
+			}
+		}
+	}
 }
 
 // A password an administrator gave a confirmed account is kept.

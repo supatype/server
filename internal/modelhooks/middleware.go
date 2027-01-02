@@ -83,6 +83,22 @@ type Options struct {
 	// Admit judges a request before its body is read into memory for a hook or a validator. Optional: it
 	// answers a refusal itself, and is false then.
 	Admit func(w http.ResponseWriter, req *http.Request) bool
+	// Refuse answers a write the caller can never make, before a hook or a validator is called for it: a
+	// hook may act on another service, and must not for somebody the database is about to refuse. Nil
+	// means the database decides. Optional: without it every hooked write reaches its hook.
+	Refuse func(req *http.Request, table string, op Operation) *Refusal
+}
+
+// refused is Refuse's answer, or nil without one.
+func (o Options) refused(req *http.Request, target Target) *Refusal {
+	if o.Refuse == nil || (target.Before == nil && len(target.Validators) == 0) {
+		return nil
+	}
+	refusal := o.Refuse(req, target.Table, target.Operation)
+	if refusal != nil {
+		hookLog(target).WithField("status", refusal.Status).Info("the caller may not make this write; no hook was called")
+	}
+	return refusal
 }
 
 type payload struct {

@@ -84,11 +84,17 @@ func (a *API) MCPKeysList(w http.ResponseWriter, r *http.Request) error {
 	return sendJSON(w, http.StatusOK, items)
 }
 
-// checkMCPKeyAAL refuses a key to a user who has MFA set up and is signed in without it: a key is a
-// long lived sign-in, so it must not be made from a weaker one than the account can give.
+// checkMCPKeyAAL applies checkNewSignInAAL to making an MCP API key.
 func checkMCPKeyAAL(highest models.AuthenticatorAssuranceLevel, session *models.Session) error {
+	return checkNewSignInAAL(highest, session, "create an MCP API key")
+}
+
+// checkNewSignInAAL refuses a user who has MFA set up and is signed in without it: a key or a
+// passkey is a long lived way to sign in, so it must not be made from a weaker sign-in than the
+// account can give.
+func checkNewSignInAAL(highest models.AuthenticatorAssuranceLevel, session *models.Session, action string) error {
 	if highest == models.AAL2 && (session == nil || !session.IsAAL2()) {
-		return apierrors.NewForbiddenError(apierrors.ErrorCodeInsufficientAAL, "AAL2 required to create an MCP API key when MFA is enabled")
+		return apierrors.NewForbiddenError(apierrors.ErrorCodeInsufficientAAL, "AAL2 required to %s when MFA is enabled", action)
 	}
 	return nil
 }

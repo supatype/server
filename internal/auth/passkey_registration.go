@@ -51,6 +51,9 @@ func (a *API) PasskeyRegistrationOptions(w http.ResponseWriter, r *http.Request)
 	if user.IsSSOUser {
 		return apierrors.NewUnprocessableEntityError(apierrors.ErrorCodeValidationFailed, "SSO users cannot register passkeys")
 	}
+	if err := checkNewSignInAAL(user.HighestPossibleAAL(), getSession(ctx), "add a passkey"); err != nil {
+		return err
+	}
 
 	// Check passkey limit
 	count, err := models.CountWebAuthnCredentialsByUserID(db, user.ID)
@@ -115,6 +118,9 @@ func (a *API) PasskeyRegistrationVerify(w http.ResponseWriter, r *http.Request) 
 
 	if user.IsSSOUser {
 		return apierrors.NewUnprocessableEntityError(apierrors.ErrorCodeValidationFailed, "SSO users cannot register passkeys")
+	}
+	if err := checkNewSignInAAL(user.HighestPossibleAAL(), getSession(ctx), "add a passkey"); err != nil {
+		return err
 	}
 
 	params := &PasskeyRegistrationVerifyParams{}

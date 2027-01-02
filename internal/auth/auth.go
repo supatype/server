@@ -31,7 +31,15 @@ func (a *API) requireAuthentication(w http.ResponseWriter, r *http.Request) (con
 	if err != nil {
 		return ctx, err
 	}
-	return ctx, err
+	return ctx, refuseBannedUser(getUser(ctx))
+}
+
+// refuseBannedUser refuses a banned user, whatever their access token says.
+func refuseBannedUser(user *models.User) error {
+	if user != nil && user.IsBanned() {
+		return apierrors.NewForbiddenError(apierrors.ErrorCodeUserBanned, "User is banned")
+	}
+	return nil
 }
 
 func (a *API) requireNotAnonymous(w http.ResponseWriter, r *http.Request) (context.Context, error) {

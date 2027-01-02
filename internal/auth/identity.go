@@ -120,6 +120,10 @@ func (a *API) LinkIdentity(w http.ResponseWriter, r *http.Request) error {
 
 func (a *API) linkIdentityToUser(r *http.Request, ctx context.Context, tx *storage.Connection, userData *provider.UserProvidedData, providerType string) (*models.User, error) {
 	targetUser := getTargetUser(ctx)
+	// A link started before a ban does not finish after it.
+	if err := refuseBannedUser(targetUser); err != nil {
+		return nil, err
+	}
 	identity, terr := models.FindIdentityByIdAndProvider(tx, userData.Metadata.Subject, providerType)
 	if terr != nil {
 		if !models.IsNotFoundError(terr) {

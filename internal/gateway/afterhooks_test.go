@@ -117,23 +117,24 @@ func TestTheRequestPathReadsBackFromTheManifestsPostgREST(t *testing.T) {
 	}
 }
 
-// Dead letters are kept only where there is a SQL login to keep them over, and a pool that cannot
-// open leaves deliveries logged, as they were before dead letters existed.
-func TestTheDeadLetterStoreOpensOnlyOnAUsableSQLLogin(t *testing.T) {
-	if store, closeStore := newDeadLetterStore(&config.Config{}); store != nil || closeStore != nil {
+// Dead letters and queued saves are kept only where there is a SQL login to keep them over, and a pool
+// that cannot open leaves deliveries logged and large saves sent as they are read.
+func TestTheHookStoresOpenOnlyOnAUsableSQLLogin(t *testing.T) {
+	none := func(s hookStores) bool { return s.deadLetters == nil && s.queue == nil && s.close == nil }
+	if !none(newHookStores(&config.Config{})) {
 		t.Fatal("no SQL DSN, no store")
 	}
-	if store, closeStore := openDeadLetterStore("postgres://u:p@host:notaport/db", deadLetterPoolConns); store != nil || closeStore != nil {
+	if !none(openHookStores("postgres://u:p@host:notaport/db", hookStoreConns)) {
 		t.Fatal("a connection string that does not parse must leave no store")
 	}
-	if store, closeStore := openDeadLetterStore("postgres://u:p@127.0.0.1:1/db", 0); store != nil || closeStore != nil {
+	if !none(openHookStores("postgres://u:p@127.0.0.1:1/db", 0)) {
 		t.Fatal("a pool that cannot hold a connection must leave no store")
 	}
-	store, closeStore := openDeadLetterStore("postgres://u:p@127.0.0.1:1/db", deadLetterPoolConns)
-	if store == nil || closeStore == nil {
+	stores := openHookStores("postgres://u:p@127.0.0.1:1/db", hookStoreConns)
+	if stores.deadLetters == nil || stores.queue == nil || stores.close == nil {
 		t.Fatal("a valid DSN opens a store without connecting, since the pool is lazy")
 	}
-	closeStore()
+	stores.close()
 }
 
 // idleLetters is a dead-letter store holding one letter, enough to answer a listing.

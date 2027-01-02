@@ -75,6 +75,29 @@ func (s *series) saveID() string {
 	return s.commitLSN + ":" + s.group.schema + "." + s.group.table + ":" + s.group.op
 }
 
+// lane is the hook the save is for.
+func (s *series) lane() lane {
+	return lane{schema: s.group.schema, table: s.group.table, function: s.group.cfg.Function}
+}
+
+// table is the table the save is of.
+func (s *series) table() table { return s.lane().of() }
+
+// place is where the save is among those of its table. Its lsn is 0 when that cannot be read.
+func (s *series) place() place {
+	at, _ := ParseLSN(s.commitLSN)
+	return place{at, s.group.kind}
+}
+
+// queued describes the save for the queue.
+func (s *series) queued() queuedSave {
+	g := s.group
+	return queuedSave{
+		lane: s.lane(), key: s.saveID(), commitLSN: s.commitLSN, kind: g.kind, operation: g.op, event: g.event,
+		depth: s.who.depth + 1, view: modelhooks.HookConfigView{TimeoutMs: g.cfg.TimeoutMs, OnUnavailable: g.cfg.OnUnavailable},
+	}
+}
+
 // deliveryID names one call: the save's id, and for a save sent in parts the rows
 // it carries, counted from 1. Naming the rows rather than the part keeps the id true if the hook's
 // rows per call changes between two deliveries of one save.
@@ -251,8 +274,8 @@ func rowKeys(key []string, rows, old []map[string]json.RawMessage) json.RawMessa
 
 // series cuts every call a batch owes into out. Rendering needs the session the slot was read on, so
 // it happens after the read and before the first call.
-func (b builder) series(ctx context.Context, read *batch, r renderer, out *spool) ([]orderedCalls, error) {
-	var all []orderedCalls
+func (b builder) series(ctx context.Context, read *batch, r renderer, out *spool) ([]*series, error) {
+	var all []*series
 	for _, txn := range read.txns {
 		p := b.plan(txn)
 		for _, g := range p.groups {

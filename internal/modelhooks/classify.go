@@ -212,10 +212,11 @@ func ViewsFromManifest(hooks map[string]proxy.TableHooks) map[string]TableHooksV
 		view := make(TableHooksView, len(events))
 		for event, cfg := range events {
 			view[event] = HookConfigEntry{
-				Function:      cfg.Function,
-				TimeoutMs:     cfg.TimeoutMs,
-				OnUnavailable: cfg.OnUnavailable,
-				RowsPerCall:   cfg.RowsPerCall,
+				Function:       cfg.Function,
+				TimeoutMs:      cfg.TimeoutMs,
+				OnUnavailable:  cfg.OnUnavailable,
+				RowsPerCall:    cfg.RowsPerCall,
+				SkipLargeSaves: cfg.WaitForLargeSaves != nil && !*cfg.WaitForLargeSaves,
 			}
 		}
 		views[table] = view

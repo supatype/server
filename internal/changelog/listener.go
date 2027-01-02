@@ -49,6 +49,11 @@ type Status struct {
 	// RetainedWALBytes is the WAL the slot holds on disk, as of the reader's last batch.
 	RetainedWALBytes int64  `json:"retained_wal_bytes,omitempty"`
 	LastError        string `json:"last_error,omitempty"`
+	// QueuedSaves and QueuedCalls are the large saves waiting to be sent and the calls they still owe,
+	// and OldestQueuedAt is when the one waiting longest was stored.
+	QueuedSaves    int64      `json:"queued_saves,omitempty"`
+	QueuedCalls    int64      `json:"queued_calls,omitempty"`
+	OldestQueuedAt *time.Time `json:"oldest_queued_at,omitempty"`
 }
 
 // Config wires a listener to the server.
@@ -72,6 +77,9 @@ type Config struct {
 	FiredOnRequest func(token string) (string, bool)
 	// DeadLetters keeps deliveries whose retries ran out. Nil means they are only logged.
 	DeadLetters DeadLetterStore
+	// Queue keeps large saves until they are sent, so the changes after them do not wait. Nil means each
+	// is sent as it is read.
+	Queue QueueStore
 	// Rebuild returns the tables whose committed changes feed a content rebuild, keyed by table. Nil
 	// or empty means none.
 	Rebuild func() map[string]proxy.TableSiteRebuild
@@ -106,6 +114,7 @@ type Config struct {
 type Listener struct {
 	cfg    Config
 	sender *sender
+	queue  *queue
 
 	dead *DeadLetters
 
@@ -135,6 +144,9 @@ func New(cfg Config) *Listener {
 	if cfg.DeadLetters != nil {
 		l.sender.dead = cfg.DeadLetters
 		l.dead = NewDeadLetters(cfg.DeadLetters, cfg.Dispatcher, cfg.Resolve, cfg.Hooks)
+	}
+	if cfg.Queue != nil {
+		l.queue = newQueue(cfg.Queue, l.sender, cfg.Hooks)
 	}
 	return l
 }
@@ -187,7 +199,10 @@ func (l *Listener) Run(ctx context.Context) {
 			return
 		}
 		if err != nil {
-			l.update(func(s *Status) { s.LastError, s.Role = err.Error(), "" })
+			l.update(func(s *Status) {
+				s.LastError, s.Role = err.Error(), ""
+				s.QueuedSaves, s.QueuedCalls, s.OldestQueuedAt = 0, 0, nil
+			})
 			Log().WithError(err).Warn("change-log session ended; reconnecting")
 		}
 		sleep(ctx, defaultBackoff(min(attempt, 4)))
@@ -226,6 +241,11 @@ func (l *Listener) session(ctx context.Context) error {
 		return err
 	}
 	defer func() { _ = conn.Close(context.WithoutCancel(ctx)) }()
+	// One read decodes a whole transaction before its first row comes back, and a role's own limit is
+	// sized for API queries. A large import would be cut off at the same place every time.
+	if _, err := conn.Exec(ctx, `SET statement_timeout = 0`); err != nil {
+		return err
+	}
 	s := slot{conn: conn, name: l.cfg.Slot}
 
 	if err := l.waitForWork(ctx, s); err != nil {
@@ -317,7 +337,17 @@ func (l *Listener) waitForLock(ctx context.Context, s slot) error {
 
 // read is the reader loop: one batch at a time, pausing while a schema push runs.
 func (l *Listener) read(ctx context.Context, s slot) error {
+	// The queue is closed before the session is, since the reader lock that lets it send goes with it.
+	defer l.queue.start(ctx)()
 	for {
+		// Asked here as well as when a save is stored, so what an earlier session left is sent even if
+		// nothing more is ever written.
+		if !l.queue.ready(ctx) && l.queue.holding() {
+			if !sleep(ctx, l.cfg.Poll) {
+				return ctx.Err()
+			}
+			continue
+		}
 		pushing, err := s.pushLockHeld(ctx)
 		if err != nil {
 			return err
@@ -331,15 +361,44 @@ func (l *Listener) read(ctx context.Context, s slot) error {
 		if wal, err := s.retainedWAL(ctx); err == nil {
 			l.update(func(st *Status) { st.RetainedWALBytes = wal })
 		}
-		if n == 0 && !sleep(ctx, l.cfg.Poll) {
+		l.reportQueue(ctx)
+		if pause := l.pause(n); pause > 0 && !sleep(ctx, pause) {
 			return ctx.Err()
 		}
 	}
 }
 
-// readBatch folds one batch into the content rebuild count, delivers it, and then moves the slot past
-// it, returning how many hooked saves it delivered, and one for the batch. The slot does not move if
-// delivery or the fold was cut short.
+// nothingOwed is the pause after a batch that owed no hook anything, while the queue is sending. The
+// queue writes to the database for every call it makes, and each write would bring another read at once.
+const nothingOwed = 250 * time.Millisecond
+
+// pause is how long to wait after a read, given what it returned.
+func (l *Listener) pause(n int) time.Duration {
+	switch n {
+	case 0:
+		return l.cfg.Poll
+	case 1:
+		if l.queue.sending() {
+			return min(nothingOwed, l.cfg.Poll)
+		}
+	}
+	return 0
+}
+
+// reportQueue puts what the queue owes on the status.
+func (l *Listener) reportQueue(ctx context.Context) {
+	owed := l.queue.count(ctx)
+	l.update(func(st *Status) {
+		st.QueuedSaves, st.QueuedCalls, st.OldestQueuedAt = owed.Saves, owed.Calls, nil
+		if !owed.Oldest.IsZero() {
+			st.OldestQueuedAt = &owed.Oldest
+		}
+	})
+}
+
+// readBatch folds one batch into the content rebuild count, delivers or queues it, and then moves the
+// slot past it, returning how many hooked saves it held, and one for the batch. The slot does not move
+// if delivery or the fold was cut short.
 func (l *Listener) readBatch(ctx context.Context, s slot) (int, error) {
 	b := l.builder()
 	rebuild := l.rebuildMap()
@@ -378,16 +437,20 @@ func (l *Listener) readBatch(ctx context.Context, s slot) (int, error) {
 	if err := l.deliver(ctx, s, owed); err != nil {
 		return 0, err
 	}
-	return len(owed) + 1, s.advance(ctx, read.last)
+	if err := s.advance(ctx, read.last); err != nil {
+		return 0, err
+	}
+	l.queue.passed(ctx, read.last)
+	return len(owed) + 1, nil
 }
 
 // sessionCheck is how often a delivery checks that the session holding the reader lock is alive.
 const sessionCheck = 15 * time.Second
 
-// deliver sends every call the batch owes. A large save can take many minutes, so the session is
-// checked meanwhile. If it is lost the delivery stops, because the reader lock went with it and
+// deliver queues the large saves of a batch and sends every call of the others. Those can take many
+// minutes too, so the session is checked meanwhile. If it is lost the delivery stops, because the reader lock went with it and
 // another replica may now be sending the same calls.
-func (l *Listener) deliver(ctx context.Context, s slot, owed []orderedCalls) error {
+func (l *Listener) deliver(ctx context.Context, s slot, owed []*series) error {
 	if len(owed) == 0 {
 		return ctx.Err()
 	}
@@ -405,7 +468,10 @@ func (l *Listener) deliver(ctx context.Context, s slot, owed []orderedCalls) err
 			stop(fmt.Errorf("the change-log session was lost during a delivery: %w", err))
 		}
 	}()
-	err := l.sender.sendAll(sending, owed)
+	direct, err := l.queue.route(sending, owed)
+	if err == nil {
+		err = l.sender.sendAll(sending, direct)
+	}
 	close(done)
 	// The session takes one query at a time, so wait for a check in progress.
 	<-checked

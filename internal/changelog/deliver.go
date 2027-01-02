@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/sirupsen/logrus"
 	"github.com/supatype/server/internal/modelhooks"
 )
@@ -97,16 +99,23 @@ func (s *sender) sendSeries(ctx context.Context, calls orderedCalls) error {
 		if err != nil {
 			return err
 		}
-		if missed >= giveUpAfter && s.keepUntried(ctx, d) {
-			continue
-		}
-		if s.sendOne(ctx, d) {
-			missed = 0
-		} else {
-			missed++
-		}
+		missed, _ = s.sendNext(ctx, d, missed)
 	}
 	return nil
+}
+
+// sendNext makes one call of a save, given how many before it in a row have given up, and returns that
+// count with this call in it. settled is false for a call that was cut short, and for one that gave up
+// and could not be kept.
+func (s *sender) sendNext(ctx context.Context, d Delivery, missed int) (after int, settled bool) {
+	if missed >= giveUpAfter && s.keepUntried(ctx, d) {
+		return missed, true
+	}
+	answered, settled := s.sendOne(ctx, d)
+	if answered {
+		return 0, true
+	}
+	return missed + 1, settled
 }
 
 func deliveryLog(d Delivery) *logrus.Entry {
@@ -117,24 +126,25 @@ func deliveryLog(d Delivery) *logrus.Entry {
 	})
 }
 
-// sendOne calls one hook, retrying while it does not answer, and reports whether it did.
-func (s *sender) sendOne(ctx context.Context, d Delivery) bool {
+// sendOne calls one hook, retrying while it does not answer, and reports whether it did, and whether the
+// call is settled: answered, or given up on with nothing more to be done for it.
+func (s *sender) sendOne(ctx context.Context, d Delivery) (answered, settled bool) {
 	log := deliveryLog(d)
 	var reason string
 	for attempt := 0; attempt < s.attempts; attempt++ {
 		if attempt > 0 && !sleep(ctx, s.backoff(attempt-1)) {
-			return false
+			return false, false
 		}
 		var done bool
 		if reason, done = attemptOnce(ctx, s.call, s.resolve, d, log); done {
-			return true
+			return true, true
 		}
 		log.WithFields(logrus.Fields{"attempt": attempt + 1, "reason": reason}).Warn("after hook did not answer")
 	}
-	if ctx.Err() == nil {
-		s.giveUp(ctx, d, s.attempts, reason)
+	if ctx.Err() != nil {
+		return false, false
 	}
-	return false
+	return false, s.giveUp(ctx, d, s.attempts, reason)
 }
 
 // keepUntried keeps a delivery that was never made as a dead letter, and reports whether it could.
@@ -159,18 +169,22 @@ func (s *sender) keep(ctx context.Context, d Delivery, attempts int, reason stri
 }
 
 // giveUp keeps a delivery whose attempts ran out as a dead letter, so the slot can move on without
-// losing it. A store that fails leaves the delivery lost, as it was before dead letters, and says so.
-func (s *sender) giveUp(ctx context.Context, d Delivery, attempts int, reason string) {
+// losing it. It reports false when the store failed, which loses the delivery unless the caller has it
+// stored. A store that will never take this one, such as for a character Postgres cannot hold, is not a
+// reason to try again.
+func (s *sender) giveUp(ctx context.Context, d Delivery, attempts int, reason string) bool {
 	log := deliveryLog(d).WithFields(logrus.Fields{"attempts": attempts, "reason": reason})
 	if s.dead == nil {
 		log.Error("after hook gave up; this change was not delivered")
-		return
+		return true
 	}
 	if err := s.keep(ctx, d, attempts, reason); err != nil {
 		log.WithError(err).Error("after hook gave up and the dead letter could not be saved; this change was not delivered")
-		return
+		var refused *pgconn.PgError
+		return errors.As(err, &refused) && strings.HasPrefix(refused.Code, "22")
 	}
 	log.Error("after hook gave up; the delivery is kept as a dead letter and can be replayed")
+	return true
 }
 
 // attemptOnce makes one call. done is true when the hook answered, whatever it said.

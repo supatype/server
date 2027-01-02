@@ -3,6 +3,8 @@ package siterebuild
 import (
 	"testing"
 	"time"
+
+	"github.com/supatype/server/internal/changelog"
 )
 
 var t0 = time.Date(2026, 12, 13, 10, 0, 0, 0, time.UTC)
@@ -58,13 +60,13 @@ func TestRetryWaitsFollowTheContract(t *testing.T) {
 }
 
 func TestParseLSNOrdersAcrossTheHighWord(t *testing.T) {
-	a, _ := ParseLSN("0/FFFFFFFF")
-	b, _ := ParseLSN("1/0")
-	c, _ := ParseLSN("1/A")
+	a, _ := changelog.ParseLSN("0/FFFFFFFF")
+	b, _ := changelog.ParseLSN("1/0")
+	c, _ := changelog.ParseLSN("1/A")
 	if !(a < b && b < c) {
 		t.Errorf("%d %d %d out of order", a, b, c)
 	}
-	if _, err := ParseLSN("nonsense"); err == nil {
+	if _, err := changelog.ParseLSN("nonsense"); err == nil {
 		t.Error("nonsense was accepted")
 	}
 }

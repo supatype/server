@@ -135,13 +135,12 @@ func (d *DeadLetters) replayOne(ctx context.Context, l DeadLetter, hooks map[str
 // delivery rebuilds the call the dead letter stands for, with the hook's current timeout if it has
 // one and the stored one otherwise.
 func delivery(l DeadLetter, payload []byte, hooks map[string]modelhooks.TableHooksView) Delivery {
-	view := modelhooks.HookConfigView{TimeoutMs: l.TimeoutMs, OnUnavailable: l.OnUnavailable}
-	if ms := hooks[l.Table][l.Event].TimeoutMs; ms > 0 {
-		view.TimeoutMs = ms
-	}
-	return Delivery{
-		Event: l.Event, Function: l.Function, View: view, Depth: l.Depth,
+	d := Delivery{
+		Event: l.Event, Function: l.Function, Depth: l.Depth,
+		View:       modelhooks.HookConfigView{TimeoutMs: l.TimeoutMs, OnUnavailable: l.OnUnavailable},
 		DeliveryID: l.DeliveryID, Body: payload,
 		Schema: l.Schema, Table: l.Table, Operation: l.Operation,
 	}
+	d.View.TimeoutMs = currentTimeout(hooks, d)
+	return d
 }

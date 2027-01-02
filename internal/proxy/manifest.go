@@ -257,6 +257,10 @@ type HookConfig struct {
 	// RowsPerCall is the most rows one call of an after hook carries. A save with more is sent in
 	// several calls. Zero means the listener's default, and other hooks ignore it.
 	RowsPerCall int `json:"rowsPerCall,omitempty"`
+
+	// WaitForLargeSaves is false for an after hook whose later saves may be sent while a large save of
+	// the same table is still on its way. Nil means they wait, and other hooks ignore it.
+	WaitForLargeSaves *bool `json:"waitForLargeSaves,omitempty"`
 }
 
 // Load reads and parses the manifest at path.

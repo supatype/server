@@ -159,8 +159,12 @@ func TestLiveSessionEndsWhenShutdownComesWhileWaiting(t *testing.T) {
 
 func TestLiveAShutdownMidDeliveryLeavesTheSlotWhereItWas(t *testing.T) {
 	// Reads the body first: a server only notices a client that hung up once the body is consumed.
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
 	hang := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.Copy(io.Discard, r.Body)
+		// Shut down only once the call is under way, however long the read before it took.
+		cancel()
 		<-r.Context().Done()
 	}))
 	t.Cleanup(hang.Close)
@@ -177,8 +181,6 @@ func TestLiveAShutdownMidDeliveryLeavesTheSlotWhereItWas(t *testing.T) {
 	}
 	exec(t, cfg.DSN, `INSERT INTO public.live_posts VALUES (61, 'pending', 'x')`)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
-	defer cancel()
 	if _, err := l.readBatch(ctx, s); err == nil {
 		t.Fatal("a delivery cut short by shutdown must be reported")
 	}

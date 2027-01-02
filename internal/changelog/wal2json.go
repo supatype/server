@@ -22,12 +22,16 @@ const (
 // held as one JSON document. Numerics are left as JSON numbers on purpose: the rows go to a hook
 // as JSON, and the literal survives decoding here as a json.RawMessage, so a bigint past 2^53 or a
 // numeric's scale reaches the hook exactly as Postgres printed it, which is how PostgREST prints it.
+//
+// The tables of the queue of large saves are left out. The listener writes them itself, and would
+// otherwise be handed every stored call back.
 var SlotOptions = []string{
 	"format-version", "2",
 	"include-pk", "1",
 	"include-lsn", "1",
 	"include-transaction", "1",
 	"include-types", "1",
+	"filter-tables", hookSavesTable + "," + hookPartsTable,
 }
 
 // record is one wal2json format 2 row.

@@ -45,3 +45,19 @@ func TestAzureWithoutATenantIDExpectsNoIssuer(t *testing.T) {
 		require.Empty(t, azureFor(t, url).ExpectedIssuer, url)
 	}
 }
+
+// Microsoft writes a tenant's ID one way in its tokens, however the address is configured.
+func TestAzureTenantIDIsReadInAnySpelling(t *testing.T) {
+	const id = "9188040d-6c67-4c5b-b112-36a304b66dad"
+	const login, external = "https://login.microsoftonline.com/" + id + "/v2.0", "https://" + id + ".ciamlogin.com/" + id + "/v2.0"
+	for url, issuer := range map[string]string{
+		"https://login.microsoftonline.com/9188040D-6C67-4C5B-B112-36A304B66DAD":                          login,
+		"https://login.microsoftonline.com/9188040d6c674c5bb11236a304b66dad/":                             login,
+		"https://Login.MicrosoftOnline.com/" + id:                                                         login,
+		"https://9188040D-6C67-4C5B-B112-36A304B66DAD.ciamlogin.com/9188040D-6C67-4C5B-B112-36A304B66DAD": external,
+		"https://" + id + ".ciamlogin.com/9188040d6c674c5bb11236a304b66dad":                               external,
+		"https://contoso.ciamlogin.com/" + id:                                                             "",
+	} {
+		require.Equal(t, issuer, azureFor(t, url).ExpectedIssuer, url)
+	}
+}

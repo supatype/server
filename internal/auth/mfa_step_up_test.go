@@ -205,3 +205,36 @@ func TestAFactorRemovedDuringItsCheckLeavesNoRaisedSession(t *testing.T) {
 		}
 	}
 }
+
+// A WebAuthn factor registers a credential once. From then on it answers with that credential.
+func TestAWebAuthnFactorAnswersWithItsOwnCredential(t *testing.T) {
+	r := newStepUpRig(t)
+	u := r.user("device@example.com")
+	f := r.stepUpFactor(u, models.WebAuthn)
+	token, session := r.signIn(u, models.PasswordGrant, models.GrantParams{})
+
+	another := &stepUpFactor{Factor: f.Factor, device: &virtualAuthenticator{rpID: "localhost", origin: "http://localhost"}}
+	w := r.verifyFactor(token.Token, another, r.registerDevice(token.Token, another))
+	require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+	stored, computed := r.levelOf(u, session)
+	require.Equal(t, []string{"aal1", "aal1"}, []string{stored, computed})
+
+	w = r.verifyFactor(token.Token, f, r.answer(token.Token, f))
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+}
+
+// An unverified factor is verified by registering, not by another factor's credential.
+func TestAnUnverifiedWebAuthnFactorMustRegister(t *testing.T) {
+	r := newStepUpRig(t)
+	u := r.user("second-device@example.com")
+	f := r.stepUpFactor(u, models.WebAuthn)
+	token, _ := r.signIn(u, models.PasswordGrant, models.GrantParams{})
+	unverified := models.NewWebAuthnFactor(u, "second")
+	require.NoError(t, r.api.db.Create(unverified))
+
+	w := r.verifyFactor(token.Token, &stepUpFactor{Factor: unverified}, r.answer(token.Token, &stepUpFactor{Factor: unverified, device: f.device}))
+	require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+	stored, err := models.FindFactorByFactorID(r.api.db, unverified.ID)
+	require.NoError(t, err)
+	require.True(t, stored.IsUnverified())
+}

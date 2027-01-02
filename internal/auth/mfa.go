@@ -923,6 +923,19 @@ func (a *API) verifyPhoneFactor(w http.ResponseWriter, r *http.Request, params *
 	return sendJSON(w, http.StatusOK, token)
 }
 
+// checkWebAuthnCeremony has an unverified factor register a credential, and a verified one sign with
+// the credential it registered.
+func checkWebAuthnCeremony(factor *models.Factor, ceremony string) error {
+	expected := "create"
+	if factor.IsVerified() {
+		expected = "request"
+	}
+	if ceremony != expected {
+		return apierrors.NewBadRequestError(apierrors.ErrorCodeValidationFailed, "WebAuthn type must be %s for a factor that is %s", expected, factor.Status)
+	}
+	return nil
+}
+
 func (a *API) verifyWebAuthnFactor(w http.ResponseWriter, r *http.Request, params *VerifyFactorParams) error {
 	ctx := r.Context()
 	config := a.config
@@ -946,6 +959,9 @@ func (a *API) verifyWebAuthnFactor(w http.ResponseWriter, r *http.Request, param
 		if err != nil {
 			return err
 		}
+	}
+	if err := checkWebAuthnCeremony(factor, params.WebAuthn.Type); err != nil {
+		return err
 	}
 
 	challenge, err := a.validateChallenge(r, db, factor, params.ChallengeID)
@@ -982,6 +998,9 @@ func (a *API) verifyWebAuthnFactor(w http.ResponseWriter, r *http.Request, param
 	err = db.Transaction(func(tx *storage.Connection) error {
 		var terr error
 		if factor, challenge, terr = a.claimChallenge(r, tx, factor, challenge.ID); terr != nil {
+			return terr
+		}
+		if terr = checkWebAuthnCeremony(factor, params.WebAuthn.Type); terr != nil {
 			return terr
 		}
 		if terr = models.NewAuditLogEntry(config.AuditLog, r, tx, user, models.VerifyFactorAction, utilities.GetIPAddress(r), map[string]interface{}{

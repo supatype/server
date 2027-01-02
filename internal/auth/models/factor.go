@@ -60,6 +60,12 @@ const (
 	TokenExchange
 )
 
+// IsRecovery reports whether signing in this way proves control of the account's email or phone, as
+// a password reset does.
+func (authMethod AuthenticationMethod) IsRecovery() bool {
+	return authMethod == OTP || authMethod == MagicLink || authMethod == Recovery
+}
+
 func (authMethod AuthenticationMethod) String() string {
 	switch authMethod {
 	case OAuth:

@@ -106,6 +106,18 @@ func (Session) TableName() string {
 	return tableName
 }
 
+// IsRecovery reports whether any sign-in of this session was a recovery one. The session's AMR
+// claims must be loaded.
+func (s *Session) IsRecovery() bool {
+	for _, claim := range s.AMRClaims {
+		method, err := ParseAuthenticationMethod(claim.GetAuthenticationMethod())
+		if err == nil && method.IsRecovery() {
+			return true
+		}
+	}
+	return false
+}
+
 // IsOAuthClientSession reports whether the session was opened by an OAuth client.
 func (s *Session) IsOAuthClientSession() bool {
 	return s.OAuthClientID != nil && *s.OAuthClientID != uuid.Nil

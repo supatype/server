@@ -389,7 +389,7 @@ func (a *API) signUp(w http.ResponseWriter, r *http.Request, forSignInCode bool)
 			if config.Mailer.Autoconfirm || config.Sms.Autoconfirm {
 				return apierrors.NewUnprocessableEntityError(apierrors.ErrorCodeUserAlreadyExists, "User already registered")
 			}
-			return sendJSON(w, http.StatusOK, repeatedSignupUser(params))
+			return sendJSON(w, http.StatusOK, a.repeatedSignupUser(params, nil))
 		}
 		return err
 	}
@@ -433,6 +433,9 @@ func (a *API) signUp(w http.ResponseWriter, r *http.Request, forSignInCode bool)
 	if err := a.triggerAfterUserCreated(r, db, user); err != nil {
 		return apierrors.NewInternalServerError("Error invoking hook").WithInternalError(err)
 	}
+	if isExisting {
+		user = a.repeatedSignupUser(params, user)
+	}
 	return sendJSON(w, http.StatusOK, user)
 }
 
@@ -452,17 +455,30 @@ func addClientData(identityData, data map[string]interface{}) map[string]interfa
 	return userMetaData
 }
 
-// repeatedSignupUser answers a sign-up for an account that exists. It is built
-// from the request alone, so it carries nothing of that account.
-func repeatedSignupUser(params *SignupParams) *models.User {
+// repeatedSignupUser answers a sign-up for an account that exists, with the
+// fields a first sign-up has. It is built from the request, so it carries
+// nothing of that account.
+//
+// pending is the account when it was sent its confirmation again, and nil when
+// nothing was sent. A pending one is answered with its own ID and identity,
+// since that is the account the confirmation opens. Without one the identities
+// are empty, which clients read as "this address already has an account".
+func (a *API) repeatedSignupUser(params *SignupParams, pending *models.User) *models.User {
 	now := time.Now()
+	stored := now.Round(time.Microsecond) // as the database keeps it
+	id := uuid.Must(uuid.NewV4())
+	if pending != nil {
+		id = pending.ID
+	}
+	identityData := structs.Map(provider.Claims{Subject: id.String(), Email: params.Email})
 	u := &models.User{
-		ID:                 uuid.Must(uuid.NewV4()),
+		ID:                 id,
 		Aud:                params.Aud,
-		CreatedAt:          now,
-		UpdatedAt:          now,
+		Role:               a.newUserRole(),
+		CreatedAt:          stored,
+		UpdatedAt:          stored,
 		ConfirmationSentAt: &now,
-		UserMetaData:       params.Data,
+		UserMetaData:       addClientData(identityData, params.Data),
 		AppMetaData: map[string]interface{}{
 			"provider":  params.Provider,
 			"providers": []string{params.Provider},
@@ -476,22 +492,38 @@ func repeatedSignupUser(params *SignupParams) *models.User {
 	case "phone":
 		u.Phone = storage.NullString(params.Phone)
 	}
+	if pending != nil {
+		u.Identities = identitiesAsNew(pending.Identities, u, identityData)
+	}
 	return u
 }
 
-func (a *API) signupNewUser(conn *storage.Connection, user *models.User) (*models.User, error) {
-	config := a.config
+// identitiesAsNew is identities as a first sign-up answered with u has them.
+func identitiesAsNew(identities []models.Identity, u *models.User, identityData map[string]interface{}) []models.Identity {
+	shown := make([]models.Identity, 0, len(identities))
+	for _, identity := range identities {
+		identity.IdentityData, identity.Email = identityData, u.Email
+		identity.CreatedAt, identity.UpdatedAt, identity.LastSignInAt = u.CreatedAt, u.UpdatedAt, u.ConfirmationSentAt
+		shown = append(shown, identity)
+	}
+	return shown
+}
 
+// newUserRole is the role a new account gets.
+func (a *API) newUserRole() string {
+	if role := strings.TrimSpace(a.config.JWT.DefaultGroupName); role != "" {
+		return role
+	}
+	return "authenticated"
+}
+
+func (a *API) signupNewUser(conn *storage.Connection, user *models.User) (*models.User, error) {
 	err := conn.Transaction(func(tx *storage.Connection) error {
 		var terr error
 		if terr = tx.Create(user); terr != nil {
 			return apierrors.NewInternalServerError("Database error saving new user").WithInternalError(terr)
 		}
-		role := strings.TrimSpace(config.JWT.DefaultGroupName)
-		if role == "" {
-			role = "authenticated"
-		}
-		if terr = user.SetRole(tx, role); terr != nil {
+		if terr = user.SetRole(tx, a.newUserRole()); terr != nil {
 			return apierrors.NewInternalServerError("Database error updating user").WithInternalError(terr)
 		}
 		return nil

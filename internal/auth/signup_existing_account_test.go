@@ -1,8 +1,11 @@
 package auth
 
 import (
+	"fmt"
 	"net/http"
+	"time"
 
+	"github.com/gofrs/uuid"
 	"github.com/supatype/server/internal/auth/models"
 )
 
@@ -94,6 +97,71 @@ func (ts *ConfirmationTestSuite) TestAutoconfirmLeavesUnconfirmedAccountUnconfir
 			ts.requireRepeatedSignup(ts.onlyUser(), c.body)
 		})
 	}
+}
+
+// A repeated sign-up is answered with the same fields as a first one, all from
+// the request. The empty identities list is the documented sign of an address
+// that already has an account, so that one difference stays, and an account
+// still waiting to be confirmed, which is sent its confirmation again, has the
+// identity and the ID it will sign in with.
+func (ts *ConfirmationTestSuite) TestRepeatedSignupAnswerMatchesFirst() {
+	first := map[string]interface{}{"name": "First", "plan": "pro"}
+	second := map[string]interface{}{"name": "Second"}
+	for field, values := range map[string][2]string{
+		"email": {pendingEmail, "other@example.com"},
+		"phone": {pendingPhone, "447700900125"},
+	} {
+		for _, confirmed := range []bool{false, true} {
+			ts.Run(fmt.Sprintf("%s confirmed=%v", field, confirmed), func() {
+				ts.SetupTest()
+				ts.Config.Sms.TestOTP["447700900125"] = confirmationOTP
+				signUp := func(value string, data map[string]interface{}) map[string]interface{} {
+					return ts.ok("/signup", map[string]interface{}{field: value, "password": signupPassword, "data": data})
+				}
+				account := signUp(values[0], first)["id"]
+				if confirmed {
+					u := ts.onlyUser()
+					ts.Require().NoError(u.Confirm(ts.API.db))
+				}
+				repeated, fresh := signUp(values[0], second), signUp(values[1], second)
+
+				ts.Equal(!confirmed, repeated["id"] == account)
+				if confirmed {
+					ts.Equal([]interface{}{}, repeated["identities"])
+					delete(repeated, "identities")
+					delete(fresh, "identities")
+				}
+				ts.Equal(withoutValues(fresh, values[1]), withoutValues(repeated, values[0]))
+			})
+		}
+	}
+}
+
+// withoutValues is an answer with its IDs, times and the given address blanked,
+// which is all that two answers to the same request may differ in.
+func withoutValues(answer interface{}, address string) interface{} {
+	switch v := answer.(type) {
+	case map[string]interface{}:
+		out := map[string]interface{}{}
+		for key, value := range v {
+			out[key] = withoutValues(value, address)
+		}
+		return out
+	case []interface{}:
+		out := []interface{}{}
+		for _, value := range v {
+			out = append(out, withoutValues(value, address))
+		}
+		return out
+	case string:
+		if _, err := uuid.FromString(v); err == nil || v == address {
+			return "blank"
+		}
+		if _, err := time.Parse(time.RFC3339Nano, v); err == nil {
+			return "time"
+		}
+	}
+	return answer
 }
 
 // onlyUser is the one account the test made.

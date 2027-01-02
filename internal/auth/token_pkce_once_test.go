@@ -21,7 +21,7 @@ func (ts *TokenTestSuite) TestOneSignInCodeRedeemedTwiceAtOnce() {
 	sum := sha256.Sum256([]byte(verifier))
 	twice := 0
 	for i := range rounds {
-		code := fmt.Sprintf("race-code-%d", i)
+		code := fmt.Sprintf("once-code-%d", i)
 		flow, err := models.NewFlowState(models.FlowStateParams{
 			ProviderType:         "github",
 			AuthenticationMethod: models.OAuth,

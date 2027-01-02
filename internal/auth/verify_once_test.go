@@ -107,3 +107,47 @@ func (ts *VerifyTestSuite) sendTogether(requests ...*http.Request) int {
 	}
 	return count
 }
+
+// A secure email change started with PKCE needs the code from each address, in either form.
+func (ts *VerifyTestSuite) TestSecureEmailChangeNeedsBothCodes() {
+	const current, next = "test@example.com", "new@example.com"
+	ts.Config.Mailer.SecureEmailChangeEnabled = true
+	ts.Config.Mailer.Autoconfirm = false
+	u, err := models.FindUserByEmailAndAudience(ts.API.db, current, ts.Config.JWT.Aud)
+	ts.Require().NoError(err)
+	now := time.Now()
+	u.EmailChange, u.EmailChangeSentAt = next, &now
+	u.EmailChangeTokenCurrent = PKCEPrefix + crypto.GenerateTokenHash(current, "111111")
+	u.EmailChangeTokenNew = PKCEPrefix + crypto.GenerateTokenHash(next, "222222")
+	ts.Require().NoError(ts.API.db.Update(u))
+	ts.Require().NoError(models.CreateOneTimeToken(ts.API.db, u.ID, current, u.EmailChangeTokenCurrent, models.EmailChangeTokenCurrent))
+	ts.Require().NoError(models.CreateOneTimeToken(ts.API.db, u.ID, next, u.EmailChangeTokenNew, models.EmailChangeTokenNew))
+
+	verify := func(email, token string) int {
+		raw, err := json.Marshal(map[string]string{"type": mail.EmailChangeVerification, "email": email, "token": token})
+		ts.Require().NoError(err)
+		req := httptest.NewRequest(http.MethodPost, "http://localhost/verify", bytes.NewReader(raw))
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		ts.API.handler.ServeHTTP(w, req)
+		return w.Code
+	}
+	emailNow := func() string {
+		stored, err := models.FindUserByID(ts.API.db, u.ID)
+		ts.Require().NoError(err)
+		return stored.GetEmail()
+	}
+	ts.Equal(http.StatusOK, verify(next, "222222"))
+	ts.Equal(http.StatusForbidden, verify(next, "222222"), "the same code again")
+	ts.Equal(current, emailNow(), "one address is not enough")
+	ts.Equal(http.StatusOK, verify(current, "111111"))
+	ts.Equal(next, emailNow())
+}
+
+// A code held by the text provider answers for the number it was checked against.
+func (ts *VerifyTestSuite) TestProviderHeldCodeAnswersForItsNumber() {
+	checked := &models.User{Phone: "1", PhoneChange: "2"}
+	ts.True(stillHoldsToken(checked, &models.User{Phone: "1", PhoneChange: "2"}, "hash"))
+	ts.False(stillHoldsToken(checked, &models.User{Phone: "1", PhoneChange: "3"}, "hash"))
+	ts.False(stillHoldsToken(checked, &models.User{Phone: "2"}, "hash"))
+}

@@ -257,8 +257,7 @@ func (a *API) PKCE(ctx context.Context, w http.ResponseWriter, r *http.Request) 
 
 	var token *AccessTokenResponse
 	err = db.Transaction(func(tx *storage.Connection) error {
-		// The code was read before this transaction. Hold its row and look again, so that of two
-		// requests carrying one code the second finds it gone.
+		// The code was read before this transaction, so read it again under its row lock.
 		if _, terr := models.LockFlowState(tx, flowState.ID); models.IsNotFoundError(terr) {
 			return apierrors.NewNotFoundError(apierrors.ErrorCodeFlowStateNotFound, "invalid flow state, no valid flow state found")
 		} else if terr != nil {

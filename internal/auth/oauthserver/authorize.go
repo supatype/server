@@ -210,8 +210,7 @@ func (s *Server) OAuthServerGetAuthorization(w http.ResponseWriter, r *http.Requ
 	authorizationID := chi.URLParam(r, "authorization_id")
 	observability.LogEntrySetField(r, "authorization_id", authorizationID)
 
-	// Everything from finding the authorization to approving it is one transaction holding its row
-	// lock, so a second person opening it at the same moment waits, and then finds it taken.
+	// Everything from finding the authorization to approving it is one transaction holding its row lock.
 	var authorization *models.OAuthServerAuthorization
 	var approved bool
 	err := db.Transaction(func(tx *storage.Connection) error {

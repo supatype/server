@@ -567,16 +567,18 @@ func (a *API) emailChangeVerify(r *http.Request, conn *storage.Connection, param
 
 			user.EmailChangeConfirmStatus = singleConfirmation
 
-			if params.Token == user.EmailChangeTokenCurrent || params.TokenHash == user.EmailChangeTokenCurrent || (currentOTT != nil && params.TokenHash == currentOTT.TokenHash) {
+			if params.Token == user.EmailChangeTokenCurrent || isSameToken(params.TokenHash, user.EmailChangeTokenCurrent) || (currentOTT != nil && params.TokenHash == currentOTT.TokenHash) {
 				user.EmailChangeTokenCurrent = ""
 				if terr := models.ClearOneTimeTokenForUser(tx, user.ID, models.EmailChangeTokenCurrent); terr != nil {
 					return terr
 				}
-			} else if params.Token == user.EmailChangeTokenNew || params.TokenHash == user.EmailChangeTokenNew || (newOTT != nil && params.TokenHash == newOTT.TokenHash) {
+			} else if params.Token == user.EmailChangeTokenNew || isSameToken(params.TokenHash, user.EmailChangeTokenNew) || (newOTT != nil && params.TokenHash == newOTT.TokenHash) {
 				user.EmailChangeTokenNew = ""
 				if terr := models.ClearOneTimeTokenForUser(tx, user.ID, models.EmailChangeTokenNew); terr != nil {
 					return terr
 				}
+			} else {
+				return tokenExpiredError()
 			}
 			if terr := tx.UpdateOnly(user, "email_change_confirm_status", "email_change_token_current", "email_change_token_new"); terr != nil {
 				return terr
@@ -791,7 +793,9 @@ func (a *API) verifyUserAndToken(conn *storage.Connection, params *VerifyParams,
 // byHash says the user was found by the token itself.
 func claimOneTimeToken(tx *storage.Connection, checked *models.User, tokenHash string, byHash bool) (*models.User, error) {
 	user, err := models.LockUser(tx, checked.ID)
-	if err != nil {
+	if models.IsNotFoundError(err) {
+		return nil, tokenExpiredError()
+	} else if err != nil {
 		return nil, apierrors.NewInternalServerError("Database error locking user").WithInternalError(err)
 	}
 	unused := stillHoldsToken(checked, user, tokenHash)
@@ -801,13 +805,18 @@ func claimOneTimeToken(tx *storage.Connection, checked *models.User, tokenHash s
 		}
 	}
 	if !unused {
-		return nil, apierrors.NewForbiddenError(apierrors.ErrorCodeOTPExpired, "Token has expired or is invalid").WithInternalMessage("token was used by another request")
+		return nil, tokenExpiredError()
 	}
 	return user, nil
 }
 
+func tokenExpiredError() *HTTPError {
+	return apierrors.NewForbiddenError(apierrors.ErrorCodeOTPExpired, "Token has expired or is invalid").WithInternalMessage("token is no longer on the user")
+}
+
 // stillHoldsToken reports whether the token that matched checked is on now too. A code the text
-// provider holds, and a configured test code, are on neither and pass.
+// provider holds, and a configured test code, are on neither: those answer for a phone number, which
+// must still be the one that was checked.
 func stillHoldsToken(checked, now *models.User, tokenHash string) bool {
 	current := oneTimeTokens(now)
 	for i, token := range oneTimeTokens(checked) {
@@ -815,7 +824,7 @@ func stillHoldsToken(checked, now *models.User, tokenHash string) bool {
 			return current[i] == token
 		}
 	}
-	return true
+	return now.Phone == checked.Phone && now.PhoneChange == checked.PhoneChange
 }
 
 // oneTimeTokens is every token the verify endpoint accepts for user.

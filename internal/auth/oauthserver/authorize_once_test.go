@@ -16,7 +16,7 @@ import (
 	"github.com/supatype/server/internal/auth/shared"
 )
 
-const raceRounds = 60
+const onceRounds = 60
 
 // together starts every call at the same moment and waits for them all.
 func together(calls ...func()) {
@@ -54,29 +54,29 @@ func (ts *OAuthClientTestSuite) redeem(client *models.OAuthServerClient, code st
 }
 
 // An authorization opened by two people at once belongs to one of them.
-func (ts *OAuthClientTestSuite) TestOneAuthorizationOpenedByTwoPeopleAtOnce() {
-	remembered := ts.createTestUser("remembered@example.com")
-	other := ts.createTestUser("other@example.com")
+func (ts *OAuthClientTestSuite) TestAuthorizationHasOneOwner() {
+	one := ts.createTestUser("one@example.com")
+	two := ts.createTestUser("two@example.com")
 	client, _ := ts.createTestOAuthClient()
-	ts.createTestConsent(remembered.ID.String(), client.ID.String(), []string{"mcp:read"})
+	ts.createTestConsent(one.ID.String(), client.ID.String(), []string{"mcp:read"})
 
-	both, crossed := 0, 0
-	for range raceRounds {
+	both, mismatched := 0, 0
+	for range onceRounds {
 		authz := ts.pendingFlowAuthorization(nil, client, appResource, "mcp:read")
-		var rememberedW *httptest.ResponseRecorder
-		var rememberedErr, otherErr error
+		var oneW *httptest.ResponseRecorder
+		var oneErr, twoErr error
 		together(
-			func() { _, otherErr = ts.openAuthorization(other, authz.AuthorizationID) },
-			func() { rememberedW, rememberedErr = ts.openAuthorization(remembered, authz.AuthorizationID) },
+			func() { _, twoErr = ts.openAuthorization(two, authz.AuthorizationID) },
+			func() { oneW, oneErr = ts.openAuthorization(one, authz.AuthorizationID) },
 		)
-		if rememberedErr == nil && otherErr == nil {
+		if oneErr == nil && twoErr == nil {
 			both++
 		}
-		if rememberedErr != nil {
+		if oneErr != nil {
 			continue
 		}
 		var out ConsentResponse
-		require.NoError(ts.T(), json.Unmarshal(rememberedW.Body.Bytes(), &out))
+		require.NoError(ts.T(), json.Unmarshal(oneW.Body.Bytes(), &out))
 		u, err := url.Parse(out.RedirectURL)
 		require.NoError(ts.T(), err)
 		w, err := ts.redeem(client, u.Query().Get("code"))
@@ -84,12 +84,12 @@ func (ts *OAuthClientTestSuite) TestOneAuthorizationOpenedByTwoPeopleAtOnce() {
 		claims := &v0hooks.AccessTokenClaims{}
 		_, _, err = jwt.NewParser().ParseUnverified(decodeTokenResponse(ts, w)["access_token"].(string), claims)
 		require.NoError(ts.T(), err)
-		if claims.Subject != remembered.ID.String() {
-			crossed++
+		if claims.Subject != one.ID.String() {
+			mismatched++
 		}
 	}
-	require.Zero(ts.T(), crossed, "a code carried the other person")
-	require.Zero(ts.T(), both, "both people were answered for one authorization")
+	require.Zero(ts.T(), mismatched)
+	require.Zero(ts.T(), both)
 }
 
 // One code redeemed twice at once gives one set of tokens.
@@ -97,7 +97,7 @@ func (ts *OAuthClientTestSuite) TestOneCodeRedeemedTwiceAtOnce() {
 	user := ts.createTestUser("twice@example.com")
 	client, _ := ts.createTestOAuthClient()
 	twice := 0
-	for range raceRounds {
+	for range onceRounds {
 		authz := ts.pendingFlowAuthorization(user, client, appResource, "mcp:read")
 		require.NoError(ts.T(), authz.Approve(ts.DB))
 		code := *authz.AuthorizationCode
@@ -118,7 +118,7 @@ func (ts *OAuthClientTestSuite) TestOneCodeRedeemedTwiceAtOnce() {
 func (ts *OAuthClientTestSuite) TestOneAuthorizationOpenedTwiceByOnePerson() {
 	user := ts.createTestUser("reload@example.com")
 	client, _ := ts.createTestOAuthClient()
-	for range raceRounds {
+	for range onceRounds {
 		authz := ts.pendingFlowAuthorization(nil, client, appResource, "mcp:read")
 		var first, second error
 		together(
@@ -135,7 +135,7 @@ func (ts *OAuthClientTestSuite) TestOneAuthorizationAnsweredTwiceAtOnce() {
 	user := ts.createTestUser("answers@example.com")
 	client, _ := ts.createTestOAuthClient()
 	both := 0
-	for range raceRounds {
+	for range onceRounds {
 		authz := ts.pendingFlowAuthorization(user, client, appResource, "mcp:read")
 		var yes, no error
 		together(

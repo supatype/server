@@ -414,8 +414,7 @@ func (s *Server) handleAuthorizationCodeGrant(ctx context.Context, w http.Respon
 	err = db.Transaction(func(tx *storage.Connection) error {
 		authMethod := models.OAuthProviderAuthorizationCode
 
-		// The code was read before this transaction. Hold its row and look again, so that of two
-		// requests carrying one code the second finds it gone.
+		// The code was read before this transaction, so read it again under its row lock.
 		if terr := lockUnusedCode(tx, authorization); terr != nil {
 			return terr
 		}

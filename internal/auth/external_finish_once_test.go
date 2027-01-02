@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -13,8 +12,8 @@ import (
 	"github.com/supatype/server/internal/auth/models"
 )
 
-// providerWithTwoAccounts is a GitHub stand-in that signs in a different person for each code.
-func (ts *ExternalTestSuite) providerWithTwoAccounts() *httptest.Server {
+// stubProvider is a GitHub stand-in whose account follows the code it is given.
+func (ts *ExternalTestSuite) stubProvider() *httptest.Server {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		person := r.Header.Get("Authorization")
 		id, name := 1, "first"
@@ -22,13 +21,14 @@ func (ts *ExternalTestSuite) providerWithTwoAccounts() *httptest.Server {
 			id, name = 2, "second"
 		}
 		w.Header().Add("Content-Type", "application/json")
+		writeJSON := func(body interface{}) { ts.NoError(json.NewEncoder(w).Encode(body)) }
 		switch r.URL.Path {
 		case "/login/oauth/access_token":
-			fmt.Fprintf(w, `{"access_token":%q,"expires_in":100000}`, r.FormValue("code"))
+			writeJSON(map[string]interface{}{"access_token": r.FormValue("code"), "expires_in": 100000})
 		case "/api/v3/user":
-			fmt.Fprintf(w, `{"id":%d,"name":%q}`, id, name)
+			writeJSON(map[string]interface{}{"id": id, "name": name})
 		case "/api/v3/user/emails":
-			fmt.Fprintf(w, `[{"email":"%s@example.com","primary":true,"verified":true}]`, name)
+			writeJSON([]map[string]interface{}{{"email": name + "@example.com", "primary": true, "verified": true}})
 		default:
 			w.WriteHeader(http.StatusInternalServerError)
 		}
@@ -46,7 +46,7 @@ func (ts *ExternalTestSuite) providerCallback(code, state string) *httptest.Resp
 
 // A provider sign-in is finished once.
 func (ts *ExternalTestSuite) TestProviderSignInIsFinishedOnce() {
-	server := ts.providerWithTwoAccounts()
+	server := ts.stubProvider()
 	defer server.Close()
 
 	verifier := "testtesttesttesttesttesttesttesttesttesttesttesttesttest"
@@ -80,5 +80,5 @@ func (ts *ExternalTestSuite) TestProviderSignInIsFinishedOnce() {
 	ts.Equal(first.ID, signedIn.User.ID)
 	ts.Equal("flow_state_already_used", again.Query().Get("error_code"))
 	_, err = models.FindUserByEmailAndAudience(ts.API.db, "second@example.com", ts.Config.JWT.Aud)
-	ts.True(models.IsNotFoundError(err), "the refused sign-in created an account")
+	ts.True(models.IsNotFoundError(err), "no account is made for it")
 }

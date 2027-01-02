@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"context"
 	"net/http"
 
 	"github.com/gofrs/uuid"
@@ -8,8 +9,21 @@ import (
 	"github.com/supatype/server/internal/auth/storage"
 )
 
+// namesOtherPassword reports whether a repeated sign-up for an unconfirmed
+// account gives a password other than the one it has. Call it outside a
+// transaction, since comparing passwords is slow.
+func (a *API) namesOtherPassword(ctx context.Context, db *storage.Connection, user *models.User, password string) (bool, error) {
+	if user.HasConfirmedContact() || !user.HasPassword() {
+		return false, nil
+	}
+	current := *user // Authenticate may set the password anew on its receiver
+	same, _, err := current.Authenticate(ctx, db, password, a.config.Security.DBEncryption.DecryptionKeys, false, "")
+	return !same, err
+}
+
 // A password set before anything on an account was confirmed lasts only if the
-// sign-up that set it is confirmed. Every other way of reaching an unconfirmed
+// sign-up that set it is confirmed, and no sign-up after it named another one:
+// then the two may be different people. Every other way of reaching an unconfirmed
 // account (a sign-in code or link, a recovery, an invite) calls this in the
 // transaction it does its own work in, so that the two happen together.
 func (a *API) discardPendingPassword(r *http.Request, conn *storage.Connection, userID uuid.UUID) error {

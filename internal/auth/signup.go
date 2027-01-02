@@ -263,6 +263,12 @@ func (a *API) signUp(w http.ResponseWriter, r *http.Request, forSignInCode bool)
 
 	isExisting := user != nil
 	autoconfirm := a.autoconfirms(params.Provider)
+	dropPassword := forSignInCode
+	if isExisting && !forSignInCode {
+		if dropPassword, err = a.namesOtherPassword(ctx, db, user, params.Password); err != nil {
+			return apierrors.NewInternalServerError("Error checking password").WithInternalError(err)
+		}
+	}
 
 	var signupUser *models.User
 	if !isExisting {
@@ -363,7 +369,7 @@ func (a *API) signUp(w http.ResponseWriter, r *http.Request, forSignInCode bool)
 			}
 		}
 
-		if isExisting && forSignInCode {
+		if isExisting && dropPassword {
 			// After the sending, which can wait on a hook: the user row is not
 			// locked meanwhile.
 			if terr = a.discardPendingPassword(r, tx, user.ID); terr != nil {

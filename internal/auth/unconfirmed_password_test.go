@@ -136,6 +136,57 @@ func (ts *ConfirmationTestSuite) TestRefusedSignInCodeKeepsPendingPassword() {
 	}
 }
 
+// Two sign-ups that name different passwords may be two people, and the one who
+// confirms need not be the first. Neither password works until whoever holds the
+// email or phone sets one.
+func (ts *ConfirmationTestSuite) TestSignupWithOtherPasswordDropsPendingPassword() {
+	for _, c := range []struct {
+		again string
+		kept  bool
+	}{{signupPassword, true}, {"another-password-1", false}} {
+		for _, field := range []string{"email", "phone"} {
+			ts.Run(fmt.Sprintf("%s kept=%v", field, c.kept), func() {
+				ts.SetupTest()
+				ts.Equal(c.kept, ts.signUpTwice(field, c.again))
+			})
+		}
+	}
+}
+
+// signUpTwice signs up with signupPassword and then with again, confirms the
+// account, and reports whether signupPassword signs in. The second password must
+// work only when it is the same one.
+func (ts *ConfirmationTestSuite) signUpTwice(field, again string) bool {
+	value := map[string]string{"email": pendingEmail, "phone": pendingPhone}[field]
+	for _, password := range []string{signupPassword, again} {
+		ts.ok("/signup", map[string]interface{}{field: value, "password": password})
+	}
+	if field == "email" {
+		ts.mail(ts.byEmail(pendingEmail), models.ConfirmationToken, pendingEmail)
+		ts.verifyEmail("signup")
+	} else {
+		ts.ok("/verify", map[string]interface{}{"type": "sms", "phone": pendingPhone, "token": confirmationOTP})
+	}
+	first := ts.passwordSignIn(field, value)
+	second, _ := ts.post("/token?grant_type=password", map[string]interface{}{field: value, "password": again})
+	ts.Equal(first, second)
+	return first == http.StatusOK
+}
+
+// A second sign-up that is refused, or a confirmation sent again with no
+// password named, changes nothing.
+func (ts *ConfirmationTestSuite) TestPendingPasswordKeptWithoutAnotherSignup() {
+	ts.signUp()
+	before := ts.byEmail(pendingEmail).EncryptedPassword
+	ts.ok("/resend", map[string]interface{}{"type": "signup", "email": pendingEmail})
+	ts.Equal(before, ts.byEmail(pendingEmail).EncryptedPassword)
+
+	ts.Config.SMTP.MaxFrequency = time.Minute
+	code, _ := ts.post("/signup", map[string]interface{}{"email": pendingEmail, "password": "another-password-1"})
+	ts.Equal(http.StatusTooManyRequests, code)
+	ts.Equal(before, ts.byEmail(pendingEmail).EncryptedPassword)
+}
+
 // A password an administrator gave a confirmed account is kept.
 func (ts *ConfirmationTestSuite) TestAdminCreatedPasswordIsKept() {
 	code, out := ts.admin(http.MethodPost, "/admin/users", map[string]interface{}{

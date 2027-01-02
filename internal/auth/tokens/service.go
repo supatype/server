@@ -191,12 +191,12 @@ func (s *Service) SetTimeFunc(timeFunc func() time.Time) {
 	}
 }
 
-// lockForRefresh holds what a refresh writes to, or returns a not found error when any of it is held
-// elsewhere. Swapping a stored refresh token also writes to the user, who is held before the session,
-// as everywhere else.
+// lockForRefresh holds what a refresh writes to, or returns a not found error when the token or session
+// is held elsewhere. Swapping a stored refresh token also writes to the user, who is held before the
+// session, as everywhere else. Refreshes of one user's sessions queue there, while nothing else is held.
 func lockForRefresh(tx *storage.Connection, dbEncryption conf.DatabaseEncryptionConfiguration, refreshToken string, userID uuid.UUID, found any) (*models.User, any, *models.Session, error) {
 	if _, stored := found.(*models.RefreshToken); stored {
-		if err := models.LockUserIfFree(tx, userID); err != nil {
+		if _, err := models.LockUserAgainstChange(tx, userID); err != nil {
 			return nil, nil, nil, err
 		}
 	}

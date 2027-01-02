@@ -3,7 +3,9 @@ package auth
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -17,6 +19,10 @@ import (
 	"github.com/supatype/server/internal/auth/sms_provider"
 	"github.com/supatype/server/internal/auth/storage"
 )
+
+// reservedIdentityClaims are the identity_data keys an account is found and
+// trusted by. Only the server sets them.
+var reservedIdentityClaims = []string{"sub", "iss", "email", "email_verified", "phone", "phone_verified"}
 
 // SignupParams are the parameters the Signup endpoint accepts
 type SignupParams struct {
@@ -277,16 +283,12 @@ func (a *API) Signup(w http.ResponseWriter, r *http.Request) error {
 				Subject: user.ID.String(),
 				Email:   user.GetEmail(),
 			})
-			for k, v := range params.Data {
-				if _, ok := identityData[k]; !ok {
-					identityData[k] = v
-				}
-			}
+			userMetaData := addClientData(identityData, params.Data)
 			identity, terr = a.createNewIdentity(tx, user, params.Provider, identityData)
 			if terr != nil {
 				return terr
 			}
-			if terr := user.RemoveUnconfirmedIdentities(tx, identity); terr != nil {
+			if terr := user.RemoveUnconfirmedIdentities(tx, identity, userMetaData); terr != nil {
 				return terr
 			}
 		}
@@ -405,6 +407,22 @@ func (a *API) Signup(w http.ResponseWriter, r *http.Request) error {
 		return apierrors.NewInternalServerError("Error invoking hook").WithInternalError(err)
 	}
 	return sendJSON(w, http.StatusOK, user)
+}
+
+// addClientData adds the client's data to identityData, leaving out the claims
+// only the server sets, and returns the user_metadata, which keeps all of it.
+func addClientData(identityData, data map[string]interface{}) map[string]interface{} {
+	userMetaData := maps.Clone(identityData)
+	for k, v := range data {
+		if _, ok := identityData[k]; ok {
+			continue
+		}
+		userMetaData[k] = v
+		if !slices.Contains(reservedIdentityClaims, k) {
+			identityData[k] = v
+		}
+	}
+	return userMetaData
 }
 
 // repeatedSignupUser answers a sign-up for an account that exists. It is built

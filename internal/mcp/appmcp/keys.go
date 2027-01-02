@@ -26,7 +26,8 @@ var keyShape = regexp.MustCompile(`^stmcp_[0-9A-Za-z]{40}$`)
 // be an exchange. The cache lives well inside the exchanged token's own 300s, so a revoked key
 // still stops working within the contract's window.
 const (
-	exchangeTTL = 30 * time.Second
+	// exchangeTTL is the longest a deleted key keeps working, at the cost of one exchange per key each time.
+	exchangeTTL = 10 * time.Second
 	// refusedTTL is how long a refused key is remembered, so retrying a bad key costs the gateway nothing.
 	refusedTTL    = 30 * time.Second
 	exchangeLimit = 1024

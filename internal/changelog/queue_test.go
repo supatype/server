@@ -105,7 +105,11 @@ func (m *memQueue) Done(_ context.Context, c *queuedCall, missed int) error {
 	return nil
 }
 
-func (m *memQueue) Prune(context.Context, string) error { return m.failing("prune") }
+func (m *memQueue) Prune(context.Context, string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.failing("prune")
+}
 
 func (m *memQueue) Backlog(context.Context) (Backlog, error) {
 	m.mu.Lock()

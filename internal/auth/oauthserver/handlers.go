@@ -653,6 +653,9 @@ func (s *Server) UserRevokeOAuthGrant(w http.ResponseWriter, r *http.Request) er
 
 	// Revoke the consent in a transaction
 	err = db.Transaction(func(tx *storage.Connection) error {
+		if terr := models.EndClientCodes(tx, user.ID, clientID); terr != nil {
+			return terr
+		}
 		if terr := consent.Revoke(tx); terr != nil {
 			return terr
 		}

@@ -276,3 +276,17 @@ func TestTwoSessionsStepUpAtOnce(t *testing.T) {
 	require.Equal(t, http.StatusOK, w[0].Code, w[0].Body.String())
 	r.requireRefused(w[1], apierrors.ErrorCodeSessionNotFound, "the session that ended")
 }
+
+// Two challenges of one factor opened at once are both opened.
+func TestTwoChallengesOfOneFactorAtOnce(t *testing.T) {
+	r := newStepUpRig(t)
+	u := r.user("two-challenges@example.com")
+	f := r.stepUpFactor(u, models.TOTP)
+	token, _ := r.signIn(u, models.PasswordGrant, models.GrantParams{})
+	open := func() *httptest.ResponseRecorder {
+		return r.do(http.MethodPost, "/factors/"+f.ID.String()+"/challenge", token.Token, nil)
+	}
+	for _, w := range r.whileLocked("SELECT id FROM mfa_factors WHERE id = ? FOR NO KEY UPDATE", []any{f.ID}, open, open) {
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	}
+}

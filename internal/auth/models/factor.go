@@ -375,13 +375,11 @@ func (f *Factor) WriteChallengeToDatabase(tx *storage.Connection, challenge *Cha
 	}
 	now := time.Now()
 	f.LastChallengedAt = &now
-	if terr := tx.Create(challenge); terr != nil {
-		return terr
-	}
+	// The factor first: storing a challenge shares its row, and two that share it could not both update it.
 	if err := tx.UpdateOnly(f, "last_challenged_at"); err != nil {
 		return err
 	}
-	return nil
+	return tx.Create(challenge)
 }
 
 func (f *Factor) CreatePhoneChallenge(ipAddress string, otpCode string, encrypt bool, encryptionKeyID, encryptionKey string) (*Challenge, error) {

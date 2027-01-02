@@ -162,10 +162,12 @@ func ParseFirebaseScryptHash(hash string) (*FirebaseScryptHashInput, error) {
 }
 
 // The most work a stored argon2 hash may ask of one password check. Memory is in KiB, so 1 GiB.
+// Threads share that work rather than add to it, and some libraries store the CPU count of the
+// server that made the hash, so their limit is the most the format holds.
 const (
 	maxArgon2Memory  = 1024 * 1024
 	maxArgon2Time    = 20
-	maxArgon2Threads = 16
+	maxArgon2Threads = 255
 )
 
 // checkArgon2Cost keeps the cost parameters inside what the server will spend, and above zero,

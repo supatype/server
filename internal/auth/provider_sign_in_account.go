@@ -32,13 +32,21 @@ func (a *API) isUsedUnconfirmed(user *models.User) bool {
 	return a.config.Mailer.AllowUnverifiedEmailSignIns && namesUnconfirmedEmail(user)
 }
 
-// keepOnlyEmail is for a person who proves they hold the email of an account a
-// provider made without verifying that email. They may not be who used the
-// provider, so the account keeps its email and nothing that was set up before:
-// the provider, its sessions, its second factors and passkeys all go.
+// keepOnlyEmail is for a person who proves they hold the email of an account
+// that a provider or an anonymous session made without verifying that email.
+// They may not be who used it before, so the account keeps its email and nothing
+// that was set up before: the provider, the password, the sessions, the second
+// factors and passkeys all go.
 func (a *API) keepOnlyEmail(r *http.Request, tx *storage.Connection, user *models.User) error {
-	if !namesUnconfirmedEmail(user) {
+	if !namesUnconfirmedEmail(user) && (user.HasConfirmedContact() || !user.IsAnonymous) {
 		return nil
+	}
+	if err := a.discardPendingPassword(r, tx, user.ID); err != nil {
+		return err
+	}
+	user.EncryptedPassword, user.IsAnonymous = nil, false
+	if err := tx.UpdateOnly(user, "is_anonymous"); err != nil {
+		return err
 	}
 	identity, err := models.FindIdentityByIdAndProvider(tx, user.ID.String(), "email")
 	if models.IsNotFoundError(err) {

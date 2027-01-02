@@ -50,6 +50,10 @@ func (a *API) DeleteIdentity(w http.ResponseWriter, r *http.Request) error {
 	if identityToBeDeleted == nil {
 		return apierrors.NewUnprocessableEntityError(apierrors.ErrorCodeIdentityNotFound, "Identity doesn't exist")
 	}
+	// It stands for a sign-up that waits for its confirmation, which may be another person's.
+	if identityToBeDeleted.Provider == EmailProvider && !user.HasConfirmedContact() {
+		return apierrors.NewUnprocessableEntityError(apierrors.ErrorCodeEmailNotConfirmed, "Confirm the email before unlinking it")
+	}
 
 	provider := identityToBeDeleted.Provider
 	// a notice of the unlink goes where the account was reached before it

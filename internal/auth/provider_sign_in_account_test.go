@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"time"
 
 	"github.com/supatype/server/internal/auth/crypto"
 	"github.com/supatype/server/internal/auth/models"
@@ -63,13 +64,15 @@ func providersOf(u *models.User) []string {
 // enterCode puts a known code in place of the one that was mailed and enters it.
 func (ts *ExternalTestSuite) enterCode(u *models.User, tokenType models.OneTimeTokenType) {
 	hash := crypto.GenerateTokenHash(unverifiedEmail, confirmationOTP)
-	column := "confirmation_token"
+	now := time.Now()
+	columns := []string{"confirmation_token", "confirmation_sent_at"}
 	if tokenType == models.RecoveryToken {
-		u.RecoveryToken, column = hash, "recovery_token"
+		u.RecoveryToken, u.RecoverySentAt = hash, &now
+		columns = []string{"recovery_token", "recovery_sent_at"}
 	} else {
-		u.ConfirmationToken = hash
+		u.ConfirmationToken, u.ConfirmationSentAt = hash, &now
 	}
-	ts.Require().NoError(ts.API.db.UpdateOnly(u, column))
+	ts.Require().NoError(ts.API.db.UpdateOnly(u, columns...))
 	ts.Require().NoError(models.CreateOneTimeToken(ts.API.db, u.ID, unverifiedEmail, hash, tokenType))
 	w := ts.send(http.MethodPost, "/verify", "", map[string]interface{}{"type": "email", "email": unverifiedEmail, "token": confirmationOTP})
 	ts.Require().Equal(http.StatusOK, w.Code, w.Body.String())
@@ -151,6 +154,74 @@ func (ts *ExternalTestSuite) TestProvingEmailEndsUnverifiedProvider() {
 			})
 		}
 	}
+}
+
+// anonymousWithProvider signs in anonymously and links the unverified provider
+// account, which gives the anonymous account its email. It returns the session.
+func (ts *ExternalTestSuite) anonymousWithProvider() string {
+	ts.allowUnverified(false)
+	anonymous, linking := ts.Config.External.AnonymousUsers.Enabled, ts.Config.Security.ManualLinkingEnabled
+	ts.T().Cleanup(func() {
+		ts.Config.External.AnonymousUsers.Enabled, ts.Config.Security.ManualLinkingEnabled = anonymous, linking
+	})
+	ts.Config.External.AnonymousUsers.Enabled, ts.Config.Security.ManualLinkingEnabled = true, true
+	token := decodeToken(ts.T(), ts.send(http.MethodPost, "/signup", "", map[string]interface{}{})).Token
+	ts.linkProvider(token)
+	return token
+}
+
+func (ts *ExternalTestSuite) linkProvider(token string) {
+	w := ts.send(http.MethodGet, "/user/identities/authorize?provider=github&skip_http_redirect=true", token, nil)
+	ts.Require().Equal(http.StatusOK, w.Code, w.Body.String())
+	var start struct{ URL string }
+	ts.Require().NoError(json.Unmarshal(w.Body.Bytes(), &start))
+	u, err := url.Parse(start.URL)
+	ts.Require().NoError(err)
+	ts.providerCallback("unverified", u.Query().Get("state"))
+}
+
+// An anonymous account that named an email without proving it goes to whoever
+// proves it, with nothing the anonymous session set up, before the request or
+// between it and the code.
+func (ts *ExternalTestSuite) TestProvingEmailEndsAnonymousSession() {
+	for _, path := range []string{"/signup", "/otp", "/magiclink"} {
+		for _, prove := range []models.OneTimeTokenType{models.ConfirmationToken, models.RecoveryToken} {
+			ts.Run(path, func() {
+				ts.SetupTest()
+				token := ts.anonymousWithProvider()
+				account := ts.providerAccount()
+				w := ts.send(http.MethodPost, path, "", map[string]interface{}{"email": unverifiedEmail, "password": "owners-password-1"})
+				ts.Require().Equal(http.StatusOK, w.Code, w.Body.String())
+				ts.linkProvider(token)
+				w = ts.send(http.MethodPut, "/user", token, map[string]interface{}{"email": unverifiedEmail, "password": "anonymous-password-1"})
+				ts.Require().Equal(http.StatusOK, w.Code, w.Body.String())
+
+				for _, identity := range ts.providerAccount().Identities {
+					if identity.Provider == "email" {
+						w = ts.send(http.MethodDelete, "/user/identities/"+identity.ID.String(), token, nil)
+						ts.Equal(http.StatusUnprocessableEntity, w.Code, w.Body.String())
+					}
+				}
+
+				ts.enterCode(ts.providerAccount(), prove)
+
+				after := ts.providerAccount()
+				ts.Equal(account.ID, after.ID)
+				ts.NotEqual(http.StatusOK, ts.send(http.MethodGet, "/user", token, nil).Code)
+				ts.False(after.HasPassword())
+				ts.False(after.IsAnonymous)
+				ts.Equal([]string{"email"}, providersOf(after))
+			})
+		}
+	}
+}
+
+// The link sent for the linking itself is the anonymous person's own.
+func (ts *ExternalTestSuite) TestLinkConfirmationKeepsAnonymousSession() {
+	token := ts.anonymousWithProvider()
+	ts.enterCode(ts.providerAccount(), models.ConfirmationToken)
+	ts.Equal(http.StatusOK, ts.send(http.MethodGet, "/user", token, nil).Code)
+	ts.Equal([]string{"github"}, providersOf(ts.providerAccount()))
 }
 
 // The link the provider sign-in itself sends confirms the account as it is.

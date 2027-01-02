@@ -367,9 +367,10 @@ func InvalidateSessionsWithAALLessThan(tx *storage.Connection, userID uuid.UUID,
 	return tx.RawQuery(query, userID, level).Exec()
 }
 
-// Logout deletes all sessions for a user, with the sign-in codes that would open another, and revokes
-// their app MCP keys, which must not outlive a sign-out everywhere. The codes go first: one being
-// redeemed is waited for, and the session it opened is deleted here.
+// Logout deletes all sessions for a user, with the sign-in codes that would open another and the
+// identity links they started, and revokes their app MCP keys, which must not outlive a sign-out
+// everywhere. The codes go first: one being redeemed is waited for, and the session it opened is
+// deleted here.
 func Logout(tx *storage.Connection, userId uuid.UUID) error {
 	if err := EndFlowStatesInProgress(tx, userId); err != nil {
 		return err

@@ -398,8 +398,8 @@ func (u *User) resetTokens() []string {
 		"phone_change_token", "phone_change_sent_at", "reauthentication_token", "reauthentication_sent_at"}
 }
 
-// ClearPendingTokens ends every outstanding token, sign-in code and pending email or phone
-// change. It is for when the user's email or phone is replaced.
+// ClearPendingTokens ends every outstanding token, sign-in code, identity link and pending
+// email or phone change. It is for when the user's email or phone is replaced.
 func (u *User) ClearPendingTokens(tx *storage.Connection) error {
 	if err := LockFlowStatesInProgress(tx, u.ID); err != nil {
 		return err

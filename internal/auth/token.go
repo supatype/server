@@ -126,6 +126,9 @@ func (a *API) ResourceOwnerPasswordGrant(ctx context.Context, w http.ResponseWri
 		return apierrors.NewBadRequestError(apierrors.ErrorCodeUserBanned, "User is banned")
 	}
 
+	// Authenticate can rehash in memory, so the stored value is kept as it was read.
+	checkedHash := *user.EncryptedPassword
+
 	isValidPassword, shouldReEncrypt, err := user.Authenticate(ctx, db, params.Password, config.Security.DBEncryption.DecryptionKeys, config.Security.DBEncryption.Encrypt, config.Security.DBEncryption.EncryptionKeyID)
 	if err != nil {
 		return err
@@ -143,14 +146,6 @@ func (a *API) ResourceOwnerPasswordGrant(ctx context.Context, w http.ResponseWri
 
 		if shouldReEncrypt {
 			if err := user.SetPassword(ctx, params.Password, true, config.Security.DBEncryption.EncryptionKeyID, config.Security.DBEncryption.EncryptionKey); err != nil {
-				return err
-			}
-
-			// directly change this in the database without
-			// calling user.UpdatePassword() because this
-			// is not a password change, just encryption
-			// change in the database
-			if err := db.UpdateOnly(user, "encrypted_password"); err != nil {
 				return err
 			}
 		}
@@ -191,7 +186,10 @@ func (a *API) ResourceOwnerPasswordGrant(ctx context.Context, w http.ResponseWri
 
 	var token *AccessTokenResponse
 	err = db.Transaction(func(tx *storage.Connection) error {
-		var terr error
+		terr := a.holdCheckedPassword(ctx, tx, user, checkedHash, params.Password, shouldReEncrypt)
+		if terr != nil {
+			return terr
+		}
 		if terr = models.NewAuditLogEntry(config.AuditLog, r, tx, user, models.LoginAction, "", map[string]interface{}{
 			"provider": provider,
 		}); terr != nil {
@@ -214,6 +212,35 @@ func (a *API) ResourceOwnerPasswordGrant(ctx context.Context, w http.ResponseWri
 		Provider: provider,
 	})
 	return sendJSON(w, http.StatusOK, token)
+}
+
+// holdCheckedPassword locks the user and makes sure the password checked is still theirs. A change
+// of password signs the user out in the transaction that stores it, so it either shows here or
+// waits until this sign-in's session exists and ends it. A hash due for encryption is stored here,
+// under the same lock.
+func (a *API) holdCheckedPassword(ctx context.Context, tx *storage.Connection, user *models.User, checkedHash, password string, reEncrypt bool) error {
+	current, err := models.LockUserAgainstChange(tx, user.ID)
+	if models.IsNotFoundError(err) {
+		return apierrors.NewBadRequestError(apierrors.ErrorCodeInvalidCredentials, InvalidLoginMessage)
+	}
+	if err != nil {
+		return apierrors.NewInternalServerError("Database error querying schema").WithInternalError(err)
+	}
+	if current.HasPassword() && *current.EncryptedPassword == checkedHash {
+		if reEncrypt {
+			return tx.UpdateOnly(user, "encrypted_password")
+		}
+		return nil
+	}
+	// Stored again since it was read, by another sign-in or a change: check what is there now.
+	valid, _, err := current.Authenticate(ctx, tx, password, a.config.Security.DBEncryption.DecryptionKeys, false, "")
+	if err != nil {
+		return err
+	}
+	if !valid {
+		return apierrors.NewBadRequestError(apierrors.ErrorCodeInvalidCredentials, InvalidLoginMessage)
+	}
+	return nil
 }
 
 func (a *API) PKCE(ctx context.Context, w http.ResponseWriter, r *http.Request) error {

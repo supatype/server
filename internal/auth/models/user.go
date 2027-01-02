@@ -647,7 +647,17 @@ func FindUserByPhoneAndAudience(tx *storage.Connection, phone, aud string) (*Use
 // LockUser takes the user's row lock for the rest of the transaction, then reads them. It is the full
 // lock, since changing a phone number, which has a unique constraint, needs it.
 func LockUser(tx *storage.Connection, id uuid.UUID) (*User, error) {
-	if err := tx.RawQuery(fmt.Sprintf("SELECT id FROM %q WHERE id = ? FOR UPDATE", User{}.TableName()), id).Exec(); err != nil {
+	return lockUser(tx, id, "FOR UPDATE")
+}
+
+// LockUserAgainstChange holds off changes to the user until the transaction ends, then reads them.
+// Rows that refer to the user can still be written meanwhile, by a token hook for one.
+func LockUserAgainstChange(tx *storage.Connection, id uuid.UUID) (*User, error) {
+	return lockUser(tx, id, "FOR NO KEY UPDATE")
+}
+
+func lockUser(tx *storage.Connection, id uuid.UUID, strength string) (*User, error) {
+	if err := tx.RawQuery(fmt.Sprintf("SELECT id FROM %q WHERE id = ? %s", User{}.TableName(), strength), id).Exec(); err != nil {
 		return nil, errors.Wrap(err, "error locking user")
 	}
 	return FindUserByID(tx, id)

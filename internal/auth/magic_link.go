@@ -83,7 +83,7 @@ func (a *API) MagicLink(w http.ResponseWriter, r *http.Request) error {
 		}
 	}
 	if user != nil {
-		isNewUser = !user.IsConfirmed()
+		isNewUser = !user.HasConfirmedContact()
 	}
 	if user != nil && isNewUser {
 		if err := a.discardPendingPassword(r, db, user.ID); err != nil {

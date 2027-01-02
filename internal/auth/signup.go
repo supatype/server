@@ -256,7 +256,9 @@ func (a *API) Signup(w http.ResponseWriter, r *http.Request) error {
 	err = db.Transaction(func(tx *storage.Connection) error {
 		var terr error
 		if user != nil {
-			if (params.Provider == "email" && user.IsConfirmed()) || (params.Provider == "phone" && user.IsPhoneConfirmed()) {
+			// With either identifier confirmed the account is somebody's, and a
+			// sign-up proves nothing about who is asking.
+			if user.HasConfirmedContact() {
 				return UserExistsError
 			}
 			// do not update the user because we can't be sure of their claimed identity
@@ -358,11 +360,7 @@ func (a *API) Signup(w http.ResponseWriter, r *http.Request) error {
 			if config.Mailer.Autoconfirm || config.Sms.Autoconfirm {
 				return apierrors.NewUnprocessableEntityError(apierrors.ErrorCodeUserAlreadyExists, "User already registered")
 			}
-			sanitizedUser, err := sanitizeUser(user, params)
-			if err != nil {
-				return err
-			}
-			return sendJSON(w, http.StatusOK, sanitizedUser)
+			return sendJSON(w, http.StatusOK, repeatedSignupUser(params))
 		}
 		return err
 	}
@@ -409,37 +407,31 @@ func (a *API) Signup(w http.ResponseWriter, r *http.Request) error {
 	return sendJSON(w, http.StatusOK, user)
 }
 
-// sanitizeUser removes all user sensitive information from the user object
-// Should be used whenever we want to prevent information about whether a user is registered or not from leaking
-func sanitizeUser(u *models.User, params *SignupParams) (*models.User, error) {
+// repeatedSignupUser answers a sign-up for an account that exists. It is built
+// from the request alone, so it carries nothing of that account.
+func repeatedSignupUser(params *SignupParams) *models.User {
 	now := time.Now()
-
-	u.ID = uuid.Must(uuid.NewV4())
-
-	u.Role, u.EmailChange = "", ""
-	u.CreatedAt, u.UpdatedAt, u.ConfirmationSentAt = now, now, &now
-	u.LastSignInAt, u.ConfirmedAt, u.EmailChangeSentAt, u.EmailConfirmedAt, u.PhoneConfirmedAt = nil, nil, nil, nil, nil
-	u.Identities = make([]models.Identity, 0)
-	u.UserMetaData = params.Data
-	u.Aud = params.Aud
-
-	// sanitize app_metadata
-	u.AppMetaData = map[string]interface{}{
-		"provider":  params.Provider,
-		"providers": []string{params.Provider},
+	u := &models.User{
+		ID:                 uuid.Must(uuid.NewV4()),
+		Aud:                params.Aud,
+		CreatedAt:          now,
+		UpdatedAt:          now,
+		ConfirmationSentAt: &now,
+		UserMetaData:       params.Data,
+		AppMetaData: map[string]interface{}{
+			"provider":  params.Provider,
+			"providers": []string{params.Provider},
+		},
+		Identities: make([]models.Identity, 0),
 	}
 
-	// sanitize param fields
 	switch params.Provider {
 	case "email":
-		u.Phone = ""
+		u.Email = storage.NullString(params.Email)
 	case "phone":
-		u.Email = ""
-	default:
-		u.Phone, u.Email = "", ""
+		u.Phone = storage.NullString(params.Phone)
 	}
-
-	return u, nil
+	return u
 }
 
 func (a *API) signupNewUser(conn *storage.Connection, user *models.User) (*models.User, error) {

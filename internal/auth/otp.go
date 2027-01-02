@@ -138,7 +138,7 @@ func (a *API) SmsOtp(w http.ResponseWriter, r *http.Request) error {
 		}
 	}
 	if user != nil {
-		isNewUser = !user.IsPhoneConfirmed()
+		isNewUser = !user.HasConfirmedContact()
 	}
 	if user != nil && isNewUser {
 		if err := a.discardPendingPassword(r, db, user.ID); err != nil {

@@ -491,20 +491,6 @@ func (u *User) Authenticate(ctx context.Context, tx *storage.Connection, passwor
 	return compareErr == nil, encrypt && (es == nil || es.ShouldReEncrypt(encryptionKeyID)), nil
 }
 
-// ConfirmReauthentication resets the reauthentication token
-func (u *User) ConfirmReauthentication(tx *storage.Connection) error {
-	u.ReauthenticationToken = ""
-	if err := tx.UpdateOnly(u, "reauthentication_token"); err != nil {
-		return err
-	}
-
-	if err := ClearAllOneTimeTokensForUser(tx, u.ID); err != nil {
-		return err
-	}
-
-	return nil
-}
-
 // Confirm resets the confimation token and sets the confirm timestamp
 func (u *User) Confirm(tx *storage.Connection) error {
 	u.ConfirmationToken = ""

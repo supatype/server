@@ -53,6 +53,10 @@ func (a *API) Logout(w http.ResponseWriter, r *http.Request) error {
 		} else {
 			switch scope {
 			case LogoutLocal:
+				// a link does not say which session started it, so all of them go
+				if terr := models.EndIdentityLinks(tx, u.ID); terr != nil {
+					return terr
+				}
 				return models.LogoutSession(tx, s.ID)
 
 			case LogoutOthers:

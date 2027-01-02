@@ -39,6 +39,29 @@ func TestIdentityLinkEndsWithTheSessions(t *testing.T) {
 	}
 }
 
+// Signing out of one session, or of all the others, ends a link that was started and not finished:
+// nothing says which session started it, and it only has to be started again.
+func TestIdentityLinkEndsWithAPartialSignOut(t *testing.T) {
+	for _, scope := range []string{"local", "others"} {
+		t.Run(scope, func(t *testing.T) {
+			r := newMailRig(t)
+			r.githubAnswers("elsewhere@example.com")
+			u, other := r.user("linker@example.com"), r.user("other@example.com")
+			token, _ := r.signIn(u, models.PasswordGrant, models.GrantParams{})
+			othersToken, _ := r.signIn(other, models.PasswordGrant, models.GrantParams{})
+			var started, othersLink struct{ URL string }
+			require.NoError(t, json.Unmarshal(r.startLink(token.Token).Body.Bytes(), &started))
+			require.NoError(t, json.Unmarshal(r.startLink(othersToken.Token).Body.Bytes(), &othersLink))
+			requireDone(t, r.do(http.MethodPost, "/logout?scope="+scope, token.Token, nil))
+
+			params := r.finishAtGithub(started.URL)
+			require.Equal(t, string(apierrors.ErrorCodeBadOAuthState), params.Get("error_code"), "%v", params)
+			params = r.finishAtGithub(othersLink.URL)
+			require.Empty(t, params.Get("error_code"), "another user's link: %v", params)
+		})
+	}
+}
+
 // Linking adds a way to sign in, so it asks for the level the account can give.
 func TestIdentityLinkNeedsTheSecondFactor(t *testing.T) {
 	r := newMailRig(t)

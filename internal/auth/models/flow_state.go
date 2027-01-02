@@ -195,6 +195,14 @@ func EndFlowStatesInProgress(tx *storage.Connection, userID uuid.UUID) error {
 	return errors.Wrap(tx.RawQuery(query, userID, userID).Exec(), "error ending flow states")
 }
 
+// EndIdentityLinks makes the identity links the user started and has not finished unusable. Like the
+// other flow states, they go before the user and the sessions are locked.
+func EndIdentityLinks(tx *storage.Connection, userID uuid.UUID) error {
+	table := FlowState{}.TableName()
+	query := fmt.Sprintf("DELETE FROM %q WHERE id IN (SELECT id FROM %q WHERE linking_target_id = ? ORDER BY id FOR UPDATE)", table, table)
+	return errors.Wrap(tx.RawQuery(query, userID).Exec(), "error ending identity links")
+}
+
 func FindFlowStateByUserID(tx *storage.Connection, id string, authenticationMethod AuthenticationMethod) (*FlowState, error) {
 	obj := &FlowState{}
 	if err := tx.Eager().Q().Where("user_id = ? and authentication_method = ?", id, authenticationMethod).Last(obj); err != nil {

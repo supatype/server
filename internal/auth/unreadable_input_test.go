@@ -12,7 +12,7 @@ import (
 
 // A signature that cannot be read is the caller's mistake, not a server failure.
 func (ts *Web3TestSuite) TestEthereumUnreadableSignatureIsRefused() {
-	message := "supabase.com wants you to sign in with your Ethereum account:\n0xa1E993d09257291470e86778399D79A0864F327E\n\nStatement\n\nURI: https://supabase.com\nVersion: 1\nIssued At: 2025-03-29T00:00:00.000Z"
+	message := "example.netlify.com wants you to sign in with your Ethereum account:\n0xa1E993d09257291470e86778399D79A0864F327E\n\nStatement\n\nURI: https://example.netlify.com\nVersion: 1\nIssued At: 2025-03-29T00:00:00.000Z"
 	for _, signature := range []string{
 		"0x" + string(bytes.Repeat([]byte("z"), 130)),
 		string(bytes.Repeat([]byte("a"), 130)),

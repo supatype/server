@@ -149,6 +149,9 @@ func (a *API) verifyGet(w http.ResponseWriter, r *http.Request, params *VerifyPa
 		if terr != nil {
 			return terr
 		}
+		if terr = lockCodesBeforeUser(tx, user); terr != nil {
+			return terr
+		}
 		var flowState *models.FlowState
 		if isPKCEFlow(flowType) {
 			if flowState, terr = lockFlowStateOf(tx, user, authenticationMethod); terr != nil {
@@ -260,6 +263,9 @@ func (a *API) verifyPost(w http.ResponseWriter, r *http.Request, params *VerifyP
 			user, terr = a.verifyUserAndToken(tx, params, aud)
 		}
 		if terr != nil {
+			return terr
+		}
+		if terr = lockCodesBeforeUser(tx, user); terr != nil {
 			return terr
 		}
 		if user, terr = claimOneTimeToken(tx, user, params.TokenHash, isUsingTokenHash(params), lockForVerification(params.Type)); terr != nil {
@@ -820,6 +826,15 @@ func lockForVerification(verificationType string) userLock {
 		return models.LockUser
 	}
 	return models.LockUserAgainstChange
+}
+
+// lockCodesBeforeUser goes before claimOneTimeToken in a verification. Proving the email of an account
+// that nobody had confirmed ends the codes given out for it, and those are locked before the user.
+func lockCodesBeforeUser(tx *storage.Connection, user *models.User) error {
+	if err := models.LockCodesInProgress(tx, user.ID); err != nil {
+		return apierrors.NewInternalServerError("Database error locking sign-in codes").WithInternalError(err)
+	}
+	return nil
 }
 
 // claimOneTimeToken locks the user's row for the rest of the transaction and refuses a token that

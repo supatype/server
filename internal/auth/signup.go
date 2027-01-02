@@ -397,6 +397,12 @@ func (a *API) signUp(w http.ResponseWriter, r *http.Request, forSignInCode bool)
 			}
 			return sendJSON(w, http.StatusOK, a.repeatedSignupUser(params, nil))
 		}
+		if isExisting && dropPassword && !forSignInCode && isSentTooOften(err) {
+			// The confirmation sent before still opens the account.
+			if derr := a.discardPendingPassword(r, db, user.ID); derr != nil {
+				return apierrors.NewInternalServerError("Database error updating user").WithInternalError(derr)
+			}
+		}
 		return err
 	}
 

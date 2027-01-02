@@ -173,18 +173,32 @@ func (ts *ConfirmationTestSuite) signUpTwice(field, again string) bool {
 	return first == http.StatusOK
 }
 
-// A second sign-up that is refused, or a confirmation sent again with no
-// password named, changes nothing.
-func (ts *ConfirmationTestSuite) TestPendingPasswordKeptWithoutAnotherSignup() {
+// A confirmation sent again with no password named changes nothing.
+func (ts *ConfirmationTestSuite) TestResendKeepsPendingPassword() {
 	ts.signUp()
 	before := ts.byEmail(pendingEmail).EncryptedPassword
 	ts.ok("/resend", map[string]interface{}{"type": "signup", "email": pendingEmail})
 	ts.Equal(before, ts.byEmail(pendingEmail).EncryptedPassword)
+}
 
-	ts.Config.SMTP.MaxFrequency = time.Minute
-	code, _ := ts.post("/signup", map[string]interface{}{"email": pendingEmail, "password": "another-password-1"})
-	ts.Equal(http.StatusTooManyRequests, code)
-	ts.Equal(before, ts.byEmail(pendingEmail).EncryptedPassword)
+// The rule holds for a second sign-up that comes too soon for another send: the
+// confirmation already sent still opens the account.
+func (ts *ConfirmationTestSuite) TestSignupTooSoonDropsOtherPendingPassword() {
+	for field, value := range map[string]string{"email": pendingEmail, "phone": pendingPhone} {
+		ts.SetupTest()
+		ts.Config.SMTP.MaxFrequency, ts.Config.Sms.MaxFrequency = time.Minute, time.Minute
+		ts.ok("/signup", map[string]interface{}{field: value, "password": signupPassword})
+		first := ts.onlyUser()
+		again := func(password string) *models.User {
+			code, out := ts.post("/signup", map[string]interface{}{field: value, "password": password})
+			ts.Equal(http.StatusTooManyRequests, code, "%v", out)
+			return ts.onlyUser()
+		}
+		ts.Equal(first.EncryptedPassword, again(signupPassword).EncryptedPassword, field)
+		after := again("another-password-1")
+		ts.False(after.HasPassword(), field)
+		ts.Equal(first.ConfirmationToken, after.ConfirmationToken, field)
+	}
 }
 
 // A password an administrator gave a confirmed account is kept.

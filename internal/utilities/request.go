@@ -114,61 +114,95 @@ func IsRedirectURLValid(config *conf.GlobalConfiguration, redirectURL string) bo
 		return false
 	}
 
-	base, berr := url.Parse(config.SiteURL)
-	refurl, rerr := url.Parse(redirectURL)
-
-	// A script or local-content scheme is refused whatever its host or the allow list says
-	if rerr == nil && redirecturi.IsDangerousScheme(refurl.Scheme) {
+	// An address that cannot be read, and a script or local-content scheme, are refused whatever
+	// the host or the allow list says
+	refurl, err := url.Parse(redirectURL)
+	if err != nil || redirecturi.IsDangerousScheme(refurl.Scheme) {
 		return false
 	}
 
-	// As long as the referrer came from the site, we will redirect back there
-	if berr == nil && rerr == nil && isSameSite(base, refurl) {
+	// The site's own addresses, and this machine's by IP address, need no allow list entry
+	site, siteErr := url.Parse(config.SiteURL)
+	if siteErr == nil && isSameSite(site, refurl) {
+		return true
+	}
+	if ip := net.ParseIP(refurl.Hostname()); ip != nil && ip.IsLoopback() {
 		return true
 	}
 
-	if rerr != nil {
-		// redirect URL is for some reason invalid
-		return false
-	}
-
-	scheme := strings.TrimSuffix(strings.ToLower(refurl.Scheme), ":")
-	isHTTP := scheme == "http" || scheme == "https"
-
-	if decimalIPAddressPattern.MatchString(refurl.Hostname()) {
-		// IP address in decimal form also not allowed in redirects!
-		return false
-	} else if ip := net.ParseIP(refurl.Hostname()); ip != nil {
-		return ip.IsLoopback()
-	} else if isHTTP && !isPlainWebHost(refurl) {
+	// The site's host is the operator's own, so another port or scheme of it may be listed whatever
+	// it looks like. Any other host must be one the allow list may name.
+	onSiteHost := siteErr == nil && refurl.User == nil && site.Hostname() != "" && site.Hostname() == refurl.Hostname()
+	if !onSiteHost && !isListableHost(refurl) {
 		return false
 	}
 
 	// The configured authorization pages (the consent page) are where a sign-in started there returns to
-	if isAuthorizationPageURL(config, refurl) {
-		return true
+	return isAuthorizationPageURL(config, refurl) || isOnAllowList(config, redirectURL)
+}
+
+// isListableHost reports whether the allow list may name refurl's host: not an IP address, in any
+// form, and for http(s) a plainly written name.
+func isListableHost(refurl *url.URL) bool {
+	if decimalIPAddressPattern.MatchString(refurl.Hostname()) || net.ParseIP(refurl.Hostname()) != nil {
+		return false
 	}
+	return !isWebScheme(refurl.Scheme) || isPlainWebHost(refurl)
+}
 
-	// For case when user came from mobile app or other permitted resource - redirect back
+// isOnAllowList matches an address, without its fragment, against the configured patterns, such as a
+// mobile app's or another permitted resource's.
+func isOnAllowList(config *conf.GlobalConfiguration, redirectURL string) bool {
+	matchAgainst, _, _ := strings.Cut(redirectURL, "#")
 	for _, pattern := range config.URIAllowListMap {
-		// only match without the fragment
-		matchAgainst, _, _ := strings.Cut(redirectURL, "#")
-
 		if pattern.Match(matchAgainst) {
 			return true
 		}
 	}
-
 	return false
 }
 
-// isSameSite reports whether refurl is on the site's host. A site address with no host, such as a
-// native app's bare scheme, is matched by its scheme instead.
+// isSameSite reports whether refurl has the site's origin: scheme, host and port. A loopback host
+// keeps every port, over http or https, as development servers and native apps pick their own. A
+// site address with no host, such as a native app's bare scheme, is matched by its scheme.
 func isSameSite(site, refurl *url.URL) bool {
 	if site.Hostname() == "" {
 		return refurl.Hostname() == "" && site.Scheme != "" && site.Scheme == refurl.Scheme
 	}
-	return site.Hostname() == refurl.Hostname()
+	if site.Hostname() != refurl.Hostname() {
+		return false
+	}
+	sameScheme := site.Scheme == refurl.Scheme
+	if isLoopbackHost(refurl.Hostname()) {
+		return sameScheme || isWebScheme(refurl.Scheme)
+	}
+	return sameScheme && effectivePort(site) == effectivePort(refurl)
+}
+
+// isLoopbackHost reports whether host names this machine.
+func isLoopbackHost(host string) bool {
+	if ip := net.ParseIP(host); ip != nil {
+		return ip.IsLoopback()
+	}
+	name := strings.ToLower(host)
+	return name == "localhost" || strings.HasSuffix(name, ".localhost")
+}
+
+func isWebScheme(scheme string) bool {
+	return scheme == "http" || scheme == "https"
+}
+
+// effectivePort is the port an address is reached on, written out or not.
+func effectivePort(u *url.URL) string {
+	switch {
+	case u.Port() != "":
+		return u.Port()
+	case u.Scheme == "http":
+		return "80"
+	case u.Scheme == "https":
+		return "443"
+	}
+	return ""
 }
 
 // isPlainWebHost reports whether an http(s) address names its host plainly: ordinary hostname

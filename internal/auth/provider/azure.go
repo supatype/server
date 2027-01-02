@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/coreos/go-oidc/v3/oidc"
+	"github.com/gofrs/uuid"
 	"github.com/supatype/server/internal/conf"
 	"golang.org/x/oauth2"
 )
@@ -59,6 +60,25 @@ func IsMicrosoftIssuer(issuer string) bool {
 		IsAzureCIAMIssuer(issuer)
 }
 
+// tenantIssuer is the issuer of the ID tokens of the one tenant authHost names, or "" when it names
+// none that can be compared: a shared endpoint (common, organizations, consumers), a tenant named by
+// its domain (tokens carry the tenant ID), or an address that is not Microsoft's.
+func tenantIssuer(authHost string) string {
+	issuer := strings.TrimSuffix(authHost, "/") + "/v2.0"
+	match := azureIssuerRegexp.FindStringSubmatch(issuer)
+	if match == nil {
+		// An external tenant's tokens name its ID as the subdomain too.
+		match = azureCIAMIssuerRegexp.FindStringSubmatch(issuer)
+		if match == nil || !strings.HasPrefix(issuer, "https://"+match[1]+".") {
+			return ""
+		}
+	}
+	if _, err := uuid.FromString(match[1]); err != nil {
+		return ""
+	}
+	return issuer
+}
+
 // NewAzureProvider creates a Azure account provider.
 func NewAzureProvider(ext conf.OAuthProviderConfiguration, scopes string, cache *OIDCProviderCache) (OAuthProvider, error) {
 	if err := ext.ValidateOAuth(); err != nil {
@@ -72,19 +92,6 @@ func NewAzureProvider(ext conf.OAuthProviderConfiguration, scopes string, cache 
 	}
 
 	authHost := chooseHost(ext.URL, defaultAzureAuthBase)
-	expectedIssuer := ""
-
-	if ext.URL != "" {
-		expectedIssuer = authHost + "/v2.0"
-
-		if !IsAzureIssuer(expectedIssuer) || !IsAzureCIAMIssuer(expectedIssuer) || expectedIssuer == IssuerAzureCommon || expectedIssuer == IssuerAzureOrganizations {
-			// in tests, the URL is a local server which should not
-			// be the expected issuer
-			// also, IssuerAzure (common) never actually issues any
-			// ID tokens so it needs to be ignored
-			expectedIssuer = ""
-		}
-	}
 
 	return &azureProvider{
 		Config: &oauth2.Config{
@@ -97,7 +104,7 @@ func NewAzureProvider(ext conf.OAuthProviderConfiguration, scopes string, cache 
 			RedirectURL: ext.RedirectURI,
 			Scopes:      oauthScopes,
 		},
-		ExpectedIssuer: expectedIssuer,
+		ExpectedIssuer: tenantIssuer(authHost),
 		cache:          cache,
 	}, nil
 }

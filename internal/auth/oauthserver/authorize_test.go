@@ -136,13 +136,13 @@ func TestValidateRequestOriginEdgeCases(t *testing.T) {
 	tokenService := tokens.NewService(globalConfig, hooksMgr)
 	server := NewServer(globalConfig, conn, tokenService)
 
-	t.Run("Origin with different port should be allowed (hostname matching)", func(t *testing.T) {
+	t.Run("Origin with a different port is not the site's", func(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, "/test", nil)
 		req.Header.Set("Origin", "https://example.com:8080")
 
-		// Should pass because hostname matches (IsRedirectURLValid allows different ports)
+		// An origin is scheme, host and port
 		err := server.validateRequestOrigin(req)
-		assert.NoError(t, err)
+		assert.Error(t, err)
 	})
 
 	t.Run("Case sensitivity in Origin header", func(t *testing.T) {

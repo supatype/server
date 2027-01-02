@@ -107,8 +107,9 @@ func (g linkedinProvider) RequiresPKCE() bool {
 
 func GetName(name linkedinName) string {
 	key := name.PreferredLocale.Language + "_" + name.PreferredLocale.Country
-	myMap := name.Localized.(map[string]interface{})
-	return myMap[key].(string)
+	localized, _ := name.Localized.(map[string]interface{})
+	value, _ := localized[key].(string)
+	return value
 }
 
 func (g linkedinProvider) GetUserData(ctx context.Context, tok *oauth2.Token) (*UserProvidedData, error) {
@@ -125,10 +126,16 @@ func (g linkedinProvider) GetUserData(ctx context.Context, tok *oauth2.Token) (*
 
 	data := &UserProvidedData{}
 
-	if e.Elements[0].HandleTilde.EmailAddress != "" {
+	// The list is empty when LinkedIn shares no address.
+	var email string
+	if len(e.Elements) > 0 {
+		email = e.Elements[0].HandleTilde.EmailAddress
+	}
+
+	if email != "" {
 		// linkedin only returns the primary email which is verified for the r_emailaddress scope.
 		data.Emails = []Email{{
-			Email:    e.Elements[0].HandleTilde.EmailAddress,
+			Email:    email,
 			Primary:  true,
 			Verified: true,
 		}}
@@ -141,7 +148,7 @@ func (g linkedinProvider) GetUserData(ctx context.Context, tok *oauth2.Token) (*
 		Subject:       u.ID,
 		Name:          strings.TrimSpace(GetName(u.FirstName) + " " + GetName(u.LastName)),
 		Picture:       avatarURL,
-		Email:         e.Elements[0].HandleTilde.EmailAddress,
+		Email:         email,
 		EmailVerified: true,
 
 		// To be deprecated

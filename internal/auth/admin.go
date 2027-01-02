@@ -428,7 +428,8 @@ func (a *API) adminUserCreate(w http.ResponseWriter, r *http.Request) error {
 	}
 
 	if err != nil {
-		if errors.Is(err, bcrypt.ErrPasswordTooLong) {
+		// With a hash given, what can fail is reading that hash, which is the caller's input.
+		if params.PasswordHash != "" || errors.Is(err, bcrypt.ErrPasswordTooLong) {
 			return apierrors.NewBadRequestError(apierrors.ErrorCodeValidationFailed, "%s", err.Error())
 		}
 		return apierrors.NewInternalServerError("Error creating user").WithInternalError(err)
@@ -594,6 +595,10 @@ func (a *API) adminUserDelete(w http.ResponseWriter, r *http.Request) error {
 			// hard delete all associated factors
 			if terr := models.DeleteFactorsByUserId(tx, user.ID); terr != nil {
 				return apierrors.NewInternalServerError("Error deleting user's factors").WithInternalError(terr)
+			}
+			// hard delete all associated passkeys
+			if terr := models.DeleteWebAuthnCredentialsByUserID(tx, user.ID); terr != nil {
+				return apierrors.NewInternalServerError("Error deleting user's passkeys").WithInternalError(terr)
 			}
 			// hard delete all associated sessions
 			if terr := models.Logout(tx, user.ID); terr != nil {

@@ -59,8 +59,11 @@ type EncryptedString struct {
 	Nonce     []byte `json:"nonce,omitempty"`
 }
 
+// gcmNonceSize is the only nonce length the GCM cipher of cipher.NewGCM takes.
+const gcmNonceSize = 12
+
 func (es *EncryptedString) IsValid() bool {
-	return es.KeyID != "" && len(es.Data) > 0 && len(es.Nonce) > 0 && es.Algorithm == "aes-gcm-hkdf"
+	return es.KeyID != "" && len(es.Data) > 0 && len(es.Nonce) == gcmNonceSize && es.Algorithm == "aes-gcm-hkdf"
 }
 
 // ShouldReEncrypt tells you if the value encrypted needs to be encrypted again with a newer key.

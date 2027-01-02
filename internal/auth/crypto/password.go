@@ -157,6 +157,28 @@ func ParseFirebaseScryptHash(hash string) (*FirebaseScryptHashInput, error) {
 	return input, nil
 }
 
+// The most work a stored argon2 hash may ask of one password check. Memory is in KiB, so 1 GiB.
+const (
+	maxArgon2Memory  = 1024 * 1024
+	maxArgon2Time    = 20
+	maxArgon2Threads = 16
+)
+
+// checkArgon2Cost keeps the cost parameters inside what the server will spend, and above zero,
+// which argon2 requires.
+func checkArgon2Cost(memory, time, threads uint64) error {
+	if memory > maxArgon2Memory {
+		return fmt.Errorf("crypto: argon2 hash has m parameter %d over the limit of %d", memory, maxArgon2Memory)
+	}
+	if time < 1 || time > maxArgon2Time {
+		return fmt.Errorf("crypto: argon2 hash has t parameter %d outside 1 to %d", time, maxArgon2Time)
+	}
+	if threads < 1 || threads > maxArgon2Threads {
+		return fmt.Errorf("crypto: argon2 hash has p parameter %d outside 1 to %d", threads, maxArgon2Threads)
+	}
+	return nil
+}
+
 func ParseArgon2Hash(hash string) (*Argon2HashInput, error) {
 	submatch := argon2HashRegexp.FindStringSubmatchIndex(hash)
 	if submatch == nil {
@@ -202,6 +224,10 @@ func ParseArgon2Hash(hash string) (*Argon2HashInput, error) {
 	threads, err := strconv.ParseUint(p, 10, 8)
 	if err != nil {
 		return nil, fmt.Errorf("crypto: argon2 hash has invalid p parameter %q %w", p, err)
+	}
+
+	if err := checkArgon2Cost(memory, time, threads); err != nil {
+		return nil, err
 	}
 
 	rawHash, err := base64.RawStdEncoding.DecodeString(hashB64)

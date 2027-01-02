@@ -13,7 +13,7 @@ import (
 // account (a sign-in code or link, a recovery, an invite) calls this first.
 func (a *API) discardPendingPassword(r *http.Request, conn *storage.Connection, userID uuid.UUID) error {
 	return conn.Transaction(func(tx *storage.Connection) error {
-		user, err := models.LockUser(tx, userID)
+		user, err := models.LockUserAgainstChange(tx, userID)
 		if err != nil {
 			return err
 		}

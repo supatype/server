@@ -475,7 +475,7 @@ func (a *API) processInvite(r *http.Request, tx *storage.Connection, userData *p
 		}
 		return nil, apierrors.NewInternalServerError("Database error finding user").WithInternalError(err)
 	}
-	if user, err = claimOneTimeToken(tx, user, inviteToken, true); err != nil {
+	if user, err = claimOneTimeToken(tx, user, inviteToken, true, models.LockUserAgainstChange); err != nil {
 		return nil, err
 	}
 

@@ -677,8 +677,11 @@ func FindUserByPhoneAndAudience(tx *storage.Connection, phone, aud string) (*Use
 	return findUser(tx, "instance_id = ? and phone = ? and aud = ? and is_sso_user = false", uuid.Nil, phone, aud)
 }
 
-// LockUser takes the user's row lock for the rest of the transaction, then reads them. It is the full
-// lock, since changing a phone number, which has a unique constraint, needs it.
+// LockUser takes the user's full row lock for the rest of the transaction, then reads them. Nobody can
+// store a row that refers to the user meanwhile, a hook service included, so it is only for a
+// transaction that goes on to change the phone number: that column has a unique constraint and needs
+// this lock. Everything else takes LockUserAgainstChange. A flow state or an authorization that the
+// same transaction needs is locked before the user.
 func LockUser(tx *storage.Connection, id uuid.UUID) (*User, error) {
 	return lockUser(tx, id, "FOR UPDATE")
 }

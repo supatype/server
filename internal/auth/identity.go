@@ -55,6 +55,9 @@ func (a *API) DeleteIdentity(w http.ResponseWriter, r *http.Request) error {
 	// a notice of the unlink goes where the account was reached before it
 	previousEmail := user.GetEmail()
 	err = db.Transaction(func(tx *storage.Connection) error {
+		if terr := models.LockFlowStatesInProgress(tx, user.ID); terr != nil {
+			return apierrors.NewInternalServerError("Database error locking flow states").WithInternalError(terr)
+		}
 		if terr := models.NewAuditLogEntry(config.AuditLog, r, tx, user, models.IdentityUnlinkAction, "", map[string]interface{}{
 			"identity_id": identityToBeDeleted.ID,
 			"provider":    identityToBeDeleted.Provider,

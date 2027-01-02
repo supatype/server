@@ -348,7 +348,8 @@ func (a *API) handleSamlAcs(w http.ResponseWriter, r *http.Request, studio *bool
 
 		if flowState != nil && flowState.IsPKCE() {
 			// PKCE flow: update flow state with user ID
-			flowState.UserID = &(user.ID)
+			issueTime := time.Now()
+			flowState.UserID, flowState.AuthCodeIssuedAt = &(user.ID), &issueTime
 			if terr := tx.Update(flowState); terr != nil {
 				return terr
 			}

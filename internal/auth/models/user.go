@@ -398,13 +398,19 @@ func (u *User) resetTokens() []string {
 		"phone_change_token", "phone_change_sent_at", "reauthentication_token", "reauthentication_sent_at"}
 }
 
-// ClearPendingTokens ends every outstanding token and pending email or phone
+// ClearPendingTokens ends every outstanding token, sign-in code and pending email or phone
 // change. It is for when the user's email or phone is replaced.
 func (u *User) ClearPendingTokens(tx *storage.Connection) error {
+	if err := LockFlowStatesInProgress(tx, u.ID); err != nil {
+		return err
+	}
 	u.EmailChange, u.PhoneChange = "", ""
 	u.EmailChangeConfirmStatus = 0
 	columns := append(u.resetTokens(), "email_change", "phone_change", "email_change_confirm_status")
 	if err := tx.UpdateOnly(u, columns...); err != nil {
+		return err
+	}
+	if err := EndFlowStatesInProgress(tx, u.ID); err != nil {
 		return err
 	}
 	return ClearAllOneTimeTokensForUser(tx, u.ID)
@@ -412,6 +418,9 @@ func (u *User) ClearPendingTokens(tx *storage.Connection) error {
 
 // UpdatePassword updates the user's password. Use SetPassword outside of a transaction first!
 func (u *User) UpdatePassword(tx *storage.Connection, sessionID *uuid.UUID) error {
+	if err := LockFlowStatesInProgress(tx, u.ID); err != nil {
+		return err
+	}
 	// These need to be reset because password change may mean the user no longer trusts the actions performed by the previous password.
 	columns := append(u.resetTokens(), "encrypted_password")
 	if err := tx.UpdateOnly(u, columns...); err != nil {
@@ -427,7 +436,11 @@ func (u *User) UpdatePassword(tx *storage.Connection, sessionID *uuid.UUID) erro
 		// revokes their app MCP keys)
 		return Logout(tx, u.ID)
 	}
-	// log out user from all other sessions to ensure reauthentication after password change
+	// log out user from all other sessions to ensure reauthentication after password change, and end
+	// the sign-in codes that would open another
+	if err := EndFlowStatesInProgress(tx, u.ID); err != nil {
+		return err
+	}
 	if err := LogoutAllExceptMe(tx, *sessionID, u.ID); err != nil {
 		return err
 	}
@@ -1078,6 +1091,9 @@ func keepsIdentityAfterSSOLink(u *User, identity *Identity) bool {
 // priorIdentities are the account's identities as loaded before ssoIdentity
 // was created. The caller updates the providers in app_metadata afterwards.
 func (u *User) RemoveCredentialsForSSOLink(tx *storage.Connection, ssoIdentity *Identity, priorIdentities []*Identity) (*SSOLinkCleanup, error) {
+	if err := LockFlowStatesInProgress(tx, u.ID); err != nil {
+		return nil, err
+	}
 	cleanup := &SSOLinkCleanup{
 		PasswordRemoved: u.HasPassword(),
 		PhoneRemoved:    u.GetPhone() != "",
@@ -1303,6 +1319,9 @@ func (u *User) guardLastStudioAdmin(tx *pop.Connection) error {
 // clearing certain fields. `actorID` is recorded as the actor of the Studio
 // membership removal it audits; a blank one records none.
 func (u *User) SoftDeleteUser(tx *storage.Connection, actorID string) error {
+	if err := LockFlowStatesInProgress(tx, u.ID); err != nil {
+		return err
+	}
 	// A soft-deleted user can no longer sign in, so its Studio role grants
 	// nobody. First, so a refusal for the last Studio admin leaves the user as
 	// it found them.

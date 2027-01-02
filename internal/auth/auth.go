@@ -54,6 +54,18 @@ func refuseBannedUser(user *models.User) error {
 	return nil
 }
 
+// holdActiveUser locks the user for the rest of the transaction and reads them as they are now. One who
+// was deleted, softly or outright, is answered with gone, and one who is banned is refused.
+func holdActiveUser(tx *storage.Connection, id uuid.UUID, lock userLock, gone *HTTPError) (*models.User, error) {
+	user, err := lock(tx, id)
+	if models.IsNotFoundError(err) || (err == nil && user.DeletedAt != nil) {
+		return nil, gone
+	} else if err != nil {
+		return nil, apierrors.NewInternalServerError("Database error locking user").WithInternalError(err)
+	}
+	return user, refuseBannedUser(user)
+}
+
 // refuseOAuthClient refuses a token that belongs to a client rather than to the user's own sign-in.
 // The session decides, since a token hook can change claims. A token with no session is a client's
 // when it names one, as the app MCP's tokens made from an API key do.

@@ -238,7 +238,7 @@ func (a *API) adminUserUpdate(w http.ResponseWriter, r *http.Request) error {
 
 	err = db.Transaction(func(tx *storage.Connection) error {
 		if params.Password != nil || contactReplaced {
-			if terr := models.LockFlowStatesInProgress(tx, user.ID); terr != nil {
+			if terr := models.LockCodesInProgress(tx, user.ID); terr != nil {
 				return terr
 			}
 		}

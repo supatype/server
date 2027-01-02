@@ -191,6 +191,18 @@ func (s *Service) SetTimeFunc(timeFunc func() time.Time) {
 	}
 }
 
+// lockForRefresh holds what a refresh writes to, or returns a not found error when any of it is held
+// elsewhere. Swapping a stored refresh token also writes to the user, who is held before the session,
+// as everywhere else.
+func lockForRefresh(tx *storage.Connection, dbEncryption conf.DatabaseEncryptionConfiguration, refreshToken string, userID uuid.UUID, found any) (*models.User, any, *models.Session, error) {
+	if _, stored := found.(*models.RefreshToken); stored {
+		if err := models.LockUserIfFree(tx, userID); err != nil {
+			return nil, nil, nil, err
+		}
+	}
+	return models.FindUserWithRefreshToken(tx, dbEncryption, refreshToken, true /* forUpdate */)
+}
+
 // RefreshTokenGrant implements the refresh_token grant type flow
 func (s *Service) RefreshTokenGrant(ctx context.Context, db *storage.Connection, r *http.Request, responseHeaders http.Header, params RefreshTokenGrantParams) (*AccessTokenResponse, error) {
 	db = db.WithContext(ctx)
@@ -279,7 +291,7 @@ func (s *Service) RefreshTokenGrant(ctx context.Context, db *storage.Connection,
 		var newTokenResponse *AccessTokenResponse
 
 		err = db.Transaction(func(tx *storage.Connection) error {
-			user, anyToken, session, terr := models.FindUserWithRefreshToken(tx, config.Security.DBEncryption, params.RefreshToken, true /* forUpdate */)
+			user, anyToken, session, terr := lockForRefresh(tx, config.Security.DBEncryption, params.RefreshToken, user.ID, anyToken)
 			if terr != nil {
 				if models.IsNotFoundError(terr) {
 					// because forUpdate was set, and the

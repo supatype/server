@@ -365,16 +365,33 @@ func InvalidateSessionsWithAALLessThan(tx *storage.Connection, userID uuid.UUID,
 
 // Logout deletes all sessions for a user, with the sign-in codes that would open another and the
 // identity links they started, and revokes their app MCP keys, which must not outlive a sign-out
-// everywhere. The codes go first: one being redeemed is waited for, and the session it opened is
-// deleted here.
-func Logout(tx *storage.Connection, userId uuid.UUID) error {
-	if err := EndFlowStatesInProgress(tx, userId); err != nil {
+// everywhere. The codes are locked first: one being redeemed is waited for, and the session it opened
+// is deleted here.
+func Logout(conn *storage.Connection, userId uuid.UUID) error {
+	return conn.Transaction(func(tx *storage.Connection) error {
+		if err := LockCodesInProgress(tx, userId); err != nil {
+			return err
+		}
+		if err := lockUserOfSessions(tx, userId); err != nil {
+			return err
+		}
+		if err := EndCodesInProgress(tx, userId); err != nil {
+			return err
+		}
+		if err := tx.RawQuery("DELETE FROM "+(&pop.Model{Value: Session{}}).TableName()+" WHERE user_id = ?", userId).Exec(); err != nil {
+			return err
+		}
+		return RevokeAllMCPAPIKeys(tx, userId)
+	})
+}
+
+// lockUserOfSessions goes before a change to several of a user's sessions. Two such changes may reach
+// the sessions in different orders, so they take turns on the user. A user already gone is no error.
+func lockUserOfSessions(tx *storage.Connection, userID uuid.UUID) error {
+	if _, err := LockUserAgainstChange(tx, userID); err != nil && !IsNotFoundError(err) {
 		return err
 	}
-	if err := tx.RawQuery("DELETE FROM "+(&pop.Model{Value: Session{}}).TableName()+" WHERE user_id = ?", userId).Exec(); err != nil {
-		return err
-	}
-	return RevokeAllMCPAPIKeys(tx, userId)
+	return nil
 }
 
 // LogoutSession deletes the current session for a user
@@ -383,8 +400,13 @@ func LogoutSession(tx *storage.Connection, sessionId uuid.UUID) error {
 }
 
 // LogoutAllExceptMe deletes all sessions for a user except the current one
-func LogoutAllExceptMe(tx *storage.Connection, sessionId uuid.UUID, userID uuid.UUID) error {
-	return tx.RawQuery("DELETE FROM "+(&pop.Model{Value: Session{}}).TableName()+" WHERE id != ? AND user_id = ?", sessionId, userID).Exec()
+func LogoutAllExceptMe(conn *storage.Connection, sessionId uuid.UUID, userID uuid.UUID) error {
+	return conn.Transaction(func(tx *storage.Connection) error {
+		if err := lockUserOfSessions(tx, userID); err != nil {
+			return err
+		}
+		return tx.RawQuery("DELETE FROM "+(&pop.Model{Value: Session{}}).TableName()+" WHERE id != ? AND user_id = ?", sessionId, userID).Exec()
+	})
 }
 
 // RevokeOAuthSessions deletes all sessions associated with a specific OAuth client for a user

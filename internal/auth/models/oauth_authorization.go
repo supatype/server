@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/gobuffalo/pop/v6"
 	"github.com/gofrs/uuid"
 	"github.com/pkg/errors"
 	"github.com/supatype/server/internal/auth/crypto"
@@ -306,6 +307,36 @@ func CreateOAuthServerAuthorization(tx *storage.Connection, auth *OAuthServerAut
 func CleanupExpiredOAuthServerAuthorizations(tx *storage.Connection) error {
 	query := "UPDATE " + (&OAuthServerAuthorization{}).TableName() + " SET status = ? WHERE status = ? AND expires_at < now()"
 	return tx.RawQuery(query, OAuthServerAuthorizationExpired, OAuthServerAuthorizationPending).Exec()
+}
+
+// codesHeldByClients picks the authorizations a user approved whose code is not redeemed yet. One they
+// have not answered is no grant, and stays.
+const codesHeldByClients = "user_id = ? AND status = 'approved'"
+
+// LockCodesInProgress is for a transaction that writes to the user and then ends the codes that would
+// open a session for them, a client's and their own. Authorizations are locked first, then flow
+// states, then the user they belong to.
+func LockCodesInProgress(tx *storage.Connection, userID uuid.UUID) error {
+	if err := lockAuthorizations(tx.Connection, codesHeldByClients, userID); err != nil {
+		return err
+	}
+	return LockFlowStatesInProgress(tx, userID)
+}
+
+// lockAuthorizations locks the authorizations of a user that the condition picks.
+func lockAuthorizations(tx *pop.Connection, condition string, userID uuid.UUID) error {
+	query := fmt.Sprintf("SELECT id FROM %q WHERE "+condition+" ORDER BY id FOR UPDATE", OAuthServerAuthorization{}.TableName())
+	return errors.Wrap(tx.RawQuery(query, userID).Exec(), "error locking OAuth authorizations")
+}
+
+// EndCodesInProgress makes the codes that would open a session for the user unusable, those their
+// OAuth clients hold included: it goes with ending the sessions of both.
+func EndCodesInProgress(tx *storage.Connection, userID uuid.UUID) error {
+	query := fmt.Sprintf("DELETE FROM %q WHERE "+codesHeldByClients, OAuthServerAuthorization{}.TableName())
+	if err := tx.RawQuery(query, userID).Exec(); err != nil {
+		return errors.Wrap(err, "error ending OAuth authorization codes")
+	}
+	return EndFlowStatesInProgress(tx, userID)
 }
 
 // Error types for OAuth authorization operations

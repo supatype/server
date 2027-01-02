@@ -6,12 +6,14 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"testing"
+	"time"
 
 	"github.com/gofrs/uuid"
 	"github.com/stretchr/testify/require"
 	"github.com/stretchr/testify/suite"
 	"github.com/supatype/server/internal/auth/models"
 	"github.com/supatype/server/internal/conf"
+	"github.com/supatype/server/internal/ratelimit"
 )
 
 type ExternalTestSuite struct {
@@ -36,6 +38,9 @@ func TestExternal(t *testing.T) {
 func (ts *ExternalTestSuite) SetupTest() {
 	ts.Config.DisableSignup = false
 	ts.Config.Mailer.Autoconfirm = false
+	ts.Config.SMTP.MaxFrequency = 0
+	// the suite sends more than one server's hourly allowance
+	ts.API.limiterOpts.Email = ratelimit.New(conf.Rate{Events: 1000, OverTime: time.Hour})
 
 	models.TruncateAll(ts.API.db)
 }

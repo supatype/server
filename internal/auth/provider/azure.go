@@ -62,21 +62,31 @@ func IsMicrosoftIssuer(issuer string) bool {
 
 // tenantIssuer is the issuer of the ID tokens of the one tenant authHost names, or "" when it names
 // none that can be compared: a shared endpoint (common, organizations, consumers), a tenant named by
-// its domain (tokens carry the tenant ID), or an address that is not Microsoft's.
+// its domain (tokens carry the tenant ID), or an address that is not Microsoft's. The ID is written the
+// way tokens write it, whichever way authHost does.
 func tenantIssuer(authHost string) string {
-	issuer := strings.TrimSuffix(authHost, "/") + "/v2.0"
-	match := azureIssuerRegexp.FindStringSubmatch(issuer)
+	address := strings.ToLower(strings.TrimSuffix(authHost, "/")) + "/v2.0"
+	external := false
+	match := azureIssuerRegexp.FindStringSubmatch(address)
 	if match == nil {
-		// An external tenant's tokens name its ID as the subdomain too.
-		match = azureCIAMIssuerRegexp.FindStringSubmatch(issuer)
-		if match == nil || !strings.HasPrefix(issuer, "https://"+match[1]+".") {
+		external = true
+		if match = azureCIAMIssuerRegexp.FindStringSubmatch(address); match == nil {
 			return ""
 		}
 	}
-	if _, err := uuid.FromString(match[1]); err != nil {
+	tenant, err := uuid.FromString(match[1])
+	if err != nil {
 		return ""
 	}
-	return issuer
+	if !external {
+		return "https://login.microsoftonline.com/" + tenant.String() + "/v2.0"
+	}
+	// An external tenant's tokens name its ID as the subdomain too.
+	host := "https://" + tenant.String() + ".ciamlogin.com/"
+	if !strings.HasPrefix(address, host) {
+		return ""
+	}
+	return host + tenant.String() + "/v2.0"
 }
 
 // NewAzureProvider creates a Azure account provider.

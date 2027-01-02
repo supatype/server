@@ -343,7 +343,7 @@ func FindAllSSOProvidersByFilter(
 ) ([]*SSOProvider, error) {
 	ssoProviders := []*SSOProvider{}
 
-	q := tx.Eager().Q()
+	q := tx.Eager().Q().Order("created_at, id")
 	if v := queryValues.Get(resourceIDFilter); v != "" {
 		q = q.Where("resource_id = ?", v)
 	} else if v := queryValues.Get(resourceIDPrefixFilter); v != "" {

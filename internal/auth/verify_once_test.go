@@ -12,6 +12,9 @@ import (
 	"github.com/supatype/server/internal/auth/crypto"
 	mail "github.com/supatype/server/internal/auth/mailer"
 	"github.com/supatype/server/internal/auth/models"
+	"github.com/supatype/server/internal/auth/sms_provider"
+	"github.com/supatype/server/internal/conf"
+	"gopkg.in/h2non/gock.v1"
 )
 
 // A one-time code sent by email or text, and the link that carries it, sign in once however many
@@ -150,4 +153,50 @@ func (ts *VerifyTestSuite) TestProviderHeldCodeAnswersForItsNumber() {
 	ts.True(stillHoldsToken(checked, &models.User{Phone: "1", PhoneChange: "2"}, "hash"))
 	ts.False(stillHoldsToken(checked, &models.User{Phone: "1", PhoneChange: "3"}, "hash"))
 	ts.False(stillHoldsToken(checked, &models.User{Phone: "2"}, "hash"))
+}
+
+// The same through the handler: the number changes while the provider is checking the code.
+func (ts *VerifyTestSuite) TestNumberChangedWhileTheProviderChecksItsCode() {
+	const checked, next = "15550000001", "15550000002"
+	sms, mock := ts.Config.Sms, sms_provider.MockProvider
+	defer func() { ts.Config.Sms, sms_provider.MockProvider = sms, mock }()
+	sms_provider.MockProvider = nil
+	ts.Config.Sms.Provider = "twilio_verify"
+	ts.Config.Sms.TwilioVerify = conf.TwilioVerifyProviderConfiguration{AccountSid: "AC", AuthToken: "token", MessageServiceSid: "VA"}
+	defer gock.OffAll()
+
+	for _, changes := range []bool{true, false} {
+		ts.SetupTest()
+		u, err := models.FindUserByEmailAndAudience(ts.API.db, "test@example.com", ts.Config.JWT.Aud)
+		ts.Require().NoError(err)
+		now := time.Now()
+		u.PhoneChange, u.PhoneChangeSentAt = checked, &now
+		ts.Require().NoError(ts.API.db.UpdateOnly(u, "phone_change", "phone_change_sent_at"))
+		gock.New("https://verify.twilio.com").Post("/v2/Services/VA/VerificationCheck").
+			AddMatcher(func(*http.Request, *gock.Request) (bool, error) {
+				if !changes {
+					return true, nil
+				}
+				return true, ts.API.db.RawQuery("UPDATE users SET phone_change = ? WHERE id = ?", next, u.ID).Exec()
+			}).
+			Reply(http.StatusOK).JSON(map[string]any{"status": "approved", "valid": true})
+
+		raw, err := json.Marshal(map[string]string{"type": phoneChangeVerification, "phone": checked, "token": "123456"})
+		ts.Require().NoError(err)
+		req := httptest.NewRequest(http.MethodPost, "http://localhost/verify", bytes.NewReader(raw))
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		ts.API.handler.ServeHTTP(w, req)
+
+		stored, err := models.FindUserByID(ts.API.db, u.ID)
+		ts.Require().NoError(err)
+		ts.True(gock.IsDone(), "the provider was asked")
+		if changes {
+			ts.Equal(http.StatusForbidden, w.Code, w.Body.String())
+			ts.Equal("12345678", stored.GetPhone(), "neither number was confirmed by this code")
+		} else {
+			ts.Equal(http.StatusOK, w.Code, w.Body.String())
+			ts.Equal(checked, stored.GetPhone())
+		}
+	}
 }

@@ -171,7 +171,7 @@ func (o *Manager) dispatch(
 	default:
 		return fmt.Errorf(
 			"unsupported protocol: %q only postgres hooks and HTTPS functions"+
-				" are supported at the moment", hookConfig.URI)
+				" are supported at the moment", hookConfig.LogURI())
 	}
 
 	duration := time.Since(hookStart)
@@ -179,7 +179,7 @@ func (o *Manager) dispatch(
 	if err != nil {
 		logEntry.Entry.WithFields(logrus.Fields{
 			"action":    "run_hook",
-			"hook":      hookConfig.URI,
+			"hook":      hookConfig.LogURI(),
 			"hook_name": name,
 			"success":   false,
 			"duration":  duration.Microseconds(),
@@ -195,7 +195,7 @@ func (o *Manager) dispatch(
 
 	logEntry.Entry.WithFields(logrus.Fields{
 		"action":    "run_hook",
-		"hook":      hookConfig.URI,
+		"hook":      hookConfig.LogURI(),
 		"hook_name": name,
 		"success":   true,
 		"duration":  duration.Microseconds(),

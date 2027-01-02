@@ -595,6 +595,40 @@ func (a *API) validateChallenge(r *http.Request, db *storage.Connection, factor 
 	return challenge, nil
 }
 
+// holdFactor locks the user and then the factor for the rest of the transaction, and reads both
+// as they are now.
+func holdFactor(tx *storage.Connection, factor *models.Factor) (*models.User, *models.Factor, error) {
+	user, err := models.LockUserAgainstChange(tx, factor.UserID)
+	if err == nil {
+		factor, err = models.LockFactor(tx, factor.ID)
+	}
+	if models.IsNotFoundError(err) {
+		return nil, nil, apierrors.NewNotFoundError(apierrors.ErrorCodeMFAFactorNotFound, "Factor not found")
+	}
+	if err != nil {
+		return nil, nil, apierrors.NewInternalServerError("Database error locking factor").WithInternalError(err)
+	}
+	return user, factor, nil
+}
+
+// claimChallenge holds the user, the factor and the challenge for the rest of the transaction, and
+// refuses a factor that was removed, or a challenge that was answered, since they were read. Another
+// factor of a user who has a verified one is verified from a session at AAL2, as it is enrolled.
+func (a *API) claimChallenge(r *http.Request, tx *storage.Connection, factor *models.Factor, challengeID uuid.UUID) (*models.Factor, *models.Challenge, error) {
+	user, factor, err := holdFactor(tx, factor)
+	if err != nil {
+		return nil, nil, err
+	}
+	if session := getSession(r.Context()); !factor.IsVerified() && user.HasMFAEnabled() && (session == nil || !session.IsAAL2()) {
+		return nil, nil, apierrors.NewForbiddenError(apierrors.ErrorCodeInsufficientAAL, "AAL2 required to verify a new factor")
+	}
+	if err := models.LockChallenge(tx, challengeID); err != nil {
+		return nil, nil, apierrors.NewInternalServerError("Database error locking challenge").WithInternalError(err)
+	}
+	challenge, err := a.validateChallenge(r, tx, factor, challengeID)
+	return factor, challenge, err
+}
+
 func (a *API) ChallengeFactor(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
 	config := a.config
@@ -692,6 +726,9 @@ func (a *API) verifyTOTPFactor(w http.ResponseWriter, r *http.Request, params *V
 	verified := false
 	err = db.Transaction(func(tx *storage.Connection) error {
 		var terr error
+		if factor, challenge, terr = a.claimChallenge(r, tx, factor, challenge.ID); terr != nil {
+			return terr
+		}
 		if terr = models.NewAuditLogEntry(config.AuditLog, r, tx, user, models.VerifyFactorAction, utilities.GetIPAddress(r), map[string]interface{}{
 			"factor_id":    factor.ID,
 			"challenge_id": challenge.ID,
@@ -764,23 +801,12 @@ func (a *API) verifyPhoneFactor(w http.ResponseWriter, r *http.Request, params *
 	user := getUser(ctx)
 	factor := getFactor(ctx)
 	db := a.db.WithContext(ctx)
-	currentIP := utilities.GetIPAddress(r)
 
 	challenge, err := a.validateChallenge(r, db, factor, params.ChallengeID)
 	if err != nil {
 		return err
 	}
 
-	if challenge.VerifiedAt != nil || challenge.IPAddress != currentIP {
-		return apierrors.NewUnprocessableEntityError(apierrors.ErrorCodeMFAIPAddressMismatch, "Challenge and verify IP addresses mismatch")
-	}
-
-	if challenge.HasExpired(config.MFA.ChallengeExpiryDuration) {
-		if err := db.Destroy(challenge); err != nil {
-			return apierrors.NewInternalServerError("Database error deleting challenge").WithInternalError(err)
-		}
-		return apierrors.NewUnprocessableEntityError(apierrors.ErrorCodeMFAChallengeExpired, "MFA challenge %v has expired, verify against another challenge or create a new challenge.", challenge.ID)
-	}
 	var valid bool
 	var otpCode string
 	var shouldReEncrypt bool
@@ -844,6 +870,9 @@ func (a *API) verifyPhoneFactor(w http.ResponseWriter, r *http.Request, params *
 	verified := false
 	err = db.Transaction(func(tx *storage.Connection) error {
 		var terr error
+		if factor, challenge, terr = a.claimChallenge(r, tx, factor, challenge.ID); terr != nil {
+			return terr
+		}
 		if terr = models.NewAuditLogEntry(config.AuditLog, r, tx, user, models.VerifyFactorAction, utilities.GetIPAddress(r), map[string]interface{}{
 			"factor_id":    factor.ID,
 			"challenge_id": challenge.ID,
@@ -898,6 +927,19 @@ func (a *API) verifyPhoneFactor(w http.ResponseWriter, r *http.Request, params *
 	return sendJSON(w, http.StatusOK, token)
 }
 
+// checkWebAuthnCeremony has an unverified factor register a credential, and a verified one sign with
+// the credential it registered.
+func checkWebAuthnCeremony(factor *models.Factor, ceremony string) error {
+	expected := "create"
+	if factor.IsVerified() {
+		expected = "request"
+	}
+	if ceremony != expected {
+		return apierrors.NewBadRequestError(apierrors.ErrorCodeValidationFailed, "WebAuthn type must be %s for a factor that is %s", expected, factor.Status)
+	}
+	return nil
+}
+
 func (a *API) verifyWebAuthnFactor(w http.ResponseWriter, r *http.Request, params *VerifyFactorParams) error {
 	ctx := r.Context()
 	config := a.config
@@ -921,6 +963,9 @@ func (a *API) verifyWebAuthnFactor(w http.ResponseWriter, r *http.Request, param
 		if err != nil {
 			return err
 		}
+	}
+	if err := checkWebAuthnCeremony(factor, params.WebAuthn.Type); err != nil {
+		return err
 	}
 
 	challenge, err := a.validateChallenge(r, db, factor, params.ChallengeID)
@@ -952,14 +997,16 @@ func (a *API) verifyWebAuthnFactor(w http.ResponseWriter, r *http.Request, param
 		}
 	}
 
-	// Once the challenge is validated, we consume the challenge
-	if err := db.Destroy(challenge); err != nil {
-		return apierrors.NewInternalServerError("Database error deleting challenge").WithInternalError(err)
-	}
 	var token *AccessTokenResponse
 	verified := false
 	err = db.Transaction(func(tx *storage.Connection) error {
 		var terr error
+		if factor, challenge, terr = a.claimChallenge(r, tx, factor, challenge.ID); terr != nil {
+			return terr
+		}
+		if terr = checkWebAuthnCeremony(factor, params.WebAuthn.Type); terr != nil {
+			return terr
+		}
 		if terr = models.NewAuditLogEntry(config.AuditLog, r, tx, user, models.VerifyFactorAction, utilities.GetIPAddress(r), map[string]interface{}{
 			"factor_id":    factor.ID,
 			"challenge_id": challenge.ID,
@@ -967,7 +1014,10 @@ func (a *API) verifyWebAuthnFactor(w http.ResponseWriter, r *http.Request, param
 		}); terr != nil {
 			return terr
 		}
-		// Challenge verification not needed as the challenge is destroyed on use
+		// A WebAuthn challenge is destroyed on use, not marked verified.
+		if terr = tx.Destroy(challenge); terr != nil {
+			return apierrors.NewInternalServerError("Database error deleting challenge").WithInternalError(terr)
+		}
 		if !factor.IsVerified() {
 			if terr = factor.UpdateStatus(tx, models.FactorStateVerified); terr != nil {
 				return terr
@@ -1054,6 +1104,14 @@ func (a *API) VerifyFactor(w http.ResponseWriter, r *http.Request) error {
 
 }
 
+// checkMayUnenroll asks for AAL2 to remove a verified factor.
+func checkMayUnenroll(factor *models.Factor, session *models.Session) error {
+	if factor.IsVerified() && !session.IsAAL2() {
+		return apierrors.NewUnprocessableEntityError(apierrors.ErrorCodeInsufficientAAL, "AAL2 required to unenroll verified factor")
+	}
+	return nil
+}
+
 func (a *API) UnenrollFactor(w http.ResponseWriter, r *http.Request) error {
 	var err error
 	ctx := r.Context()
@@ -1067,15 +1125,21 @@ func (a *API) UnenrollFactor(w http.ResponseWriter, r *http.Request) error {
 		return apierrors.NewInternalServerError("A valid session and factor are required to unenroll a factor")
 	}
 
-	if factor.IsVerified() && !session.IsAAL2() {
-		return apierrors.NewUnprocessableEntityError(apierrors.ErrorCodeInsufficientAAL, "AAL2 required to unenroll verified factor")
+	if err := checkMayUnenroll(factor, session); err != nil {
+		return err
 	}
 
 	factorType := factor.FactorType
 
 	err = db.Transaction(func(tx *storage.Connection) error {
 		var terr error
-		if terr := tx.Destroy(factor); terr != nil {
+		if _, factor, terr = holdFactor(tx, factor); terr != nil {
+			return terr
+		}
+		if terr = checkMayUnenroll(factor, session); terr != nil {
+			return terr
+		}
+		if terr = tx.Destroy(factor); terr != nil {
 			return terr
 		}
 		if terr = models.NewAuditLogEntry(config.AuditLog, r, tx, user, models.UnenrollFactorAction, utilities.GetIPAddress(r), map[string]interface{}{

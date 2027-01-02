@@ -20,11 +20,11 @@ func TestEncryptedStringNeedsTheCipherNonceSize(t *testing.T) {
 func TestParseArgon2HashBoundsTheCost(t *testing.T) {
 	const tail = "$c29tZXNhbHQ$c29tZWhhc2g"
 	for _, params := range []string{
-		"m=1048577,t=2,p=1", "m=65536,t=21,p=1", "m=65536,t=2,p=17", "m=65536,t=0,p=1", "m=65536,t=2,p=0",
+		"m=1048577,t=2,p=1", "m=65536,t=21,p=1", "m=65536,t=2,p=256", "m=65536,t=0,p=1", "m=65536,t=2,p=0",
 	} {
 		_, err := ParseArgon2Hash("$argon2id$v=19$" + params + tail)
 		require.Error(t, err, params)
 	}
-	_, err := ParseArgon2Hash("$argon2id$v=19$m=1048576,t=20,p=16" + tail)
+	_, err := ParseArgon2Hash("$argon2id$v=19$m=1048576,t=20,p=255" + tail)
 	require.NoError(t, err)
 }

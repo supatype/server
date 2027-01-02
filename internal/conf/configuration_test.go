@@ -914,7 +914,7 @@ func TestValidate(t *testing.T) {
 					URI: "\n",
 				},
 			},
-			err: `net/url: invalid control character in URL`,
+			err: `hook address is not a valid URL`,
 			check: func(t *testing.T, v any) {
 				hcfg := (v.(*HookConfiguration))
 				err := hcfg.MFAVerificationAttempt.PopulateExtensibilityPoint()

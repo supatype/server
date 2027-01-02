@@ -687,6 +687,10 @@ func (a *API) adminUserDeleteFactor(w http.ResponseWriter, r *http.Request) erro
 	db := a.db.WithContext(ctx)
 
 	err := db.Transaction(func(tx *storage.Connection) error {
+		var terr error
+		if _, factor, terr = holdFactor(tx, factor); terr != nil {
+			return terr
+		}
 		if terr := models.NewAuditLogEntry(config.AuditLog, r, tx, user, models.DeleteFactorAction, utilities.GetIPAddress(r), map[string]interface{}{
 			"user_id":   user.ID,
 			"factor_id": factor.ID,

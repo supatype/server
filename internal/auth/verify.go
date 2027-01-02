@@ -404,6 +404,9 @@ func (a *API) recoverVerify(r *http.Request, conn *storage.Connection, user *mod
 			if terr = a.discardPendingPassword(r, tx, user.ID); terr != nil {
 				return terr
 			}
+			if terr = a.keepOnlyEmail(r, tx, user); terr != nil {
+				return terr
+			}
 
 			if terr = user.Confirm(tx); terr != nil {
 				return terr

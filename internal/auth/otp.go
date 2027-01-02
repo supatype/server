@@ -140,11 +140,6 @@ func (a *API) SmsOtp(w http.ResponseWriter, r *http.Request) error {
 	if user != nil {
 		isNewUser = !user.HasConfirmedContact()
 	}
-	if user != nil && isNewUser {
-		if err := a.discardPendingPassword(r, db, user.ID); err != nil {
-			return apierrors.NewInternalServerError("Database error updating user").WithInternalError(err)
-		}
-	}
 	if isNewUser {
 		// User either doesn't exist or hasn't completed the signup process.
 		// Sign them up with temporary password.
@@ -168,8 +163,8 @@ func (a *API) SmsOtp(w http.ResponseWriter, r *http.Request) error {
 
 		fakeResponse := &responseStub{}
 
-		if config.Sms.Autoconfirm {
-			// signups are autoconfirmed, send otp after signup
+		if config.Sms.Autoconfirm && user == nil {
+			// new signups are autoconfirmed, send otp after signup
 			if err := a.Signup(fakeResponse, r); err != nil {
 				return err
 			}
@@ -187,7 +182,7 @@ func (a *API) SmsOtp(w http.ResponseWriter, r *http.Request) error {
 			return a.SmsOtp(w, r)
 		}
 
-		if err := a.Signup(fakeResponse, r); err != nil {
+		if err := a.signUp(fakeResponse, r, true); err != nil {
 			return err
 		}
 		return sendJSON(w, http.StatusOK, make(map[string]string))

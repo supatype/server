@@ -17,8 +17,11 @@ func (ts *ExternalTestSuite) stubProvider() *httptest.Server {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		person := r.Header.Get("Authorization")
 		id, name := 1, "first"
-		if person == "Bearer second" {
+		switch person {
+		case "Bearer second":
 			id, name = 2, "second"
+		case "Bearer unverified":
+			id, name = 3, "unverified"
 		}
 		w.Header().Add("Content-Type", "application/json")
 		writeJSON := func(body interface{}) { ts.NoError(json.NewEncoder(w).Encode(body)) }
@@ -28,7 +31,7 @@ func (ts *ExternalTestSuite) stubProvider() *httptest.Server {
 		case "/api/v3/user":
 			writeJSON(map[string]interface{}{"id": id, "name": name})
 		case "/api/v3/user/emails":
-			writeJSON([]map[string]interface{}{{"email": name + "@example.com", "primary": true, "verified": true}})
+			writeJSON([]map[string]interface{}{{"email": name + "@example.com", "primary": true, "verified": name != "unverified"}})
 		default:
 			w.WriteHeader(http.StatusInternalServerError)
 		}

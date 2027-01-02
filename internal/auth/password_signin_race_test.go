@@ -51,8 +51,10 @@ func TestPasswordSignInDoesNotOutliveAPasswordChange(t *testing.T) {
 	}
 }
 
-// awaitLockWaiter waits until a session in this database is blocked on a lock.
-func (r *sessionRig) awaitLockWaiter() {
+func (r *sessionRig) awaitLockWaiter() { r.awaitLockWaiters(1) }
+
+// awaitLockWaiters waits until n sessions in this database are blocked on a lock.
+func (r *sessionRig) awaitLockWaiters(n int) {
 	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
 		var row struct {
@@ -60,10 +62,10 @@ func (r *sessionRig) awaitLockWaiter() {
 		}
 		require.NoError(r.t, r.api.db.RawQuery(`SELECT count(*) AS waiting FROM pg_stat_activity
 			 WHERE datname = current_database() AND wait_event_type = 'Lock'`).First(&row))
-		if row.Waiting > 0 {
+		if row.Waiting >= n {
 			return
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	r.t.Error("nothing waited on a lock")
+	r.t.Errorf("fewer than %d sessions waited on a lock", n)
 }

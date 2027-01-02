@@ -17,6 +17,7 @@ import (
 	"github.com/supatype/server/internal/auth/crypto"
 	"github.com/supatype/server/internal/auth/storage"
 	"github.com/supatype/server/internal/conf"
+	"github.com/supatype/server/internal/observability"
 	"github.com/supatype/server/internal/studiomembers"
 	"golang.org/x/crypto/bcrypt"
 )
@@ -472,6 +473,9 @@ func (u *User) Authenticate(ctx context.Context, tx *storage.Connection, passwor
 	}
 
 	compareErr := crypto.CompareHashAndPassword(ctx, hash, password)
+	if errors.Is(compareErr, crypto.ErrArgon2CostOutOfBounds) {
+		observability.GetLogEntryFromContext(ctx).Entry.WithError(compareErr).WithField("user_id", u.ID).Warn("Stored password hash was not checked, so the sign-in was refused")
+	}
 
 	if !strings.HasPrefix(hash, crypto.Argon2Prefix) && !strings.HasPrefix(hash, crypto.FirebaseScryptPrefix) {
 		// check if cost exceeds default cost or is too low
@@ -705,8 +709,13 @@ func LockUserIfFree(tx *storage.Connection, id uuid.UUID) error {
 	return nil
 }
 
+// lockRow waits for the row's lock and holds it for the rest of the transaction.
+func lockRow(tx *storage.Connection, table string, id uuid.UUID, strength string) error {
+	return tx.RawQuery(fmt.Sprintf("SELECT id FROM %q WHERE id = ? %s", table, strength), id).Exec()
+}
+
 func lockUser(tx *storage.Connection, id uuid.UUID, strength string) (*User, error) {
-	if err := tx.RawQuery(fmt.Sprintf("SELECT id FROM %q WHERE id = ? %s", User{}.TableName(), strength), id).Exec(); err != nil {
+	if err := lockRow(tx, User{}.TableName(), id, strength); err != nil {
 		return nil, errors.Wrap(err, "error locking user")
 	}
 	return FindUserByID(tx, id)

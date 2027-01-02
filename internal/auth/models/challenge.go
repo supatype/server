@@ -9,6 +9,7 @@ import (
 
 	"github.com/go-webauthn/webauthn/webauthn"
 	"github.com/gofrs/uuid"
+	"github.com/pkg/errors"
 	"github.com/supatype/server/internal/auth/crypto"
 	"github.com/supatype/server/internal/auth/storage"
 )
@@ -79,6 +80,12 @@ func (ws *WebAuthnSessionData) ToChallenge(factorID uuid.UUID, ipAddress string)
 func (Challenge) TableName() string {
 	tableName := "mfa_challenges"
 	return tableName
+}
+
+// LockChallenge waits for the challenge's row lock and holds it for the rest of the transaction. The
+// caller holds the user and the factor already, and reads the challenge after.
+func LockChallenge(tx *storage.Connection, id uuid.UUID) error {
+	return errors.Wrap(lockRow(tx, Challenge{}.TableName(), id, "FOR UPDATE"), "error locking challenge")
 }
 
 // Update the verification timestamp

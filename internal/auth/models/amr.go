@@ -1,6 +1,7 @@
 package models
 
 import (
+	"slices"
 	"time"
 
 	"github.com/gobuffalo/pop/v6"
@@ -21,8 +22,11 @@ func (AMRClaim) TableName() string {
 	return tableName
 }
 
+// aal2Methods are the methods that raise a session to AAL2, one for each type of factor.
+var aal2Methods = []string{TOTPSignIn.String(), MFAPhone.String(), MFAWebAuthn.String()}
+
 func (cl *AMRClaim) IsAAL2Claim() bool {
-	return *cl.AuthenticationMethod == TOTPSignIn.String() || *cl.AuthenticationMethod == MFAPhone.String() || *cl.AuthenticationMethod == MFAWebAuthn.String()
+	return slices.Contains(aal2Methods, cl.GetAuthenticationMethod())
 }
 
 func AddClaimToSession(tx *storage.Connection, sessionId uuid.UUID, authenticationMethod AuthenticationMethod) error {

@@ -10,7 +10,8 @@ import (
 
 // A password set before anything on an account was confirmed lasts only if the
 // sign-up that set it is confirmed. Every other way of reaching an unconfirmed
-// account (a sign-in code or link, a recovery, an invite) calls this first.
+// account (a sign-in code or link, a recovery, an invite) calls this in the
+// transaction it does its own work in, so that the two happen together.
 func (a *API) discardPendingPassword(r *http.Request, conn *storage.Connection, userID uuid.UUID) error {
 	return conn.Transaction(func(tx *storage.Connection) error {
 		user, err := models.LockUserAgainstChange(tx, userID)

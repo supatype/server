@@ -177,6 +177,13 @@ func (a *API) adminUserGet(w http.ResponseWriter, r *http.Request) error {
 	return sendJSON(w, http.StatusOK, user)
 }
 
+// replacesContact reports whether p gives user an email or a phone other than
+// the one they have.
+func (p *AdminUserParams) replacesContact(user *models.User) bool {
+	return (p.Email != "" && !strings.EqualFold(p.Email, user.GetEmail())) ||
+		(p.Phone != "" && p.Phone != user.GetPhone())
+}
+
 // adminUserUpdate updates a single user object
 func (a *API) adminUserUpdate(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
@@ -226,6 +233,8 @@ func (a *API) adminUserUpdate(w http.ResponseWriter, r *http.Request) error {
 			return err
 		}
 	}
+
+	contactReplaced := params.replacesContact(user)
 
 	err = db.Transaction(func(tx *storage.Connection) error {
 		if params.Role != "" {
@@ -320,6 +329,11 @@ func (a *API) adminUserUpdate(w http.ResponseWriter, r *http.Request) error {
 				}
 			}
 			if terr := user.SetPhone(tx, params.Phone); terr != nil {
+				return terr
+			}
+		}
+		if contactReplaced {
+			if terr := user.ClearPendingTokens(tx); terr != nil {
 				return terr
 			}
 		}

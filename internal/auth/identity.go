@@ -52,6 +52,8 @@ func (a *API) DeleteIdentity(w http.ResponseWriter, r *http.Request) error {
 	}
 
 	provider := identityToBeDeleted.Provider
+	// a notice of the unlink goes where the account was reached before it
+	previousEmail := user.GetEmail()
 	err = db.Transaction(func(tx *storage.Connection) error {
 		if terr := models.NewAuditLogEntry(config.AuditLog, r, tx, user, models.IdentityUnlinkAction, "", map[string]interface{}{
 			"identity_id": identityToBeDeleted.ID,
@@ -73,8 +75,11 @@ func (a *API) DeleteIdentity(w http.ResponseWriter, r *http.Request) error {
 			if terr := tx.UpdateOnly(user, "phone_confirmed_at"); terr != nil {
 				return apierrors.NewInternalServerError("Database error updating user phone").WithInternalError(terr)
 			}
+			if terr := user.ClearPendingTokens(tx); terr != nil {
+				return apierrors.NewInternalServerError("Database error clearing pending tokens").WithInternalError(terr)
+			}
 		default:
-			if terr := user.UpdateUserEmailFromIdentities(tx); terr != nil {
+			if terr := user.UpdateUserEmailFromIdentities(tx, config.Mailer.Autoconfirm); terr != nil {
 				if models.IsUniqueConstraintViolatedError(terr) {
 					return apierrors.NewUnprocessableEntityError(apierrors.ErrorCodeEmailConflictIdentityNotDeletable, "Unable to unlink identity due to email conflict").WithInternalError(terr)
 				}
@@ -91,8 +96,12 @@ func (a *API) DeleteIdentity(w http.ResponseWriter, r *http.Request) error {
 	}
 
 	// Send identity unlinked notification email if enabled and user has an email
-	if config.Mailer.Notifications.IdentityUnlinkedEnabled && user.GetEmail() != "" {
-		if err := a.sendIdentityUnlinkedNotification(r, db, user, provider); err != nil {
+	recipient := *user
+	if previousEmail != "" {
+		recipient.Email = storage.NullString(previousEmail)
+	}
+	if config.Mailer.Notifications.IdentityUnlinkedEnabled && recipient.GetEmail() != "" {
+		if err := a.sendIdentityUnlinkedNotification(r, db, &recipient, provider); err != nil {
 			// Log the error but don't fail the unlinking
 			logrus.WithError(err).Warn("Unable to send identity unlinked notification email")
 		}
@@ -137,7 +146,7 @@ func (a *API) linkIdentityToUser(r *http.Request, ctx context.Context, tx *stora
 	}
 
 	if targetUser.GetEmail() == "" {
-		if terr := targetUser.UpdateUserEmailFromIdentities(tx); terr != nil {
+		if terr := targetUser.UpdateUserEmailFromIdentities(tx, a.config.Mailer.Autoconfirm); terr != nil {
 			if models.IsUniqueConstraintViolatedError(terr) {
 				return nil, apierrors.NewBadRequestError(apierrors.ErrorCodeEmailExists, DuplicateEmailMsg)
 			}

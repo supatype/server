@@ -347,8 +347,12 @@ func updateFactorAssociatedSessions(tx *storage.Connection, userID, factorID uui
 	return tx.RawQuery("UPDATE "+(&pop.Model{Value: Session{}}).TableName()+" set aal = ?, factor_id = ? WHERE user_id = ? AND factor_id = ?", aal, nil, userID, factorID).Exec()
 }
 
+// InvalidateSessionsWithAALLessThan ends the user's own sessions below level, those with no level
+// recorded among them. An OAuth client's session cannot step up, and ends when its grant is revoked.
 func InvalidateSessionsWithAALLessThan(tx *storage.Connection, userID uuid.UUID, level string) error {
-	return tx.RawQuery("DELETE FROM "+(&pop.Model{Value: Session{}}).TableName()+" WHERE user_id = ? AND aal < ?", userID, level).Exec()
+	query := "DELETE FROM " + (&pop.Model{Value: Session{}}).TableName() +
+		" WHERE user_id = ? AND (aal IS NULL OR aal < ?) AND oauth_client_id IS NULL"
+	return tx.RawQuery(query, userID, level).Exec()
 }
 
 // Logout deletes all sessions for a user and revokes their app MCP keys, which must not outlive a

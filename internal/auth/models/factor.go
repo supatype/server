@@ -129,7 +129,7 @@ func ParseAuthenticationMethod(authMethod string) (AuthenticationMethod, error) 
 		return EmailChange, nil
 	case "token_refresh":
 		return TokenRefresh, nil
-	case "mfa/sms":
+	case "mfa/phone":
 		return MFAPhone, nil
 	case "mfa/webauthn":
 		return MFAWebAuthn, nil
@@ -393,13 +393,30 @@ func (f *Factor) UpdateStatus(tx *storage.Connection, state FactorState) error {
 	return tx.UpdateOnly(f, "status", "updated_at")
 }
 
+// amrMethod is the method a session's AMR rows record for this factor's type.
+func (f *Factor) amrMethod() (AuthenticationMethod, error) {
+	switch f.FactorType {
+	case TOTP:
+		return TOTPSignIn, nil
+	case Phone:
+		return MFAPhone, nil
+	case WebAuthn:
+		return MFAWebAuthn, nil
+	}
+	return 0, fmt.Errorf("no authentication method for factor type %q", f.FactorType)
+}
+
 func (f *Factor) DowngradeSessionsToAAL1(tx *storage.Connection) error {
+	method, err := f.amrMethod()
+	if err != nil {
+		return err
+	}
 	sessions, err := FindSessionsByFactorID(tx, f.ID)
 	if err != nil {
 		return err
 	}
 	for _, session := range sessions {
-		if err := tx.RawQuery("DELETE FROM "+(&pop.Model{Value: AMRClaim{}}).TableName()+" WHERE session_id = ? AND authentication_method = ?", session.ID, f.FactorType).Exec(); err != nil {
+		if err := tx.RawQuery("DELETE FROM "+(&pop.Model{Value: AMRClaim{}}).TableName()+" WHERE session_id = ? AND authentication_method = ?", session.ID, method.String()).Exec(); err != nil {
 			return err
 		}
 	}

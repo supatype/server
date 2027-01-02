@@ -333,6 +333,12 @@ func (a *API) handleSamlAcs(w http.ResponseWriter, r *http.Request, studio *bool
 	if err := db.Transaction(func(tx *storage.Connection) error {
 		var terr error
 
+		if flowState != nil {
+			if flowState, terr = claimFlowState(tx, flowState.ID); terr != nil {
+				return terr
+			}
+		}
+
 		// accounts potentially created via SAML can contain non-unique email addresses in the auth.users table
 		var decision models.AccountLinkingDecision
 		if decision, user, terr = a.createAccountFromExternalIdentity(tx, r, &userProvidedData, providerType, false); terr != nil {

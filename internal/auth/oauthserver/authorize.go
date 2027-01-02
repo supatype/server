@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/supatype/server/internal/auth/apierrors"
@@ -207,51 +208,33 @@ func (s *Server) OAuthServerGetAuthorization(w http.ResponseWriter, r *http.Requ
 	}
 
 	authorizationID := chi.URLParam(r, "authorization_id")
-	authorization, err := s.validateAndFindAuthorization(r, db, authorizationID)
+	observability.LogEntrySetField(r, "authorization_id", authorizationID)
+
+	// Everything from finding the authorization to approving it is one transaction holding its row
+	// lock, so a second person opening it at the same moment waits, and then finds it taken.
+	var authorization *models.OAuthServerAuthorization
+	var approved bool
+	err := db.Transaction(func(tx *storage.Connection) error {
+		var terr error
+		if authorization, terr = s.lockPending(tx, authorizationID); terr != nil {
+			return terr
+		}
+		if authorization.UserID != nil {
+			return s.validateAuthorizationOwnership(r, authorization, user)
+		}
+		approved, terr = s.bindAndAutoApprove(tx, authorization, user)
+		return terr
+	})
+	if isExpiredRefusal(err) {
+		s.markExpired(r, authorizationID)
+	}
 	if err != nil {
 		return err
 	}
-
-	// Set user_id if not already set
-	if authorization.UserID == nil {
-		// Use transaction to atomically set user and check for auto-approve
-		var shouldAutoApprove bool
-		var existingConsent *models.OAuthServerConsent
-
-		err := db.Transaction(func(tx *storage.Connection) error {
-			if err := authorization.SetUser(tx, user.ID); err != nil {
-				return err
-			}
-
-			// Check for existing consent and auto-approve if available
-			var err error
-			existingConsent, err = models.FindActiveOAuthServerConsentByUserAndClient(tx, user.ID, authorization.ClientID)
-			if err != nil {
-				return err
-			}
-
-			// Check if consent covers requested scopes
-			if existingConsent != nil && s.consentCoversScopes(existingConsent, authorization.Scope) &&
-				mayAutoApprove(s.config.OAuthServer.ResourceScopes, utilities.StringValue(authorization.Resource)) {
-				shouldAutoApprove = true
-			}
-
-			return nil
-		})
-
-		if err != nil {
-			return apierrors.NewInternalServerError("error setting user and checking consent").WithInternalError(err)
-		}
-
-		// If we should auto-approve, do it now
-		if shouldAutoApprove {
-			return s.autoApproveAndRedirect(w, r, authorization)
-		}
-	} else {
-		// Authorization already has user_id set, validate ownership
-		if err := s.validateAuthorizationOwnership(r, authorization, user); err != nil {
-			return err
-		}
+	if approved {
+		observability.LogEntrySetField(r, "auto_approved", true)
+		// Same format as the consent endpoint
+		return shared.SendJSON(w, http.StatusOK, ConsentResponse{RedirectURL: s.buildSuccessRedirectURL(authorization)})
 	}
 
 	// Build response with client and user details
@@ -268,7 +251,6 @@ func (s *Server) OAuthServerGetAuthorization(w http.ResponseWriter, r *http.Requ
 		Resource: utilities.StringValue(authorization.Resource),
 	}
 
-	observability.LogEntrySetField(r, "authorization_id", authorization.AuthorizationID)
 	observability.LogEntrySetField(r, "client_id", authorization.Client.ID.String())
 
 	return shared.SendJSON(w, http.StatusOK, response)
@@ -299,41 +281,19 @@ func (s *Server) OAuthServerConsent(w http.ResponseWriter, r *http.Request) erro
 		return apierrors.NewBadRequestError(apierrors.ErrorCodeValidationFailed, "action must be 'approve' or 'deny'")
 	}
 
-	// Validate and find authorization outside transaction first
 	authorizationID := chi.URLParam(r, "authorization_id")
 	observability.LogEntrySetField(r, "authorization_id", authorizationID)
-	authorization, err := s.validateAndFindAuthorization(r, db, authorizationID)
-	if err != nil {
-		return err
-	}
 
-	// Ensure authorization belongs to authenticated user
-	if err := s.validateAuthorizationOwnership(r, authorization, user); err != nil {
-		return err
-	}
-
-	// Process consent in transaction
+	// Process consent in a transaction holding the authorization's row lock, so it is still pending
+	// and still this person's when it is answered.
 	var redirectURL string
-	err = db.Transaction(func(tx *storage.Connection) error {
-		// Re-fetch in transaction to ensure consistency
-		authorization, err := models.FindOAuthServerAuthorizationByID(tx, authorizationID)
+	err := db.Transaction(func(tx *storage.Connection) error {
+		authorization, err := s.lockPending(tx, authorizationID)
 		if err != nil {
-			if models.IsNotFoundError(err) {
-				return apierrors.NewNotFoundError(apierrors.ErrorCodeOAuthAuthorizationNotFound, "authorization not found")
-			}
-			return apierrors.NewInternalServerError("error finding authorization").WithInternalError(err)
+			return err
 		}
-
-		// Re-check expiration and status in transaction (state could have changed)
-		if authorization.IsExpired() {
-			if err := authorization.MarkExpired(tx); err != nil {
-				observability.GetLogEntry(r).Entry.WithError(err).Warn("failed to mark authorization as expired")
-			}
-			return apierrors.NewNotFoundError(apierrors.ErrorCodeOAuthAuthorizationNotFound, "authorization not found")
-		}
-
-		if authorization.Status != models.OAuthServerAuthorizationPending {
-			return apierrors.NewBadRequestError(apierrors.ErrorCodeValidationFailed, "authorization request is no longer pending")
+		if err := s.validateAuthorizationOwnership(r, authorization, user); err != nil {
+			return err
 		}
 
 		if body.Action == OAuthServerConsentActionApprove {
@@ -376,7 +336,9 @@ func (s *Server) OAuthServerConsent(w http.ResponseWriter, r *http.Request) erro
 
 		return nil
 	})
-
+	if isExpiredRefusal(err) {
+		s.markExpired(r, authorizationID)
+	}
 	if err != nil {
 		return err
 	}
@@ -587,29 +549,40 @@ func (s *Server) consentCoversScopes(consent *models.OAuthServerConsent, request
 	return consent.HasAllScopes(requestedScopes)
 }
 
-func (s *Server) autoApproveAndRedirect(w http.ResponseWriter, r *http.Request, authorization *models.OAuthServerAuthorization) error {
-	ctx := r.Context()
-	db := s.db.WithContext(ctx)
-
-	// Approve the authorization in a transaction
-	err := db.Transaction(func(tx *storage.Connection) error {
-		return authorization.Approve(tx)
-	})
-
+// lockPending takes the authorization's row lock for the rest of the transaction and reads it, refusing
+// one that is missing, expired, already answered or held to a redirect address it may no longer use.
+func (s *Server) lockPending(tx *storage.Connection, authorizationID string) (*models.OAuthServerAuthorization, error) {
+	authorization, err := lockAuthorization(tx, authorizationID)
 	if err != nil {
-		return apierrors.NewInternalServerError("Error auto-approving authorization").WithInternalError(err)
+		return nil, err
 	}
-
-	observability.LogEntrySetField(r, "authorization_id", authorization.AuthorizationID)
-	observability.LogEntrySetField(r, "auto_approved", true)
-
-	// Return JSON with redirect URL (same format as consent endpoint)
-	redirectURL := s.buildSuccessRedirectURL(authorization)
-	response := ConsentResponse{
-		RedirectURL: redirectURL,
+	if err := checkPending(authorization, time.Now()); err != nil {
+		return nil, err
 	}
+	if err := s.checkStoredRedirect(authorization); err != nil {
+		return nil, err
+	}
+	return authorization, nil
+}
 
-	return shared.SendJSON(w, http.StatusOK, response)
+// bindAndAutoApprove gives an unclaimed authorization to user, and approves it when a consent they
+// gave before covers it. The caller holds the row lock. It reports whether it was approved.
+func (s *Server) bindAndAutoApprove(tx *storage.Connection, authorization *models.OAuthServerAuthorization, user *models.User) (bool, error) {
+	if err := authorization.SetUser(tx, user.ID); err != nil {
+		return false, apierrors.NewInternalServerError("error setting user").WithInternalError(err)
+	}
+	consent, err := models.FindActiveOAuthServerConsentByUserAndClient(tx, user.ID, authorization.ClientID)
+	if err != nil {
+		return false, apierrors.NewInternalServerError("error checking consent").WithInternalError(err)
+	}
+	if consent == nil || !s.consentCoversScopes(consent, authorization.Scope) ||
+		!mayAutoApprove(s.config.OAuthServer.ResourceScopes, utilities.StringValue(authorization.Resource)) {
+		return false, nil
+	}
+	if err := authorization.Approve(tx); err != nil {
+		return false, apierrors.NewInternalServerError("Error auto-approving authorization").WithInternalError(err)
+	}
+	return true, nil
 }
 
 func (s *Server) buildSuccessRedirectURL(authorization *models.OAuthServerAuthorization) string {

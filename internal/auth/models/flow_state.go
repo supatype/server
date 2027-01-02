@@ -167,6 +167,15 @@ func FindFlowStateByID(tx *storage.Connection, id string) (*FlowState, error) {
 	return obj, nil
 }
 
+// LockFlowState takes the flow state's row lock for the rest of the transaction, then reads it. A
+// request that waited for the lock sees what the one before it left.
+func LockFlowState(tx *storage.Connection, id uuid.UUID) (*FlowState, error) {
+	if err := tx.RawQuery(fmt.Sprintf("SELECT id FROM %q WHERE id = ? FOR UPDATE", FlowState{}.TableName()), id).Exec(); err != nil {
+		return nil, errors.Wrap(err, "error locking flow state")
+	}
+	return FindFlowStateByID(tx, id.String())
+}
+
 func FindFlowStateByUserID(tx *storage.Connection, id string, authenticationMethod AuthenticationMethod) (*FlowState, error) {
 	obj := &FlowState{}
 	if err := tx.Eager().Q().Where("user_id = ? and authentication_method = ?", id, authenticationMethod).Last(obj); err != nil {

@@ -210,6 +210,11 @@ func (a *API) internalExternalProviderCallback(w http.ResponseWriter, r *http.Re
 	var token *AccessTokenResponse
 	err = db.Transaction(func(tx *storage.Connection) error {
 		var terr error
+		if flowState != nil {
+			if flowState, terr = claimFlowState(tx, flowState.ID); terr != nil {
+				return terr
+			}
+		}
 		if targetUser != nil {
 			if user, terr = a.linkIdentityToUser(r, ctx, tx, userData, providerType); terr != nil {
 				return terr

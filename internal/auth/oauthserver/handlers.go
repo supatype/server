@@ -414,6 +414,12 @@ func (s *Server) handleAuthorizationCodeGrant(ctx context.Context, w http.Respon
 	err = db.Transaction(func(tx *storage.Connection) error {
 		authMethod := models.OAuthProviderAuthorizationCode
 
+		// The code was read before this transaction. Hold its row and look again, so that of two
+		// requests carrying one code the second finds it gone.
+		if terr := lockUnusedCode(tx, authorization); terr != nil {
+			return terr
+		}
+
 		// Create audit log entry for OAuth token exchange
 		if terr := models.NewAuditLogEntry(s.config.AuditLog, r, tx, user, models.LoginAction, "", map[string]interface{}{
 			"provider_type": "oauth_provider_authorization_code",
@@ -441,6 +447,9 @@ func (s *Server) handleAuthorizationCodeGrant(ctx context.Context, w http.Respon
 	if err != nil {
 		if httpErr, ok := err.(*apierrors.HTTPError); ok {
 			return httpErr
+		}
+		if oauthErr, ok := err.(*apierrors.OAuthError); ok {
+			return oauthErr
 		}
 		return apierrors.NewInternalServerError("Error exchanging authorization code").WithInternalError(err)
 	}
@@ -484,6 +493,19 @@ func (s *Server) handleAuthorizationCodeGrant(ctx context.Context, w http.Respon
 	s.addGrantedScope(oauthResponse, tokenResponse)
 
 	return shared.SendJSON(w, http.StatusOK, oauthResponse)
+}
+
+// lockUnusedCode takes the row lock of an authorization whose code is being redeemed, and refuses it
+// when another request redeemed it first.
+func lockUnusedCode(tx *storage.Connection, authorization *models.OAuthServerAuthorization) error {
+	locked, err := lockAuthorization(tx, authorization.AuthorizationID)
+	if err != nil {
+		return err
+	}
+	if locked == nil || locked.Status != models.OAuthServerAuthorizationApproved {
+		return apierrors.NewOAuthError("invalid_grant", "Invalid authorization code")
+	}
+	return nil
 }
 
 // addGrantedScope adds scope to a token response for a resource with a scope policy. RFC 6749 section

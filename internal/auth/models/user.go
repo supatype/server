@@ -644,6 +644,15 @@ func FindUserByPhoneAndAudience(tx *storage.Connection, phone, aud string) (*Use
 	return findUser(tx, "instance_id = ? and phone = ? and aud = ? and is_sso_user = false", uuid.Nil, phone, aud)
 }
 
+// LockUser takes the user's row lock for the rest of the transaction, then reads them. It is the lock an
+// update takes, so a session being added for the user does not wait for it.
+func LockUser(tx *storage.Connection, id uuid.UUID) (*User, error) {
+	if err := tx.RawQuery(fmt.Sprintf("SELECT id FROM %q WHERE id = ? FOR NO KEY UPDATE", User{}.TableName()), id).Exec(); err != nil {
+		return nil, errors.Wrap(err, "error locking user")
+	}
+	return FindUserByID(tx, id)
+}
+
 // FindUserByID finds a user matching the provided ID.
 func FindUserByID(tx *storage.Connection, id uuid.UUID) (*User, error) {
 	return findUser(tx, "instance_id = ? and id = ?", uuid.Nil, id)

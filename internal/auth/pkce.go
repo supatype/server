@@ -58,6 +58,21 @@ func issueAuthCode(tx *storage.Connection, user *models.User, authenticationMeth
 	return *flowState.AuthCode, nil
 }
 
+// claimFlowState locks the flow state a provider sign-in is finishing and refuses one that
+// has been finished already.
+func claimFlowState(tx *storage.Connection, id uuid.UUID) (*models.FlowState, error) {
+	flowState, err := models.LockFlowState(tx, id)
+	if models.IsNotFoundError(err) {
+		return nil, apierrors.NewBadRequestError(apierrors.ErrorCodeBadOAuthState, "OAuth state not found or expired")
+	} else if err != nil {
+		return nil, apierrors.NewInternalServerError("Error loading flow state").WithInternalError(err)
+	}
+	if flowState.UserID != nil {
+		return nil, apierrors.NewBadRequestError(apierrors.ErrorCodeFlowStateAlreadyUsed, "State has already been used")
+	}
+	return flowState, nil
+}
+
 func isPKCEFlow(flowType models.FlowType) bool {
 	return flowType == models.PKCEFlow
 }

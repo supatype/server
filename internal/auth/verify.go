@@ -148,6 +148,9 @@ func (a *API) verifyGet(w http.ResponseWriter, r *http.Request, params *VerifyPa
 		if terr != nil {
 			return terr
 		}
+		if user, terr = claimOneTimeToken(tx, user, params.TokenHash, true); terr != nil {
+			return terr
+		}
 		switch params.Type {
 		case mail.SignupVerification, mail.InviteVerification:
 			user, terr = a.signupVerify(r, ctx, tx, user)
@@ -249,6 +252,9 @@ func (a *API) verifyPost(w http.ResponseWriter, r *http.Request, params *VerifyP
 			user, terr = a.verifyUserAndToken(tx, params, aud)
 		}
 		if terr != nil {
+			return terr
+		}
+		if user, terr = claimOneTimeToken(tx, user, params.TokenHash, isUsingTokenHash(params)); terr != nil {
 			return terr
 		}
 
@@ -780,12 +786,54 @@ func (a *API) verifyUserAndToken(conn *storage.Connection, params *VerifyParams,
 	return user, nil
 }
 
+// claimOneTimeToken locks the user's row for the rest of the transaction and refuses a token that
+// another request used while this one was checking it. It answers with the user as they are now.
+// byHash says the user was found by the token itself.
+func claimOneTimeToken(tx *storage.Connection, checked *models.User, tokenHash string, byHash bool) (*models.User, error) {
+	user, err := models.LockUser(tx, checked.ID)
+	if err != nil {
+		return nil, apierrors.NewInternalServerError("Database error locking user").WithInternalError(err)
+	}
+	unused := stillHoldsToken(checked, user, tokenHash)
+	if byHash {
+		if unused, err = models.HasOneTimeToken(tx, user.ID, tokenHash); err != nil {
+			return nil, apierrors.NewInternalServerError("Database error finding token").WithInternalError(err)
+		}
+	}
+	if !unused {
+		return nil, apierrors.NewForbiddenError(apierrors.ErrorCodeOTPExpired, "Token has expired or is invalid").WithInternalMessage("token was used by another request")
+	}
+	return user, nil
+}
+
+// stillHoldsToken reports whether the token that matched checked is on now too. A code the text
+// provider holds, and a configured test code, are on neither and pass.
+func stillHoldsToken(checked, now *models.User, tokenHash string) bool {
+	current := oneTimeTokens(now)
+	for i, token := range oneTimeTokens(checked) {
+		if isSameToken(tokenHash, token) {
+			return current[i] == token
+		}
+	}
+	return true
+}
+
+// oneTimeTokens is every token the verify endpoint accepts for user.
+func oneTimeTokens(user *models.User) [5]string {
+	return [5]string{user.ConfirmationToken, user.RecoveryToken, user.EmailChangeTokenCurrent, user.EmailChangeTokenNew, user.PhoneChangeToken}
+}
+
+// isSameToken reports whether actual is the stored token, with or without the PKCE prefix.
+func isSameToken(actual, stored string) bool {
+	return stored != "" && (actual == stored || PKCEPrefix+actual == stored)
+}
+
 // isOtpValid checks the actual otp sent against the expected otp and ensures that it's within the valid window
 func isOtpValid(actual, expected string, sentAt *time.Time, otpExp uint) bool {
 	if expected == "" || sentAt == nil {
 		return false
 	}
-	return !isOtpExpired(sentAt, otpExp) && ((actual == expected) || ("pkce_"+actual == expected))
+	return !isOtpExpired(sentAt, otpExp) && isSameToken(actual, expected)
 }
 
 func isOtpExpired(sentAt *time.Time, otpExp uint) bool {

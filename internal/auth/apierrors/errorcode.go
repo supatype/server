@@ -24,6 +24,7 @@ const (
 	ErrorCodeRefreshTokenNotFound              ErrorCode = "refresh_token_not_found"
 	ErrorCodeRefreshTokenAlreadyUsed           ErrorCode = "refresh_token_already_used"
 	ErrorCodeFlowStateNotFound                 ErrorCode = "flow_state_not_found"
+	ErrorCodeFlowStateAlreadyUsed              ErrorCode = "flow_state_already_used"
 	ErrorCodeFlowStateExpired                  ErrorCode = "flow_state_expired"
 	ErrorCodeOAuthClientStateNotFound          ErrorCode = "oauth_client_state_not_found"
 	ErrorCodeOAuthClientStateExpired           ErrorCode = "oauth_client_state_expired"

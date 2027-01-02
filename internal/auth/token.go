@@ -347,7 +347,9 @@ func (a *API) updateMFASessionAndClaims(r *http.Request, tx *storage.Connection,
 
 	err = tx.Transaction(func(tx *storage.Connection) error {
 		// Held first, so a refresh of this session is over before its tokens are replaced.
-		if terr := models.LockSession(tx, sessionId); terr != nil {
+		if terr := models.LockSession(tx, sessionId); models.IsNotFoundError(terr) {
+			return apierrors.NewForbiddenError(apierrors.ErrorCodeSessionNotFound, "Session from session_id claim in JWT does not exist").WithInternalError(terr)
+		} else if terr != nil {
 			return terr
 		}
 		if terr := models.AddClaimToSession(tx, sessionId, authenticationMethod); terr != nil {

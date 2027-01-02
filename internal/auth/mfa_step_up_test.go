@@ -258,3 +258,21 @@ func TestAnotherFactorIsVerifiedFromARaisedSession(t *testing.T) {
 	w = r.verifyFactor(raised.Token, added, r.answer(raised.Token, added))
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 }
+
+// Two sessions of one person that step up at once take turns. The first ends the other, which had not
+// been raised yet, and that one is told so.
+func TestTwoSessionsStepUpAtOnce(t *testing.T) {
+	r := newStepUpRig(t)
+	u := r.user("two-sessions@example.com")
+	f := r.stepUpFactor(u, models.Phone)
+	one, _ := r.signIn(u, models.PasswordGrant, models.GrantParams{})
+	two, _ := r.signIn(u, models.PasswordGrant, models.GrantParams{})
+	first, second := r.answer(one.Token, f), r.answer(two.Token, f)
+
+	w := r.whileLocked("LOCK TABLE mfa_amr_claims IN SHARE MODE", nil,
+		func() *httptest.ResponseRecorder { return r.verifyFactor(one.Token, f, first) },
+		func() *httptest.ResponseRecorder { return r.verifyFactor(two.Token, f, second) },
+	)
+	require.Equal(t, http.StatusOK, w[0].Code, w[0].Body.String())
+	r.requireRefused(w[1], apierrors.ErrorCodeSessionNotFound, "the session that ended")
+}

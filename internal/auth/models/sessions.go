@@ -269,10 +269,18 @@ func NewSession(userID uuid.UUID, factorID *uuid.UUID) (*Session, error) {
 	return session, nil
 }
 
-// LockSession waits for the session's row lock and holds it for the rest of the transaction.
+// LockSession waits for the session's row lock and holds it for the rest of the transaction. It
+// answers SessionNotFoundError when the session has ended.
 func LockSession(tx *storage.Connection, id uuid.UUID) error {
 	query := fmt.Sprintf("SELECT id FROM %q WHERE id = ? FOR UPDATE", Session{}.TableName())
-	return errors.Wrap(tx.RawQuery(query, id).Exec(), "error locking session")
+	locked, err := tx.RawQuery(query, id).ExecWithCount()
+	if err != nil {
+		return errors.Wrap(err, "error locking session")
+	}
+	if locked == 0 {
+		return SessionNotFoundError{}
+	}
+	return nil
 }
 
 // FindSessionByID looks up a Session by the provided id. If forUpdate is set

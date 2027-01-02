@@ -17,6 +17,7 @@ import (
 	"github.com/supatype/server/internal/auth/crypto"
 	"github.com/supatype/server/internal/auth/storage"
 	"github.com/supatype/server/internal/conf"
+	"github.com/supatype/server/internal/observability"
 	"github.com/supatype/server/internal/studiomembers"
 	"golang.org/x/crypto/bcrypt"
 )
@@ -144,6 +145,11 @@ func NewUser(phone, email, password, aud string, userData map[string]interface{}
 func (User) TableName() string {
 	tableName := "users"
 	return tableName
+}
+
+// HasConfirmedContact reports whether the user has confirmed an email or a phone.
+func (u *User) HasConfirmedContact() bool {
+	return u.IsConfirmed() || u.IsPhoneConfirmed()
 }
 
 func (u *User) HasPassword() bool {
@@ -287,8 +293,9 @@ func (u *User) UpdateAppMetaDataProviders(tx *storage.Connection) error {
 }
 
 // UpdateUserEmail updates the user's email to one of the identity's email
-// if the current email used doesn't match any of the identities email
-func (u *User) UpdateUserEmailFromIdentities(tx *storage.Connection) error {
+// if the current email used doesn't match any of the identities email. The new
+// email stays confirmed if its identity is verified or mailerAutoconfirm is on.
+func (u *User) UpdateUserEmailFromIdentities(tx *storage.Connection, mailerAutoconfirm bool) error {
 	identities, terr := FindIdentitiesByUserID(tx, u.ID)
 	if terr != nil {
 		return terr
@@ -317,10 +324,17 @@ func (u *User) UpdateUserEmailFromIdentities(tx *storage.Connection) error {
 		return UserEmailUniqueConflictError{}
 	}
 	// default to the first identity's email
+	previousEmail := u.GetEmail()
 	if terr := u.SetEmail(tx, primaryIdentity.GetEmail()); terr != nil {
 		return terr
 	}
-	if primaryIdentity.GetEmail() == "" || !primaryIdentity.IsEmailVerified() {
+	if previousEmail != "" {
+		// what was sent to the previous email no longer speaks for the user
+		if terr := u.ClearPendingTokens(tx); terr != nil {
+			return terr
+		}
+	}
+	if primaryIdentity.GetEmail() == "" || (!primaryIdentity.IsEmailVerified() && !mailerAutoconfirm) {
 		u.EmailConfirmedAt = nil
 		if terr := tx.UpdateOnly(u, "email_confirmed_at"); terr != nil {
 			return terr
@@ -366,9 +380,9 @@ func (u *User) SetPassword(ctx context.Context, password string, encrypt bool, e
 	return nil
 }
 
-// UpdatePassword updates the user's password. Use SetPassword outside of a transaction first!
-func (u *User) UpdatePassword(tx *storage.Connection, sessionID *uuid.UUID) error {
-	// These need to be reset because password change may mean the user no longer trusts the actions performed by the previous password.
+// resetTokens drops every emailed or texted token from u and returns the columns
+// that have to be written.
+func (u *User) resetTokens() []string {
 	u.ConfirmationToken = ""
 	u.ConfirmationSentAt = nil
 	u.RecoveryToken = ""
@@ -380,8 +394,38 @@ func (u *User) UpdatePassword(tx *storage.Connection, sessionID *uuid.UUID) erro
 	u.PhoneChangeSentAt = nil
 	u.ReauthenticationToken = ""
 	u.ReauthenticationSentAt = nil
+	return []string{"confirmation_token", "confirmation_sent_at", "recovery_token", "recovery_sent_at",
+		"email_change_token_current", "email_change_token_new", "email_change_sent_at",
+		"phone_change_token", "phone_change_sent_at", "reauthentication_token", "reauthentication_sent_at"}
+}
 
-	if err := tx.UpdateOnly(u, "encrypted_password", "confirmation_token", "confirmation_sent_at", "recovery_token", "recovery_sent_at", "email_change_token_current", "email_change_token_new", "email_change_sent_at", "phone_change_token", "phone_change_sent_at", "reauthentication_token", "reauthentication_sent_at"); err != nil {
+// ClearPendingTokens ends every outstanding token, sign-in code, identity link and pending
+// email or phone change. It is for when the user's email or phone is replaced. Sessions stay, and so
+// do the codes the user's OAuth clients hold.
+func (u *User) ClearPendingTokens(tx *storage.Connection) error {
+	if err := LockFlowStatesInProgress(tx, u.ID); err != nil {
+		return err
+	}
+	u.EmailChange, u.PhoneChange = "", ""
+	u.EmailChangeConfirmStatus = 0
+	columns := append(u.resetTokens(), "email_change", "phone_change", "email_change_confirm_status")
+	if err := tx.UpdateOnly(u, columns...); err != nil {
+		return err
+	}
+	if err := EndFlowStatesInProgress(tx, u.ID); err != nil {
+		return err
+	}
+	return ClearAllOneTimeTokensForUser(tx, u.ID)
+}
+
+// UpdatePassword updates the user's password. Use SetPassword outside of a transaction first!
+func (u *User) UpdatePassword(tx *storage.Connection, sessionID *uuid.UUID) error {
+	if err := LockCodesInProgress(tx, u.ID); err != nil {
+		return err
+	}
+	// These need to be reset because password change may mean the user no longer trusts the actions performed by the previous password.
+	columns := append(u.resetTokens(), "encrypted_password")
+	if err := tx.UpdateOnly(u, columns...); err != nil {
 		return err
 	}
 
@@ -394,7 +438,11 @@ func (u *User) UpdatePassword(tx *storage.Connection, sessionID *uuid.UUID) erro
 		// revokes their app MCP keys)
 		return Logout(tx, u.ID)
 	}
-	// log out user from all other sessions to ensure reauthentication after password change
+	// log out user from all other sessions to ensure reauthentication after password change, and end
+	// the codes that would open another
+	if err := EndCodesInProgress(tx, u.ID); err != nil {
+		return err
+	}
 	if err := LogoutAllExceptMe(tx, *sessionID, u.ID); err != nil {
 		return err
 	}
@@ -425,6 +473,9 @@ func (u *User) Authenticate(ctx context.Context, tx *storage.Connection, passwor
 	}
 
 	compareErr := crypto.CompareHashAndPassword(ctx, hash, password)
+	if errors.Is(compareErr, crypto.ErrArgon2CostOutOfBounds) {
+		observability.GetLogEntryFromContext(ctx).Entry.WithError(compareErr).WithField("user_id", u.ID).Warn("Stored password hash was not checked, so the sign-in was refused")
+	}
 
 	if !strings.HasPrefix(hash, crypto.Argon2Prefix) && !strings.HasPrefix(hash, crypto.FirebaseScryptPrefix) {
 		// check if cost exceeds default cost or is too low
@@ -443,20 +494,6 @@ func (u *User) Authenticate(ctx context.Context, tx *storage.Connection, passwor
 	}
 
 	return compareErr == nil, encrypt && (es == nil || es.ShouldReEncrypt(encryptionKeyID)), nil
-}
-
-// ConfirmReauthentication resets the reauthentication token
-func (u *User) ConfirmReauthentication(tx *storage.Connection) error {
-	u.ReauthenticationToken = ""
-	if err := tx.UpdateOnly(u, "reauthentication_token"); err != nil {
-		return err
-	}
-
-	if err := ClearAllOneTimeTokensForUser(tx, u.ID); err != nil {
-		return err
-	}
-
-	return nil
 }
 
 // Confirm resets the confimation token and sets the confirm timestamp
@@ -642,6 +679,33 @@ func FindUserByEmailAndAudience(tx *storage.Connection, email, aud string) (*Use
 // FindUserByPhoneAndAudience finds a user with the matching email and audience.
 func FindUserByPhoneAndAudience(tx *storage.Connection, phone, aud string) (*User, error) {
 	return findUser(tx, "instance_id = ? and phone = ? and aud = ? and is_sso_user = false", uuid.Nil, phone, aud)
+}
+
+// LockUser takes the user's full row lock for the rest of the transaction, then reads them. Nobody can
+// store a row that refers to the user meanwhile, a hook service included, so it is only for a
+// transaction that goes on to change the phone number: that column has a unique constraint and needs
+// this lock. Everything else takes LockUserAgainstChange. A flow state or an authorization that the
+// same transaction needs is locked before the user.
+func LockUser(tx *storage.Connection, id uuid.UUID) (*User, error) {
+	return lockUser(tx, id, "FOR UPDATE")
+}
+
+// LockUserAgainstChange holds off changes to the user until the transaction ends, then reads them.
+// Rows that refer to the user can still be written meanwhile, by a token hook for one.
+func LockUserAgainstChange(tx *storage.Connection, id uuid.UUID) (*User, error) {
+	return lockUser(tx, id, "FOR NO KEY UPDATE")
+}
+
+// lockRow waits for the row's lock and holds it for the rest of the transaction.
+func lockRow(tx *storage.Connection, table string, id uuid.UUID, strength string) error {
+	return tx.RawQuery(fmt.Sprintf("SELECT id FROM %q WHERE id = ? %s", table, strength), id).Exec()
+}
+
+func lockUser(tx *storage.Connection, id uuid.UUID, strength string) (*User, error) {
+	if err := lockRow(tx, User{}.TableName(), id, strength); err != nil {
+		return nil, errors.Wrap(err, "error locking user")
+	}
+	return FindUserByID(tx, id)
 }
 
 // FindUserByID finds a user matching the provided ID.
@@ -946,7 +1010,8 @@ func (u *User) UpdateBannedUntil(tx *storage.Connection) error {
 }
 
 // RemoveUnconfirmedIdentities removes potentially malicious unconfirmed identities from a user (if any)
-func (u *User) RemoveUnconfirmedIdentities(tx *storage.Connection, identity *Identity) error {
+// and replaces the user's metadata with userMetaData.
+func (u *User) RemoveUnconfirmedIdentities(tx *storage.Connection, identity *Identity, userMetaData map[string]interface{}) error {
 	if identity.Provider != "email" && identity.Provider != "phone" {
 		// user is unconfirmed so the password should be reset
 		u.EncryptedPassword = nil
@@ -956,8 +1021,7 @@ func (u *User) RemoveUnconfirmedIdentities(tx *storage.Connection, identity *Ide
 	}
 
 	// user is unconfirmed so existing user_metadata should be overwritten
-	// to use the current identity metadata
-	u.UserMetaData = identity.IdentityData
+	u.UserMetaData = userMetaData
 	if terr := u.UpdateUserMetaData(tx, u.UserMetaData); terr != nil {
 		return terr
 	}
@@ -1023,6 +1087,9 @@ func keepsIdentityAfterSSOLink(u *User, identity *Identity) bool {
 // priorIdentities are the account's identities as loaded before ssoIdentity
 // was created. The caller updates the providers in app_metadata afterwards.
 func (u *User) RemoveCredentialsForSSOLink(tx *storage.Connection, ssoIdentity *Identity, priorIdentities []*Identity) (*SSOLinkCleanup, error) {
+	if err := LockCodesInProgress(tx, u.ID); err != nil {
+		return nil, err
+	}
 	cleanup := &SSOLinkCleanup{
 		PasswordRemoved: u.HasPassword(),
 		PhoneRemoved:    u.GetPhone() != "",
@@ -1106,8 +1173,12 @@ func (u *User) resetUserRowForSSOLink(tx *storage.Connection, profile JSONMap) e
 }
 
 // BeforeDestroy runs on every hard delete of a user, the admin API's and the
-// CLI's alike, so none of them leaves a Studio role behind.
+// CLI's alike, so none of them leaves a Studio role behind. The user's authorizations, answered or
+// not, are deleted with them, and are locked before the user as everywhere else.
 func (u *User) BeforeDestroy(tx *pop.Connection) error {
+	if err := lockAuthorizations(tx, "user_id = ?", u.ID); err != nil {
+		return err
+	}
 	return u.deleteStudioMembership(tx, u.studioActorID)
 }
 
@@ -1248,6 +1319,9 @@ func (u *User) guardLastStudioAdmin(tx *pop.Connection) error {
 // clearing certain fields. `actorID` is recorded as the actor of the Studio
 // membership removal it audits; a blank one records none.
 func (u *User) SoftDeleteUser(tx *storage.Connection, actorID string) error {
+	if err := LockCodesInProgress(tx, u.ID); err != nil {
+		return err
+	}
 	// A soft-deleted user can no longer sign in, so its Studio role grants
 	// nobody. First, so a refusal for the last Studio admin leaves the user as
 	// it found them.

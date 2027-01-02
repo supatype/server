@@ -233,8 +233,13 @@ func (a *API) IdTokenGrant(ctx context.Context, w http.ResponseWriter, r *http.R
 			return apierrors.NewOAuthError("invalid request", "Linking requires a valid user authentication")
 		}
 
-		// set it so linkIdentityToUser works below
-		ctx = withTargetUser(ctx, targetUser)
+		session := getSession(requireAuthCtx)
+		if err := checkIdentityLinkAAL(targetUser, session); err != nil {
+			return err
+		}
+
+		// set them so linkIdentityToUser works below
+		ctx = withSession(withTargetUser(ctx, targetUser), session)
 	}
 
 	oidcProvider, skipNonceCheck, providerType, acceptableClientIDs, emailOptional, err := params.getProvider(ctx, db, config, r, a.oidcCache)
@@ -329,7 +334,7 @@ func (a *API) IdTokenGrant(ctx context.Context, w http.ResponseWriter, r *http.R
 	}
 
 	var user *models.User
-	if err := db.Transaction(func(tx *storage.Connection) error {
+	err = db.Transaction(func(tx *storage.Connection) error {
 		var terr error
 
 		var decision models.AccountLinkingDecision
@@ -349,13 +354,12 @@ func (a *API) IdTokenGrant(ctx context.Context, w http.ResponseWriter, r *http.R
 		}
 
 		return nil
-	}); err != nil {
-		return transactionError(err)
+	})
+	if err != nil {
+		err = transactionError(err)
 	}
-	if createdUser {
-		if err := a.triggerAfterUserCreated(r, db, user); err != nil {
-			return err
-		}
+	if err := a.afterAccountTransaction(r, db, user, createdUser, err); err != nil {
+		return err
 	}
 
 	metering.RecordLogin(metering.LoginTypeOIDC, token.User.ID, &metering.LoginData{

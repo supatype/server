@@ -3,7 +3,9 @@ package auth
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -17,6 +19,10 @@ import (
 	"github.com/supatype/server/internal/auth/sms_provider"
 	"github.com/supatype/server/internal/auth/storage"
 )
+
+// reservedIdentityClaims are the identity_data keys an account is found and
+// trusted by. Only the server sets them.
+var reservedIdentityClaims = []string{"sub", "iss", "email", "email_verified", "phone", "phone_verified"}
 
 // SignupParams are the parameters the Signup endpoint accepts
 type SignupParams struct {
@@ -166,6 +172,21 @@ func (params *SignupParams) ToUserModel(isSSOUser bool) (user *models.User, err 
 
 // Signup is the endpoint for registering a new user
 func (a *API) Signup(w http.ResponseWriter, r *http.Request) error {
+	return a.signUp(w, r, false)
+}
+
+// autoconfirms reports whether a new account that signs up with provider is
+// confirmed at once, with nothing sent.
+func (a *API) autoconfirms(provider string) bool {
+	return provider == "email" && a.config.Mailer.Autoconfirm ||
+		provider == "phone" && a.config.Sms.Autoconfirm
+}
+
+// signUp registers a new user, or sends an unconfirmed one their confirmation
+// again. forSignInCode is set when the request is for a sign-in code or link:
+// the confirmation that is sent then is that code, and the account's pending
+// password goes with the sending, so a refused request leaves it alone.
+func (a *API) signUp(w http.ResponseWriter, r *http.Request, forSignInCode bool) error {
 	ctx := r.Context()
 	config := a.config
 	db := a.db.WithContext(ctx)
@@ -240,8 +261,17 @@ func (a *API) Signup(w http.ResponseWriter, r *http.Request) error {
 		return apierrors.NewInternalServerError("Database error finding user").WithInternalError(err)
 	}
 
+	isExisting := user != nil
+	autoconfirm := a.autoconfirms(params.Provider)
+	dropPassword := forSignInCode
+	if isExisting && !forSignInCode {
+		if dropPassword, err = a.namesOtherPassword(ctx, db, user, params.Password); err != nil {
+			return apierrors.NewInternalServerError("Error checking password").WithInternalError(err)
+		}
+	}
+
 	var signupUser *models.User
-	if user == nil {
+	if !isExisting {
 		// always call this outside of a database transaction as this method
 		// can be computationally hard and block due to password hashing
 		signupUser, err = params.ToUserModel(false /* <- isSSOUser */)
@@ -255,8 +285,12 @@ func (a *API) Signup(w http.ResponseWriter, r *http.Request) error {
 
 	err = db.Transaction(func(tx *storage.Connection) error {
 		var terr error
-		if user != nil {
-			if (params.Provider == "email" && user.IsConfirmed()) || (params.Provider == "phone" && user.IsPhoneConfirmed()) {
+		if isExisting {
+			// With either identifier confirmed the account is somebody's, and a
+			// sign-up proves nothing about who is asking. Auto-confirm vouches for
+			// new accounts only, so there the account has to confirm by a code.
+			if user.HasConfirmedContact() || (autoconfirm && !forSignInCode) ||
+				(params.Provider == "email" && a.isUsedUnconfirmed(user)) {
 				return UserExistsError
 			}
 			// do not update the user because we can't be sure of their claimed identity
@@ -275,23 +309,19 @@ func (a *API) Signup(w http.ResponseWriter, r *http.Request) error {
 				Subject: user.ID.String(),
 				Email:   user.GetEmail(),
 			})
-			for k, v := range params.Data {
-				if _, ok := identityData[k]; !ok {
-					identityData[k] = v
-				}
-			}
+			userMetaData := addClientData(identityData, params.Data)
 			identity, terr = a.createNewIdentity(tx, user, params.Provider, identityData)
 			if terr != nil {
 				return terr
 			}
-			if terr := user.RemoveUnconfirmedIdentities(tx, identity); terr != nil {
+			if terr := user.RemoveUnconfirmedIdentities(tx, identity, userMetaData); terr != nil {
 				return terr
 			}
 		}
 		user.Identities = []models.Identity{*identity}
 
 		if params.Provider == "email" && !user.IsConfirmed() {
-			if config.Mailer.Autoconfirm {
+			if autoconfirm && !isExisting {
 				if terr = models.NewAuditLogEntry(config.AuditLog, r, tx, user, models.UserSignedUpAction, "", map[string]interface{}{
 					"provider": params.Provider,
 				}); terr != nil {
@@ -317,7 +347,7 @@ func (a *API) Signup(w http.ResponseWriter, r *http.Request) error {
 				}
 			}
 		} else if params.Provider == "phone" && !user.IsPhoneConfirmed() {
-			if config.Sms.Autoconfirm {
+			if autoconfirm && !isExisting {
 				if terr = models.NewAuditLogEntry(config.AuditLog, r, tx, user, models.UserSignedUpAction, "", map[string]interface{}{
 					"provider": params.Provider,
 					"channel":  params.Channel,
@@ -339,6 +369,13 @@ func (a *API) Signup(w http.ResponseWriter, r *http.Request) error {
 			}
 		}
 
+		if isExisting && dropPassword {
+			// After the sending, which can wait on a hook: the user row is not
+			// locked meanwhile.
+			if terr = a.discardPendingPassword(r, tx, user.ID); terr != nil {
+				return apierrors.NewInternalServerError("Database error updating user").WithInternalError(terr)
+			}
+		}
 		return nil
 	})
 
@@ -358,11 +395,13 @@ func (a *API) Signup(w http.ResponseWriter, r *http.Request) error {
 			if config.Mailer.Autoconfirm || config.Sms.Autoconfirm {
 				return apierrors.NewUnprocessableEntityError(apierrors.ErrorCodeUserAlreadyExists, "User already registered")
 			}
-			sanitizedUser, err := sanitizeUser(user, params)
-			if err != nil {
-				return err
+			return sendJSON(w, http.StatusOK, a.repeatedSignupUser(params, nil))
+		}
+		if isExisting && dropPassword && !forSignInCode && isSentTooOften(err) {
+			// The confirmation sent before still opens the account.
+			if derr := a.discardPendingPassword(r, db, user.ID); derr != nil {
+				return apierrors.NewInternalServerError("Database error updating user").WithInternalError(derr)
 			}
-			return sendJSON(w, http.StatusOK, sanitizedUser)
 		}
 		return err
 	}
@@ -406,55 +445,97 @@ func (a *API) Signup(w http.ResponseWriter, r *http.Request) error {
 	if err := a.triggerAfterUserCreated(r, db, user); err != nil {
 		return apierrors.NewInternalServerError("Error invoking hook").WithInternalError(err)
 	}
+	if isExisting {
+		user = a.repeatedSignupUser(params, user)
+	}
 	return sendJSON(w, http.StatusOK, user)
 }
 
-// sanitizeUser removes all user sensitive information from the user object
-// Should be used whenever we want to prevent information about whether a user is registered or not from leaking
-func sanitizeUser(u *models.User, params *SignupParams) (*models.User, error) {
+// addClientData adds the client's data to identityData, leaving out the claims
+// only the server sets, and returns the user_metadata, which keeps all of it.
+func addClientData(identityData, data map[string]interface{}) map[string]interface{} {
+	userMetaData := maps.Clone(identityData)
+	for k, v := range data {
+		if _, ok := identityData[k]; ok {
+			continue
+		}
+		userMetaData[k] = v
+		if !slices.Contains(reservedIdentityClaims, k) {
+			identityData[k] = v
+		}
+	}
+	return userMetaData
+}
+
+// repeatedSignupUser answers a sign-up for an account that exists, with the
+// fields a first sign-up has. It is built from the request, so it carries
+// nothing of that account.
+//
+// pending is the account when it was sent its confirmation again, and nil when
+// nothing was sent. A pending one is answered with its own ID and identity,
+// since that is the account the confirmation opens. Without one the identities
+// are empty, which clients read as "this address already has an account".
+func (a *API) repeatedSignupUser(params *SignupParams, pending *models.User) *models.User {
 	now := time.Now()
-
-	u.ID = uuid.Must(uuid.NewV4())
-
-	u.Role, u.EmailChange = "", ""
-	u.CreatedAt, u.UpdatedAt, u.ConfirmationSentAt = now, now, &now
-	u.LastSignInAt, u.ConfirmedAt, u.EmailChangeSentAt, u.EmailConfirmedAt, u.PhoneConfirmedAt = nil, nil, nil, nil, nil
-	u.Identities = make([]models.Identity, 0)
-	u.UserMetaData = params.Data
-	u.Aud = params.Aud
-
-	// sanitize app_metadata
-	u.AppMetaData = map[string]interface{}{
-		"provider":  params.Provider,
-		"providers": []string{params.Provider},
+	stored := now.Round(time.Microsecond) // as the database keeps it
+	id := uuid.Must(uuid.NewV4())
+	if pending != nil {
+		id = pending.ID
+	}
+	identityData := structs.Map(provider.Claims{Subject: id.String(), Email: params.Email})
+	u := &models.User{
+		ID:                 id,
+		Aud:                params.Aud,
+		Role:               a.newUserRole(),
+		CreatedAt:          stored,
+		UpdatedAt:          stored,
+		ConfirmationSentAt: &now,
+		UserMetaData:       addClientData(identityData, params.Data),
+		AppMetaData: map[string]interface{}{
+			"provider":  params.Provider,
+			"providers": []string{params.Provider},
+		},
+		Identities: make([]models.Identity, 0),
 	}
 
-	// sanitize param fields
 	switch params.Provider {
 	case "email":
-		u.Phone = ""
+		u.Email = storage.NullString(params.Email)
 	case "phone":
-		u.Email = ""
-	default:
-		u.Phone, u.Email = "", ""
+		u.Phone = storage.NullString(params.Phone)
 	}
+	if pending != nil {
+		u.Identities = identitiesAsNew(pending.Identities, u, identityData)
+	}
+	return u
+}
 
-	return u, nil
+// identitiesAsNew is identities as a first sign-up answered with u has them.
+func identitiesAsNew(identities []models.Identity, u *models.User, identityData map[string]interface{}) []models.Identity {
+	shown := make([]models.Identity, 0, len(identities))
+	for _, identity := range identities {
+		identity.IdentityData, identity.Email = identityData, u.Email
+		identity.CreatedAt, identity.UpdatedAt, identity.LastSignInAt = u.CreatedAt, u.UpdatedAt, u.ConfirmationSentAt
+		shown = append(shown, identity)
+	}
+	return shown
+}
+
+// newUserRole is the role a new account gets.
+func (a *API) newUserRole() string {
+	if role := strings.TrimSpace(a.config.JWT.DefaultGroupName); role != "" {
+		return role
+	}
+	return "authenticated"
 }
 
 func (a *API) signupNewUser(conn *storage.Connection, user *models.User) (*models.User, error) {
-	config := a.config
-
 	err := conn.Transaction(func(tx *storage.Connection) error {
 		var terr error
 		if terr = tx.Create(user); terr != nil {
 			return apierrors.NewInternalServerError("Database error saving new user").WithInternalError(terr)
 		}
-		role := strings.TrimSpace(config.JWT.DefaultGroupName)
-		if role == "" {
-			role = "authenticated"
-		}
-		if terr = user.SetRole(tx, role); terr != nil {
+		if terr = user.SetRole(tx, a.newUserRole()); terr != nil {
 			return apierrors.NewInternalServerError("Database error updating user").WithInternalError(terr)
 		}
 		return nil

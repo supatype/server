@@ -15,8 +15,20 @@ import (
 	"github.com/supatype/server/internal/tokenaud"
 )
 
-// requireAuthentication checks incoming requests for tokens presented using the Authorization header
+// requireAuthentication checks the bearer token of a route that acts for the account itself. A
+// token issued to an OAuth client is refused: the user granted it scopes, not their account. Every
+// route that takes a user token uses this unless it only reads the user.
 func (a *API) requireAuthentication(w http.ResponseWriter, r *http.Request) (context.Context, error) {
+	ctx, err := a.requireAuthenticationAllowOAuthClient(w, r)
+	if err != nil {
+		return ctx, err
+	}
+	return ctx, refuseOAuthClient(ctx)
+}
+
+// requireAuthenticationAllowOAuthClient is requireAuthentication for the routes an OAuth client may
+// read: GET /user and the userinfo endpoint.
+func (a *API) requireAuthenticationAllowOAuthClient(w http.ResponseWriter, r *http.Request) (context.Context, error) {
 	token, err := a.extractBearerToken(r)
 	if err != nil {
 		return nil, err
@@ -31,7 +43,59 @@ func (a *API) requireAuthentication(w http.ResponseWriter, r *http.Request) (con
 	if err != nil {
 		return ctx, err
 	}
-	return ctx, err
+	return ctx, refuseBannedUser(getUser(ctx))
+}
+
+// refuseBannedUser refuses a banned user, whatever their access token says.
+func refuseBannedUser(user *models.User) error {
+	if user != nil && user.IsBanned() {
+		return apierrors.NewForbiddenError(apierrors.ErrorCodeUserBanned, "User is banned")
+	}
+	return nil
+}
+
+// holdActiveUser locks the user for the rest of the transaction and reads them as they are now. One who
+// was deleted, softly or outright, is answered with gone, and one who is banned is refused.
+func holdActiveUser(tx *storage.Connection, id uuid.UUID, lock userLock, gone *HTTPError) (*models.User, error) {
+	user, err := lock(tx, id)
+	if models.IsNotFoundError(err) || (err == nil && user.DeletedAt != nil) {
+		return nil, gone
+	} else if err != nil {
+		return nil, apierrors.NewInternalServerError("Database error locking user").WithInternalError(err)
+	}
+	return user, refuseBannedUser(user)
+}
+
+// readSessionAgain reads the session a request came with as it is now, and refuses one that has ended.
+// A token that names no session has none to read. What ends the sessions of a user as it changes them
+// holds the user's lock, so a caller that holds it sees the session before or after such a change.
+func readSessionAgain(tx *storage.Connection, session *models.Session) (*models.Session, error) {
+	if session == nil {
+		return nil, nil
+	}
+	current, err := models.FindSessionByID(tx, session.ID, false)
+	if models.IsNotFoundError(err) {
+		return nil, apierrors.NewForbiddenError(apierrors.ErrorCodeSessionNotFound, "Session from session_id claim in JWT does not exist").WithInternalError(err)
+	} else if err != nil {
+		return nil, apierrors.NewInternalServerError("Database error finding session").WithInternalError(err)
+	}
+	return current, nil
+}
+
+// refuseOAuthClient refuses a token that belongs to a client rather than to the user's own sign-in.
+// The session decides, since a token hook can change claims. A token with no session is a client's
+// when it names one, as the app MCP's tokens made from an API key do.
+func refuseOAuthClient(ctx context.Context) error {
+	client := false
+	if session := getSession(ctx); session != nil {
+		client = session.IsOAuthClientSession()
+	} else if claims := getClaims(ctx); claims != nil {
+		client = claims.ClientID != ""
+	}
+	if client {
+		return apierrors.NewForbiddenError(apierrors.ErrorCodeNoAuthorization, "OAuth client access tokens are not allowed on this endpoint")
+	}
+	return nil
 }
 
 func (a *API) requireNotAnonymous(w http.ResponseWriter, r *http.Request) (context.Context, error) {
@@ -104,6 +168,10 @@ func (a *API) parseJWTClaims(bearer string, r *http.Request) (context.Context, e
 	return withToken(ctx, token), nil
 }
 
+func namesSession(claims *AccessTokenClaims) bool {
+	return claims.SessionId != "" && claims.SessionId != uuid.Nil.String()
+}
+
 func (a *API) maybeLoadUserOrSession(ctx context.Context) (context.Context, error) {
 	db := a.db.WithContext(ctx)
 	claims := getClaims(ctx)
@@ -133,7 +201,7 @@ func (a *API) maybeLoadUserOrSession(ctx context.Context) (context.Context, erro
 	}
 
 	var session *models.Session
-	if claims.SessionId != "" && claims.SessionId != uuid.Nil.String() {
+	if namesSession(claims) {
 		sessionId, err := uuid.FromString(claims.SessionId)
 		if err != nil {
 			return ctx, apierrors.NewForbiddenError(apierrors.ErrorCodeBadJWT, "invalid claim: session_id claim must be a UUID").WithInternalError(err)

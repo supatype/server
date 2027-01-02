@@ -361,6 +361,9 @@ func findPasskeyCredential(creds []*models.WebAuthnCredential, credentialID []by
 }
 
 func checkPasskeyAccountStatus(user *models.User) error {
+	if user.DeletedAt != nil {
+		return apierrors.NewBadRequestError(apierrors.ErrorCodeInvalidCredentials, InvalidLoginMessage)
+	}
 	if user.IsBanned() {
 		return apierrors.NewBadRequestError(apierrors.ErrorCodeUserBanned, "User is banned")
 	}

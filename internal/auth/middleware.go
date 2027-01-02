@@ -14,6 +14,7 @@ import (
 	"time"
 
 	chimiddleware "github.com/go-chi/chi/v5/middleware"
+	"github.com/gofrs/uuid"
 	"github.com/sirupsen/logrus"
 	"github.com/supatype/server/internal/auth/apierrors"
 	"github.com/supatype/server/internal/auth/grants"
@@ -167,7 +168,47 @@ func (a *API) requireAdminCredentials(w http.ResponseWriter, req *http.Request) 
 		return nil, err
 	}
 
-	return a.requireAdmin(ctx)
+	ctx, err = a.requireAdmin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return ctx, a.checkAdminTokenHolder(ctx)
+}
+
+// checkAdminTokenHolder holds an admin token to the session and the user it names, so that it stops
+// working when they do. A project key names neither, and stands on its signature and role.
+func (a *API) checkAdminTokenHolder(ctx context.Context) error {
+	claims := getClaims(ctx)
+	if _, err := uuid.FromString(claims.Subject); err != nil && !namesSession(claims) {
+		return refuseOAuthClient(ctx)
+	}
+	held, err := a.maybeLoadUserOrSession(ctx)
+	if err != nil {
+		return err
+	}
+	if err := refuseBannedUser(getUser(held)); err != nil {
+		return err
+	}
+	if err := refuseOAuthClient(held); err != nil {
+		return err
+	}
+	return a.refuseLapsedSession(getSession(held), getUser(held))
+}
+
+// refuseLapsedSession refuses a session that has run past the project's session limits.
+func (a *API) refuseLapsedSession(session *models.Session, user *models.User) error {
+	if session == nil || user == nil {
+		return nil
+	}
+	limits := models.SessionValidityConfig{
+		Timebox:           a.config.Sessions.Timebox,
+		InactivityTimeout: a.config.Sessions.InactivityTimeout,
+		AllowLowAAL:       a.config.Sessions.AllowLowAAL,
+	}
+	if session.CheckValidity(limits, a.Now(), nil, user.HighestPossibleAAL()) != models.SessionValid {
+		return apierrors.NewForbiddenError(apierrors.ErrorCodeSessionExpired, "Session is no longer valid")
+	}
+	return nil
 }
 
 func (a *API) requireEmailProvider(w http.ResponseWriter, req *http.Request) (context.Context, error) {

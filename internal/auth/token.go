@@ -126,6 +126,9 @@ func (a *API) ResourceOwnerPasswordGrant(ctx context.Context, w http.ResponseWri
 		return apierrors.NewBadRequestError(apierrors.ErrorCodeUserBanned, "User is banned")
 	}
 
+	// Authenticate can rehash in memory, so the stored value is kept as it was read.
+	checkedHash := *user.EncryptedPassword
+
 	isValidPassword, shouldReEncrypt, err := user.Authenticate(ctx, db, params.Password, config.Security.DBEncryption.DecryptionKeys, config.Security.DBEncryption.Encrypt, config.Security.DBEncryption.EncryptionKeyID)
 	if err != nil {
 		return err
@@ -143,14 +146,6 @@ func (a *API) ResourceOwnerPasswordGrant(ctx context.Context, w http.ResponseWri
 
 		if shouldReEncrypt {
 			if err := user.SetPassword(ctx, params.Password, true, config.Security.DBEncryption.EncryptionKeyID, config.Security.DBEncryption.EncryptionKey); err != nil {
-				return err
-			}
-
-			// directly change this in the database without
-			// calling user.UpdatePassword() because this
-			// is not a password change, just encryption
-			// change in the database
-			if err := db.UpdateOnly(user, "encrypted_password"); err != nil {
 				return err
 			}
 		}
@@ -191,7 +186,10 @@ func (a *API) ResourceOwnerPasswordGrant(ctx context.Context, w http.ResponseWri
 
 	var token *AccessTokenResponse
 	err = db.Transaction(func(tx *storage.Connection) error {
-		var terr error
+		terr := a.holdCheckedPassword(ctx, tx, user, checkedHash, params.Password, shouldReEncrypt)
+		if terr != nil {
+			return terr
+		}
 		if terr = models.NewAuditLogEntry(config.AuditLog, r, tx, user, models.LoginAction, "", map[string]interface{}{
 			"provider": provider,
 		}); terr != nil {
@@ -216,6 +214,39 @@ func (a *API) ResourceOwnerPasswordGrant(ctx context.Context, w http.ResponseWri
 	return sendJSON(w, http.StatusOK, token)
 }
 
+// holdCheckedPassword locks the user and makes sure the password checked is still theirs. A change
+// of password signs the user out in the transaction that stores it, so it either shows here or
+// waits until this sign-in's session exists and ends it. A hash due for encryption is stored here,
+// under the same lock.
+func (a *API) holdCheckedPassword(ctx context.Context, tx *storage.Connection, user *models.User, checkedHash, password string, reEncrypt bool) error {
+	current, err := models.LockUserAgainstChange(tx, user.ID)
+	if models.IsNotFoundError(err) {
+		return apierrors.NewBadRequestError(apierrors.ErrorCodeInvalidCredentials, InvalidLoginMessage)
+	}
+	if err != nil {
+		return apierrors.NewInternalServerError("Database error querying schema").WithInternalError(err)
+	}
+	if current.HasPassword() && *current.EncryptedPassword == checkedHash {
+		if reEncrypt {
+			return tx.UpdateOnly(user, "encrypted_password")
+		}
+		return nil
+	}
+	// Stored again since it was read, by another sign-in or a change: check what is there now.
+	valid, _, err := current.Authenticate(ctx, tx, password, a.config.Security.DBEncryption.DecryptionKeys, false, "")
+	if err != nil {
+		return err
+	}
+	if !valid {
+		return apierrors.NewBadRequestError(apierrors.ErrorCodeInvalidCredentials, InvalidLoginMessage)
+	}
+	return nil
+}
+
+func unknownFlowStateError() *HTTPError {
+	return apierrors.NewNotFoundError(apierrors.ErrorCodeFlowStateNotFound, "invalid flow state, no valid flow state found")
+}
+
 func (a *API) PKCE(ctx context.Context, w http.ResponseWriter, r *http.Request) error {
 	db := a.db.WithContext(ctx)
 	config := a.config
@@ -238,8 +269,8 @@ func (a *API) PKCE(ctx context.Context, w http.ResponseWriter, r *http.Request) 
 
 	flowState, err := models.FindFlowStateByAuthCode(db, params.AuthCode)
 	// Sanity check in case user ID was not set properly
-	if models.IsNotFoundError(err) || flowState.UserID == nil {
-		return apierrors.NewNotFoundError(apierrors.ErrorCodeFlowStateNotFound, "invalid flow state, no valid flow state found")
+	if models.IsNotFoundError(err) || (err == nil && flowState.UserID == nil) {
+		return unknownFlowStateError()
 	} else if err != nil {
 		return err
 	}
@@ -247,17 +278,25 @@ func (a *API) PKCE(ctx context.Context, w http.ResponseWriter, r *http.Request) 
 		return apierrors.NewUnprocessableEntityError(apierrors.ErrorCodeFlowStateExpired, "invalid flow state, flow state has expired")
 	}
 
-	user, err := models.FindUserByID(db, *flowState.UserID)
-	if err != nil {
-		return err
-	}
 	if err := flowState.VerifyPKCE(params.CodeVerifier); err != nil {
 		return apierrors.NewBadRequestError(apierrors.ErrorCodeBadCodeVerifier, "%s", err.Error())
 	}
 
+	var user *models.User
 	var token *AccessTokenResponse
 	err = db.Transaction(func(tx *storage.Connection) error {
+		// The code was read before this transaction, so read it again under its row lock, and then
+		// the user.
+		if _, terr := models.LockFlowState(tx, flowState.ID); models.IsNotFoundError(terr) {
+			return unknownFlowStateError()
+		} else if terr != nil {
+			return terr
+		}
 		var terr error
+		if user, terr = holdActiveUser(tx, *flowState.UserID, models.LockUserAgainstChange, unknownFlowStateError()); terr != nil {
+			return terr
+		}
+
 		authMethod, err := models.ParseAuthenticationMethod(flowState.AuthenticationMethod)
 		if err != nil {
 			return err
@@ -312,6 +351,12 @@ func (a *API) updateMFASessionAndClaims(r *http.Request, tx *storage.Connection,
 	}
 
 	err = tx.Transaction(func(tx *storage.Connection) error {
+		// Held first, so a refresh of this session is over before its tokens are replaced.
+		if terr := models.LockSession(tx, sessionId); models.IsNotFoundError(terr) {
+			return apierrors.NewForbiddenError(apierrors.ErrorCodeSessionNotFound, "Session from session_id claim in JWT does not exist").WithInternalError(terr)
+		} else if terr != nil {
+			return terr
+		}
 		if terr := models.AddClaimToSession(tx, sessionId, authenticationMethod); terr != nil {
 			return terr
 		}
@@ -352,14 +397,8 @@ func (a *API) updateMFASessionAndClaims(r *http.Request, tx *storage.Connection,
 				return apierrors.NewInternalServerError("Failed to update session").WithInternalError(terr)
 			}
 		} else {
-			// Legacy RTs: swap to ensure current token is the latest one
-
-			currentToken, terr := models.FindTokenBySessionID(tx, &session.ID)
-			if terr != nil {
-				return terr
-			}
-
-			refreshToken, terr := models.GrantRefreshTokenSwap(config.AuditLog, r, tx, user, currentToken)
+			// Legacy RTs: only the token issued here may refresh the session from now on.
+			refreshToken, terr := models.ReplaceSessionRefreshTokens(config.AuditLog, r, tx, user, session.ID)
 			if terr != nil {
 				return terr
 			}

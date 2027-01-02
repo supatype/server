@@ -177,6 +177,13 @@ func (a *API) adminUserGet(w http.ResponseWriter, r *http.Request) error {
 	return sendJSON(w, http.StatusOK, user)
 }
 
+// replacesContact reports whether p gives user an email or a phone other than
+// the one they have.
+func (p *AdminUserParams) replacesContact(user *models.User) bool {
+	return (p.Email != "" && !strings.EqualFold(p.Email, user.GetEmail())) ||
+		(p.Phone != "" && p.Phone != user.GetPhone())
+}
+
 // adminUserUpdate updates a single user object
 func (a *API) adminUserUpdate(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
@@ -227,7 +234,15 @@ func (a *API) adminUserUpdate(w http.ResponseWriter, r *http.Request) error {
 		}
 	}
 
+	contactReplaced := params.replacesContact(user)
+
 	err = db.Transaction(func(tx *storage.Connection) error {
+		if params.Password != nil || contactReplaced {
+			if terr := models.LockCodesInProgress(tx, user.ID); terr != nil {
+				return terr
+			}
+		}
+
 		if params.Role != "" {
 			if terr := user.SetRole(tx, params.Role); terr != nil {
 				return terr
@@ -323,6 +338,11 @@ func (a *API) adminUserUpdate(w http.ResponseWriter, r *http.Request) error {
 				return terr
 			}
 		}
+		if contactReplaced {
+			if terr := user.ClearPendingTokens(tx); terr != nil {
+				return terr
+			}
+		}
 		user.Identities = append(user.Identities, identities...)
 
 		if params.AppMetaData != nil {
@@ -412,6 +432,13 @@ func (a *API) adminUserCreate(w http.ResponseWriter, r *http.Request) error {
 		return apierrors.NewBadRequestError(apierrors.ErrorCodeValidationFailed, "Only a password or a password hash should be provided")
 	}
 
+	// a password an admin chooses meets the same rules as one a user chooses
+	if params.Password != nil && *params.Password != "" {
+		if err := a.checkPasswordStrength(ctx, *params.Password); err != nil {
+			return err
+		}
+	}
+
 	if (params.Password == nil || *params.Password == "") && params.PasswordHash == "" {
 		password, err := password.Generate(64, 10, 0, false, true)
 		if err != nil {
@@ -428,7 +455,8 @@ func (a *API) adminUserCreate(w http.ResponseWriter, r *http.Request) error {
 	}
 
 	if err != nil {
-		if errors.Is(err, bcrypt.ErrPasswordTooLong) {
+		// With a hash given, what can fail is reading that hash, which is the caller's input.
+		if params.PasswordHash != "" || errors.Is(err, bcrypt.ErrPasswordTooLong) {
 			return apierrors.NewBadRequestError(apierrors.ErrorCodeValidationFailed, "%s", err.Error())
 		}
 		return apierrors.NewInternalServerError("Error creating user").WithInternalError(err)
@@ -595,6 +623,10 @@ func (a *API) adminUserDelete(w http.ResponseWriter, r *http.Request) error {
 			if terr := models.DeleteFactorsByUserId(tx, user.ID); terr != nil {
 				return apierrors.NewInternalServerError("Error deleting user's factors").WithInternalError(terr)
 			}
+			// hard delete all associated passkeys
+			if terr := models.DeleteWebAuthnCredentialsByUserID(tx, user.ID); terr != nil {
+				return apierrors.NewInternalServerError("Error deleting user's passkeys").WithInternalError(terr)
+			}
 			// hard delete all associated sessions
 			if terr := models.Logout(tx, user.ID); terr != nil {
 				return apierrors.NewInternalServerError("Error deleting user's sessions").WithInternalError(terr)
@@ -655,6 +687,10 @@ func (a *API) adminUserDeleteFactor(w http.ResponseWriter, r *http.Request) erro
 	db := a.db.WithContext(ctx)
 
 	err := db.Transaction(func(tx *storage.Connection) error {
+		var terr error
+		if _, factor, terr = holdFactor(tx, factor); terr != nil {
+			return terr
+		}
 		if terr := models.NewAuditLogEntry(config.AuditLog, r, tx, user, models.DeleteFactorAction, utilities.GetIPAddress(r), map[string]interface{}{
 			"user_id":   user.ID,
 			"factor_id": factor.ID,
@@ -663,6 +699,9 @@ func (a *API) adminUserDeleteFactor(w http.ResponseWriter, r *http.Request) erro
 		}
 		if terr := tx.Destroy(factor); terr != nil {
 			return apierrors.NewInternalServerError("Database error deleting factor").WithInternalError(terr)
+		}
+		if terr := factor.DowngradeSessionsToAAL1(tx); terr != nil {
+			return apierrors.NewInternalServerError("Database error downgrading sessions").WithInternalError(terr)
 		}
 		return nil
 	})

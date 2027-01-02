@@ -9,8 +9,6 @@ import (
 	"github.com/supatype/server/internal/auth/storage"
 )
 
-const OAuthClientStateTimeout = 5 * time.Minute
-
 type OAuthClientState struct {
 	ID           uuid.UUID `json:"id" db:"id"`
 	ProviderType string    `json:"provider_type" db:"provider_type"`
@@ -40,6 +38,7 @@ func FindAndDeleteOAuthClientStateByID(tx *storage.Connection, id uuid.UUID) (*O
 	return obj, nil
 }
 
-func (s *OAuthClientState) IsExpired() bool {
-	return time.Since(s.CreatedAt) > OAuthClientStateTimeout
+// IsExpired reports whether the state is older than lifetime, the configured flow state expiry.
+func (s *OAuthClientState) IsExpired(lifetime time.Duration) bool {
+	return time.Since(s.CreatedAt) > lifetime
 }

@@ -56,6 +56,10 @@ var (
 var ErrArgon2MismatchedHashAndPassword = errors.New("crypto: argon2 hash and password mismatch")
 var ErrScryptMismatchedHashAndPassword = errors.New("crypto: fbscrypt hash and password mismatch")
 
+// ErrArgon2CostOutOfBounds is a stored hash that asks for more work than the server spends on one
+// check, or for none.
+var ErrArgon2CostOutOfBounds = errors.New("crypto: argon2 hash cost is outside the limits")
+
 // argon2HashRegexp https://github.com/P-H-C/phc-string-format/blob/master/phc-sf-spec.md#argon2-encoding
 var argon2HashRegexp = regexp.MustCompile("^[$](?P<alg>argon2(d|i|id))[$]v=(?P<v>(16|19))[$]m=(?P<m>[0-9]+),t=(?P<t>[0-9]+),p=(?P<p>[0-9]+)(,keyid=(?P<keyid>[^,$]+))?(,data=(?P<data>[^$]+))?[$](?P<salt>[^$]*)[$](?P<hash>.*)$")
 var fbscryptHashRegexp = regexp.MustCompile(`^\$fbscrypt\$v=(?P<v>[0-9]+),n=(?P<n>[0-9]+),r=(?P<r>[0-9]+),p=(?P<p>[0-9]+)(?:,ss=(?P<ss>[^,]+))?(?:,sk=(?P<sk>[^$]+))?\$(?P<salt>[^$]+)\$(?P<hash>.+)$`)
@@ -157,6 +161,30 @@ func ParseFirebaseScryptHash(hash string) (*FirebaseScryptHashInput, error) {
 	return input, nil
 }
 
+// The most work a stored argon2 hash may ask of one password check. Memory is in KiB, so 1 GiB.
+// Threads share that work rather than add to it, and some libraries store the CPU count of the
+// server that made the hash, so their limit is the most the format holds.
+const (
+	maxArgon2Memory  = 1024 * 1024
+	maxArgon2Time    = 20
+	maxArgon2Threads = 255
+)
+
+// checkArgon2Cost keeps the cost parameters inside what the server will spend, and above zero,
+// which argon2 requires.
+func checkArgon2Cost(memory, time, threads uint64) error {
+	if memory > maxArgon2Memory {
+		return fmt.Errorf("%w: m parameter %d over the limit of %d", ErrArgon2CostOutOfBounds, memory, maxArgon2Memory)
+	}
+	if time < 1 || time > maxArgon2Time {
+		return fmt.Errorf("%w: t parameter %d outside 1 to %d", ErrArgon2CostOutOfBounds, time, maxArgon2Time)
+	}
+	if threads < 1 || threads > maxArgon2Threads {
+		return fmt.Errorf("%w: p parameter %d outside 1 to %d", ErrArgon2CostOutOfBounds, threads, maxArgon2Threads)
+	}
+	return nil
+}
+
 func ParseArgon2Hash(hash string) (*Argon2HashInput, error) {
 	submatch := argon2HashRegexp.FindStringSubmatchIndex(hash)
 	if submatch == nil {
@@ -202,6 +230,10 @@ func ParseArgon2Hash(hash string) (*Argon2HashInput, error) {
 	threads, err := strconv.ParseUint(p, 10, 8)
 	if err != nil {
 		return nil, fmt.Errorf("crypto: argon2 hash has invalid p parameter %q %w", p, err)
+	}
+
+	if err := checkArgon2Cost(memory, time, threads); err != nil {
+		return nil, err
 	}
 
 	rawHash, err := base64.RawStdEncoding.DecodeString(hashB64)

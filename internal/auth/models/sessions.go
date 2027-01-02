@@ -106,6 +106,23 @@ func (Session) TableName() string {
 	return tableName
 }
 
+// IsRecovery reports whether any sign-in of this session was a recovery one. The session's AMR
+// claims must be loaded.
+func (s *Session) IsRecovery() bool {
+	for _, claim := range s.AMRClaims {
+		method, err := ParseAuthenticationMethod(claim.GetAuthenticationMethod())
+		if err == nil && method.IsRecovery() {
+			return true
+		}
+	}
+	return false
+}
+
+// IsOAuthClientSession reports whether the session was opened by an OAuth client.
+func (s *Session) IsOAuthClientSession() bool {
+	return s.OAuthClientID != nil && *s.OAuthClientID != uuid.Nil
+}
+
 func (s *Session) GetRefreshTokenHmacKey(dbEncryption conf.DatabaseEncryptionConfiguration) ([]byte, bool, error) {
 	if s.RefreshTokenHmacKey == nil {
 		return nil, false, nil
@@ -252,6 +269,20 @@ func NewSession(userID uuid.UUID, factorID *uuid.UUID) (*Session, error) {
 	return session, nil
 }
 
+// LockSession waits for the session's row lock and holds it for the rest of the transaction. It
+// answers SessionNotFoundError when the session has ended.
+func LockSession(tx *storage.Connection, id uuid.UUID) error {
+	query := fmt.Sprintf("SELECT id FROM %q WHERE id = ? FOR UPDATE", Session{}.TableName())
+	locked, err := tx.RawQuery(query, id).ExecWithCount()
+	if err != nil {
+		return errors.Wrap(err, "error locking session")
+	}
+	if locked == 0 {
+		return SessionNotFoundError{}
+	}
+	return nil
+}
+
 // FindSessionByID looks up a Session by the provided id. If forUpdate is set
 // to true, then the SELECT statement used by the query has the form SELECT ...
 // FOR UPDATE SKIP LOCKED. This means that a FOR UPDATE lock will only be
@@ -295,14 +326,6 @@ func FindSessionByUserID(tx *storage.Connection, userId uuid.UUID) (*Session, er
 	return session, nil
 }
 
-func FindSessionsByFactorID(tx *storage.Connection, factorID uuid.UUID) ([]*Session, error) {
-	sessions := []*Session{}
-	if err := tx.Q().Where("factor_id = ?", factorID).All(&sessions); err != nil {
-		return nil, err
-	}
-	return sessions, nil
-}
-
 // FindAllSessionsForUser finds all of the sessions for a user. If forUpdate is
 // set, it will first lock on the user row which can be used to prevent issues
 // with concurrency. If the lock is acquired, it will return a
@@ -332,21 +355,43 @@ func FindAllSessionsForUser(tx *storage.Connection, userId uuid.UUID, forUpdate 
 	return sessions, nil
 }
 
-func updateFactorAssociatedSessions(tx *storage.Connection, userID, factorID uuid.UUID, aal string) error {
-	return tx.RawQuery("UPDATE "+(&pop.Model{Value: Session{}}).TableName()+" set aal = ?, factor_id = ? WHERE user_id = ? AND factor_id = ?", aal, nil, userID, factorID).Exec()
-}
-
+// InvalidateSessionsWithAALLessThan ends the user's own sessions below level, those with no level
+// recorded among them. An OAuth client's session cannot step up, and ends when its grant is revoked.
 func InvalidateSessionsWithAALLessThan(tx *storage.Connection, userID uuid.UUID, level string) error {
-	return tx.RawQuery("DELETE FROM "+(&pop.Model{Value: Session{}}).TableName()+" WHERE user_id = ? AND aal < ?", userID, level).Exec()
+	query := "DELETE FROM " + (&pop.Model{Value: Session{}}).TableName() +
+		" WHERE user_id = ? AND (aal IS NULL OR aal < ?) AND oauth_client_id IS NULL"
+	return tx.RawQuery(query, userID, level).Exec()
 }
 
-// Logout deletes all sessions for a user and revokes their app MCP keys, which must not outlive a
-// sign-out everywhere.
-func Logout(tx *storage.Connection, userId uuid.UUID) error {
-	if err := tx.RawQuery("DELETE FROM "+(&pop.Model{Value: Session{}}).TableName()+" WHERE user_id = ?", userId).Exec(); err != nil {
+// Logout deletes all sessions for a user, with the sign-in codes that would open another and the
+// identity links they started, and revokes their app MCP keys, which must not outlive a sign-out
+// everywhere. The codes are locked first: one being redeemed is waited for, and the session it opened
+// is deleted here.
+func Logout(conn *storage.Connection, userId uuid.UUID) error {
+	return conn.Transaction(func(tx *storage.Connection) error {
+		if err := LockCodesInProgress(tx, userId); err != nil {
+			return err
+		}
+		if err := lockUserOfSessions(tx, userId); err != nil {
+			return err
+		}
+		if err := EndCodesInProgress(tx, userId); err != nil {
+			return err
+		}
+		if err := tx.RawQuery("DELETE FROM "+(&pop.Model{Value: Session{}}).TableName()+" WHERE user_id = ?", userId).Exec(); err != nil {
+			return err
+		}
+		return RevokeAllMCPAPIKeys(tx, userId)
+	})
+}
+
+// lockUserOfSessions goes before a change to several of a user's sessions. Two such changes may reach
+// the sessions in different orders, so they take turns on the user. A user already gone is no error.
+func lockUserOfSessions(tx *storage.Connection, userID uuid.UUID) error {
+	if _, err := LockUserAgainstChange(tx, userID); err != nil && !IsNotFoundError(err) {
 		return err
 	}
-	return RevokeAllMCPAPIKeys(tx, userId)
+	return nil
 }
 
 // LogoutSession deletes the current session for a user
@@ -354,9 +399,18 @@ func LogoutSession(tx *storage.Connection, sessionId uuid.UUID) error {
 	return tx.RawQuery("DELETE FROM "+(&pop.Model{Value: Session{}}).TableName()+" WHERE id = ?", sessionId).Exec()
 }
 
-// LogoutAllExceptMe deletes all sessions for a user except the current one
-func LogoutAllExceptMe(tx *storage.Connection, sessionId uuid.UUID, userID uuid.UUID) error {
-	return tx.RawQuery("DELETE FROM "+(&pop.Model{Value: Session{}}).TableName()+" WHERE id != ? AND user_id = ?", sessionId, userID).Exec()
+// LogoutAllExceptMe deletes all sessions for a user except the current one, and the identity links
+// they started.
+func LogoutAllExceptMe(conn *storage.Connection, sessionId uuid.UUID, userID uuid.UUID) error {
+	return conn.Transaction(func(tx *storage.Connection) error {
+		if err := EndIdentityLinks(tx, userID); err != nil {
+			return err
+		}
+		if err := lockUserOfSessions(tx, userID); err != nil {
+			return err
+		}
+		return tx.RawQuery("DELETE FROM "+(&pop.Model{Value: Session{}}).TableName()+" WHERE id != ? AND user_id = ?", sessionId, userID).Exec()
+	})
 }
 
 // RevokeOAuthSessions deletes all sessions associated with a specific OAuth client for a user

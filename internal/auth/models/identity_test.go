@@ -147,7 +147,7 @@ func (ts *IdentityTestSuite) TestUpdateUserEmailFromIdentitiesPicksTheOldest() {
 	u := ts.createUserWithTwoIdentities("first@supatype.io", "second@supatype.io")
 	require.NoError(ts.T(), u.SetEmail(ts.db, "gone@supatype.io"))
 
-	require.NoError(ts.T(), u.UpdateUserEmailFromIdentities(ts.db))
+	require.NoError(ts.T(), u.UpdateUserEmailFromIdentities(ts.db, false))
 	require.Equal(ts.T(), "first@supatype.io", u.GetEmail())
 }
 
@@ -177,7 +177,7 @@ func (ts *IdentityTestSuite) TestUpdateUserEmailFromIdentitiesFollowsVerificatio
 			require.NoError(ts.T(), ts.db.Create(google))
 			require.NoError(ts.T(), ts.db.Destroy(emailIdentity))
 
-			require.NoError(ts.T(), u.UpdateUserEmailFromIdentities(ts.db))
+			require.NoError(ts.T(), u.UpdateUserEmailFromIdentities(ts.db, false))
 			require.Equal(ts.T(), "held@supatype.io", u.GetEmail())
 			reloaded, err := FindUserByID(ts.db, u.ID)
 			require.NoError(ts.T(), err)

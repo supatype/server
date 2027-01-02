@@ -41,12 +41,25 @@ func addFlowPrefixToToken(token string, flowType models.FlowType) string {
 	return token
 }
 
-func issueAuthCode(tx *storage.Connection, user *models.User, authenticationMethod models.AuthenticationMethod) (string, error) {
+// lockFlowStateOf locks the flow state an emailed link of user belongs to. Nil, with no error, when
+// there is none. The flow state is locked before its user, here and where its code is redeemed.
+func lockFlowStateOf(tx *storage.Connection, user *models.User, authenticationMethod models.AuthenticationMethod) (*models.FlowState, error) {
 	flowState, err := models.FindFlowStateByUserID(tx, user.ID.String(), authenticationMethod)
-	if err != nil && models.IsNotFoundError(err) {
-		return "", apierrors.NewUnprocessableEntityError(apierrors.ErrorCodeFlowStateNotFound, "No valid flow state found for user.")
+	if err == nil {
+		flowState, err = models.LockFlowState(tx, flowState.ID)
+	}
+	if models.IsNotFoundError(err) {
+		return nil, nil
 	} else if err != nil {
-		return "", err
+		return nil, apierrors.NewInternalServerError("Error loading flow state").WithInternalError(err)
+	}
+	return flowState, nil
+}
+
+// issueAuthCode gives out the code of a flow state that lockFlowStateOf answered with.
+func issueAuthCode(tx *storage.Connection, flowState *models.FlowState) (string, error) {
+	if flowState == nil {
+		return "", apierrors.NewUnprocessableEntityError(apierrors.ErrorCodeFlowStateNotFound, "No valid flow state found for user.")
 	}
 	if !flowState.IsPKCE() {
 		return "", apierrors.NewUnprocessableEntityError(apierrors.ErrorCodeFlowStateNotFound, "Flow state does not have an auth code (not a PKCE flow).")
@@ -56,6 +69,21 @@ func issueAuthCode(tx *storage.Connection, user *models.User, authenticationMeth
 	}
 
 	return *flowState.AuthCode, nil
+}
+
+// claimFlowState locks the flow state a provider sign-in is finishing and refuses one that
+// has been finished already.
+func claimFlowState(tx *storage.Connection, id uuid.UUID) (*models.FlowState, error) {
+	flowState, err := models.LockFlowState(tx, id)
+	if models.IsNotFoundError(err) {
+		return nil, apierrors.NewBadRequestError(apierrors.ErrorCodeBadOAuthState, "OAuth state not found or expired")
+	} else if err != nil {
+		return nil, apierrors.NewInternalServerError("Error loading flow state").WithInternalError(err)
+	}
+	if flowState.UserID != nil {
+		return nil, apierrors.NewBadRequestError(apierrors.ErrorCodeFlowStateAlreadyUsed, "State has already been used")
+	}
+	return flowState, nil
 }
 
 func isPKCEFlow(flowType models.FlowType) bool {

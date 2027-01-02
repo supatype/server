@@ -191,6 +191,18 @@ func (s *Service) SetTimeFunc(timeFunc func() time.Time) {
 	}
 }
 
+// lockForRefresh holds what a refresh writes to, or returns a not found error when the token or session
+// is held elsewhere. Swapping a stored refresh token also writes to the user, who is held before the
+// session, as everywhere else. Refreshes of one user's sessions queue there, while nothing else is held.
+func lockForRefresh(tx *storage.Connection, dbEncryption conf.DatabaseEncryptionConfiguration, refreshToken string, userID uuid.UUID, found any) (*models.User, any, *models.Session, error) {
+	if _, stored := found.(*models.RefreshToken); stored {
+		if _, err := models.LockUserAgainstChange(tx, userID); err != nil {
+			return nil, nil, nil, err
+		}
+	}
+	return models.FindUserWithRefreshToken(tx, dbEncryption, refreshToken, true /* forUpdate */)
+}
+
 // RefreshTokenGrant implements the refresh_token grant type flow
 func (s *Service) RefreshTokenGrant(ctx context.Context, db *storage.Connection, r *http.Request, responseHeaders http.Header, params RefreshTokenGrantParams) (*AccessTokenResponse, error) {
 	db = db.WithContext(ctx)
@@ -279,7 +291,7 @@ func (s *Service) RefreshTokenGrant(ctx context.Context, db *storage.Connection,
 		var newTokenResponse *AccessTokenResponse
 
 		err = db.Transaction(func(tx *storage.Connection) error {
-			user, anyToken, session, terr := models.FindUserWithRefreshToken(tx, config.Security.DBEncryption, params.RefreshToken, true /* forUpdate */)
+			user, anyToken, session, terr := lockForRefresh(tx, config.Security.DBEncryption, params.RefreshToken, user.ID, anyToken)
 			if terr != nil {
 				if models.IsNotFoundError(terr) {
 					// because forUpdate was set, and the
@@ -634,7 +646,7 @@ func (s *Service) RefreshTokenGrant(ctx context.Context, db *storage.Connection,
 			newTokenResponse = &AccessTokenResponse{
 				Token:        tokenString,
 				TokenType:    "bearer",
-				ExpiresIn:    AccessTokenLifetime(&config.JWT, session.Resource),
+				ExpiresIn:    s.expiresIn(session.Resource, expiresAt),
 				ExpiresAt:    expiresAt,
 				RefreshToken: issuedToken,
 				User:         user,
@@ -679,6 +691,30 @@ func AccessTokenLifetime(jwtCfg *conf.JWTConfiguration, resource *string) int {
 	return conf.DefaultOAuthAccessTokenExp
 }
 
+// accessTokenExpiry is when a token issued now runs out: after the session's token lifetime, or
+// sooner for a session below the level its user can reach, which ends at the low AAL limit.
+func (s *Service) accessTokenExpiry(session *models.Session, user *models.User, aal models.AuthenticatorAssuranceLevel, issuedAt time.Time) time.Time {
+	expiresAt := issuedAt.Add(time.Second * time.Duration(AccessTokenLifetime(&s.config.JWT, session.Resource)))
+	limit := s.config.Sessions.AllowLowAAL
+	if limit == nil || *limit == 0 || models.CompareAAL(aal, user.HighestPossibleAAL()) >= 0 {
+		return expiresAt
+	}
+	if end := session.CreatedAt.Add(*limit); end.Before(expiresAt) {
+		return end
+	}
+	return expiresAt
+}
+
+// expiresIn is the expires_in of a token that runs out at expiresAt: the session's token lifetime,
+// or what is left of it where the token was cut short. A second passing since issue is not a cut.
+func (s *Service) expiresIn(resource *string, expiresAt int64) int {
+	lifetime := AccessTokenLifetime(&s.config.JWT, resource)
+	if left := int(expiresAt - s.now().Unix()); left < lifetime-1 {
+		return left
+	}
+	return lifetime
+}
+
 // GenerateAccessToken generates an access token using shared logic
 func (s *Service) GenerateAccessToken(r *http.Request, tx *storage.Connection, params GenerateAccessTokenParams) (string, int64, error) {
 	config := s.config
@@ -699,7 +735,7 @@ func (s *Service) GenerateAccessToken(r *http.Request, tx *storage.Connection, p
 	}
 
 	issuedAt := s.now().UTC()
-	expiresAt := issuedAt.Add(time.Second * time.Duration(AccessTokenLifetime(&config.JWT, session.Resource)))
+	expiresAt := s.accessTokenExpiry(session, params.User, aal, issuedAt)
 	role := strings.TrimSpace(params.User.Role)
 	if role == "" {
 		role = strings.TrimSpace(config.JWT.DefaultGroupName)
@@ -972,7 +1008,7 @@ func (s *Service) IssueRefreshToken(r *http.Request, responseHeaders http.Header
 	return &AccessTokenResponse{
 		Token:        tokenString,
 		TokenType:    "bearer",
-		ExpiresIn:    AccessTokenLifetime(&config.JWT, grantParams.Resource),
+		ExpiresIn:    s.expiresIn(grantParams.Resource, expiresAt),
 		ExpiresAt:    expiresAt,
 		RefreshToken: refreshToken,
 		User:         user,

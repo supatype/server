@@ -32,6 +32,23 @@ func (a *API) triggerAfterUserCreated(
 	return a.hooksMgr.InvokeHook(conn, r, req, res)
 }
 
+// afterAccountTransaction runs the after-user-created hook when a provider
+// sign-in's transaction created the account, and returns what the request is to
+// answer. txErr is the transaction's own error: one that was committed along
+// with the account, such as an email that still has to be confirmed, does not
+// stop the hook, and is the answer after it.
+func (a *API) afterAccountTransaction(r *http.Request, conn *storage.Connection, user *models.User, created bool, txErr error) error {
+	if _, committed := txErr.(*storage.CommitWithError); txErr != nil && !committed {
+		return txErr
+	}
+	if created {
+		if err := a.triggerAfterUserCreated(r, conn, user); err != nil {
+			return err
+		}
+	}
+	return txErr
+}
+
 func (a *API) triggerBeforeUserCreated(
 	r *http.Request,
 	db *storage.Connection,

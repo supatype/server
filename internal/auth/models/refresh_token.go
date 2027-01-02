@@ -111,16 +111,18 @@ func RevokeTokenFamily(tx *storage.Connection, token *RefreshToken) error {
 	return nil
 }
 
-func FindTokenBySessionID(tx *storage.Connection, sessionId *uuid.UUID) (*RefreshToken, error) {
-	refreshToken := &RefreshToken{}
-	err := tx.Q().Where("instance_id = ? and session_id = ?", uuid.Nil, sessionId).Order("created_at asc").First(refreshToken)
-	if err != nil {
-		if errors.Cause(err) == sql.ErrNoRows {
-			return nil, RefreshTokenNotFoundError{}
-		}
-		return nil, err
+// ReplaceSessionRefreshTokens removes every refresh token of a session and issues one with no
+// parent, for a session whose assurance level is being raised. A token from before then must not
+// lead to the new one, as it would through a parent or the reuse interval.
+func ReplaceSessionRefreshTokens(config conf.AuditLogConfiguration, r *http.Request, tx *storage.Connection, user *User, sessionID uuid.UUID) (*RefreshToken, error) {
+	if err := NewAuditLogEntry(config, r, tx, user, TokenRevokedAction, "", nil); err != nil {
+		return nil, errors.Wrap(err, "error creating audit log entry")
 	}
-	return refreshToken, nil
+	query := "DELETE FROM " + (&pop.Model{Value: RefreshToken{}}).TableName() + " WHERE session_id = ?"
+	if err := tx.RawQuery(query, sessionID).Exec(); err != nil {
+		return nil, errors.Wrap(err, "error removing the session's refresh tokens")
+	}
+	return createRefreshToken(tx, user, &RefreshToken{SessionId: &sessionID}, &GrantParams{})
 }
 
 func (s *Session) ApplyGrantParams(params *GrantParams) {

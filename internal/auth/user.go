@@ -12,6 +12,7 @@ import (
 	"github.com/supatype/server/internal/auth/models"
 	"github.com/supatype/server/internal/auth/sms_provider"
 	"github.com/supatype/server/internal/auth/storage"
+	"github.com/supatype/server/internal/utilities"
 )
 
 // UserUpdateParams parameters for updating a user
@@ -82,6 +83,106 @@ func (a *API) UserGet(w http.ResponseWriter, r *http.Request) error {
 	return sendJSON(w, http.StatusOK, user)
 }
 
+// checkUserUpdateRules refuses a change that this account, or this sign-in to it, may not make.
+func (a *API) checkUserUpdateRules(user *models.User, session *models.Session, params *UserUpdateParams) error {
+	if params.AppData != nil && !isAdmin(user, a.config) {
+		return apierrors.NewForbiddenError(apierrors.ErrorCodeNotAdmin, "Updating app_metadata requires admin privileges")
+	}
+
+	newPassword := params.Password != nil && *params.Password != ""
+	newSignIn := newPassword ||
+		(params.Email != "" && user.GetEmail() != params.Email) ||
+		(params.Phone != "" && user.GetPhone() != params.Phone)
+
+	if newSignIn && user.HasMFAEnabled() && (session == nil || !session.IsAAL2()) {
+		return apierrors.NewHTTPError(http.StatusUnauthorized, apierrors.ErrorCodeInsufficientAAL, "AAL2 session is required to update email or password when MFA is enabled.")
+	}
+
+	if user.IsAnonymous && newPassword && params.Email == "" && params.Phone == "" {
+		return apierrors.NewUnprocessableEntityError(apierrors.ErrorCodeValidationFailed, "Updating password of an anonymous user without an email or phone is not allowed")
+	}
+
+	// TODO: Check if a user is SSO via rows in identities table, not via this flag.
+	if user.IsSSOUser && (newSignIn || params.Nonce != "") {
+		return apierrors.NewUnprocessableEntityError(apierrors.ErrorCodeUserSSOManaged, "Updating email, phone, password of a SSO account only possible via SSO")
+	}
+	return nil
+}
+
+// needsReauthentication reports whether a new password needs a reauthentication code: the project asks
+// for one unless the user signed in to this session recently.
+func (a *API) needsReauthentication(session *models.Session) bool {
+	return a.config.Security.UpdatePasswordRequireReauthentication &&
+		(session == nil || time.Now().After(session.CreatedAt.Add(24*time.Hour)))
+}
+
+// checkNewPassword compares a new password, and the current one where the project asks for it, with
+// the password user has.
+func (a *API) checkNewPassword(ctx context.Context, conn *storage.Connection, user *models.User, session *models.Session, params *UserUpdateParams) error {
+	if *params.Password == "" || !user.HasPassword() {
+		return nil
+	}
+	matches := func(password string) (bool, error) {
+		valid, _, err := user.Authenticate(ctx, conn, password, a.config.Security.DBEncryption.DecryptionKeys, false, "")
+		return valid, err
+	}
+
+	// user may be in a password reset flow, where they do not have a currentPassword
+	if a.config.Security.UpdatePasswordRequireCurrentPassword && (session == nil || !session.IsRecovery()) {
+		if params.CurrentPassword == nil || *params.CurrentPassword == "" {
+			return apierrors.NewBadRequestError(apierrors.ErrorCodeCurrentPasswordRequired, "Current password required when setting new password.")
+		}
+		if valid, err := matches(*params.CurrentPassword); err != nil {
+			return err
+		} else if !valid {
+			return apierrors.NewBadRequestError(apierrors.ErrorCodeCurrentPasswordMismatch, "Current password required when setting new password.")
+		}
+	}
+
+	if same, err := matches(*params.Password); err != nil {
+		return err
+	} else if same {
+		return apierrors.NewUnprocessableEntityError(apierrors.ErrorCodeSamePassword, "New password should be different from the old password.")
+	}
+	return nil
+}
+
+// holdUserForUpdate locks the user for the rest of the transaction and checks again, on the user and
+// the session as they are now, what was checked before it began. The slow checks of a password and a
+// code are repeated only when what they were compared with has changed.
+func (a *API) holdUserForUpdate(ctx context.Context, tx *storage.Connection, checked *models.User, session *models.Session, params *UserUpdateParams) (*models.User, error) {
+	if params.Password != nil {
+		if err := models.LockCodesInProgress(tx, checked.ID); err != nil {
+			return nil, apierrors.NewInternalServerError("Database error locking sign-in codes").WithInternalError(err)
+		}
+	}
+	lock := models.LockUserAgainstChange
+	if params.Phone != "" && a.config.Sms.Autoconfirm {
+		lock = models.LockUser // the phone number changes in this transaction
+	}
+	gone := apierrors.NewForbiddenError(apierrors.ErrorCodeUserNotFound, "User from sub claim in JWT does not exist")
+	user, err := holdActiveUser(tx, checked.ID, lock, gone)
+	if err != nil {
+		return nil, err
+	}
+	if session, err = readSessionAgain(tx, session); err != nil {
+		return nil, err
+	}
+	if err := a.checkUserUpdateRules(user, session, params); err != nil {
+		return nil, err
+	}
+	if params.Password == nil {
+		return user, nil
+	}
+	if a.needsReauthentication(session) && user.ReauthenticationToken != checked.ReauthenticationToken {
+		return nil, apierrors.NewUnprocessableEntityError(apierrors.ErrorCodeReauthenticationNotValid, InvalidNonceMessage)
+	}
+	if utilities.StringValue(user.EncryptedPassword) != utilities.StringValue(checked.EncryptedPassword) {
+		return user, a.checkNewPassword(ctx, tx, user, session, params)
+	}
+	return user, nil
+}
+
 // UserUpdate updates fields on a user
 func (a *API) UserUpdate(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
@@ -101,38 +202,8 @@ func (a *API) UserUpdate(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 
-	if params.AppData != nil && !isAdmin(user, config) {
-		if !isAdmin(user, config) {
-			return apierrors.NewForbiddenError(apierrors.ErrorCodeNotAdmin, "Updating app_metadata requires admin privileges")
-		}
-	}
-
-	if user.HasMFAEnabled() && !session.IsAAL2() {
-		if (params.Password != nil && *params.Password != "") || (params.Email != "" && user.GetEmail() != params.Email) || (params.Phone != "" && user.GetPhone() != params.Phone) {
-			return apierrors.NewHTTPError(http.StatusUnauthorized, apierrors.ErrorCodeInsufficientAAL, "AAL2 session is required to update email or password when MFA is enabled.")
-		}
-	}
-
-	if user.IsAnonymous {
-		if params.Password != nil && *params.Password != "" {
-			if params.Email == "" && params.Phone == "" {
-				return apierrors.NewUnprocessableEntityError(apierrors.ErrorCodeValidationFailed, "Updating password of an anonymous user without an email or phone is not allowed")
-			}
-		}
-	}
-
-	// TODO: Check if a user is SSO via rows in identities table, not via this flag.
-	if user.IsSSOUser {
-		updatingForbiddenFields := false
-
-		updatingForbiddenFields = updatingForbiddenFields || (params.Password != nil && *params.Password != "")
-		updatingForbiddenFields = updatingForbiddenFields || (params.Email != "" && params.Email != user.GetEmail())
-		updatingForbiddenFields = updatingForbiddenFields || (params.Phone != "" && params.Phone != user.GetPhone())
-		updatingForbiddenFields = updatingForbiddenFields || (params.Nonce != "")
-
-		if updatingForbiddenFields {
-			return apierrors.NewUnprocessableEntityError(apierrors.ErrorCodeUserSSOManaged, "Updating email, phone, password of a SSO account only possible via SSO")
-		}
+	if err := a.checkUserUpdateRules(user, session, params); err != nil {
+		return err
 	}
 
 	if params.Email != "" && user.GetEmail() != params.Email {
@@ -151,71 +222,32 @@ func (a *API) UserUpdate(w http.ResponseWriter, r *http.Request) error {
 		}
 	}
 
+	checked := *user
 	if params.Password != nil {
-		if config.Security.UpdatePasswordRequireReauthentication {
-			now := time.Now()
-			// we require reauthentication if the user hasn't signed in recently in the current session
-			if session == nil || now.After(session.CreatedAt.Add(24*time.Hour)) {
-				if len(params.Nonce) == 0 {
-					return apierrors.NewBadRequestError(apierrors.ErrorCodeReauthenticationNeeded, "Password update requires reauthentication")
-				}
-				if err := a.verifyReauthentication(params.Nonce, db, config, user); err != nil {
-					return err
-				}
+		if a.needsReauthentication(session) {
+			if len(params.Nonce) == 0 {
+				return apierrors.NewBadRequestError(apierrors.ErrorCodeReauthenticationNeeded, "Password update requires reauthentication")
+			}
+			if err := a.verifyReauthentication(params.Nonce, config, user); err != nil {
+				return err
 			}
 		}
-
-		password := *params.Password
-		if password != "" {
-			isSamePassword := false
-
-			if user.HasPassword() {
-				// current password required when updating password
-				if config.Security.UpdatePasswordRequireCurrentPassword {
-					// user may be in a password reset flow, where they do not have a currentPassword
-					isRecoverySession := false
-					for _, claim := range session.AMRClaims {
-						// password recovery flows can be via otp or a magic link, check if the current session
-						// was created with one of those
-						if claim.GetAuthenticationMethod() == "otp" || claim.GetAuthenticationMethod() == "magiclink" {
-							isRecoverySession = true
-							break
-						}
-					}
-					if !isRecoverySession {
-						if params.CurrentPassword == nil || *params.CurrentPassword == "" {
-							return apierrors.NewBadRequestError(apierrors.ErrorCodeCurrentPasswordRequired, "Current password required when setting new password.")
-						}
-						isCurrentPasswordCorrect, _, err := user.Authenticate(ctx, db, *params.CurrentPassword, config.Security.DBEncryption.DecryptionKeys, false, "")
-						if err != nil {
-							return err
-						}
-						if !isCurrentPasswordCorrect {
-							return apierrors.NewBadRequestError(apierrors.ErrorCodeCurrentPasswordMismatch, "Current password required when setting new password.")
-						}
-					}
-				}
-				auth, _, err := user.Authenticate(ctx, db, password, config.Security.DBEncryption.DecryptionKeys, false, "")
-				if err != nil {
-					return err
-				}
-
-				isSamePassword = auth
-			}
-
-			if isSamePassword {
-				return apierrors.NewUnprocessableEntityError(apierrors.ErrorCodeSamePassword, "New password should be different from the old password.")
-			}
+		if err := a.checkNewPassword(ctx, db, user, session, params); err != nil {
+			return err
 		}
-
-		if err := user.SetPassword(ctx, password, config.Security.DBEncryption.Encrypt, config.Security.DBEncryption.EncryptionKeyID, config.Security.DBEncryption.EncryptionKey); err != nil {
+		if err := user.SetPassword(ctx, *params.Password, config.Security.DBEncryption.Encrypt, config.Security.DBEncryption.EncryptionKeyID, config.Security.DBEncryption.EncryptionKey); err != nil {
 			return err
 		}
 	}
+	newPassword := user.EncryptedPassword
 
 	err := db.Transaction(func(tx *storage.Connection) error {
 		var terr error
+		if user, terr = a.holdUserForUpdate(ctx, tx, &checked, session, params); terr != nil {
+			return terr
+		}
 		if params.Password != nil {
+			user.EncryptedPassword = newPassword
 			var sessionID *uuid.UUID
 			if session != nil {
 				sessionID = &session.ID

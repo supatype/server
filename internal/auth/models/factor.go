@@ -60,6 +60,12 @@ const (
 	TokenExchange
 )
 
+// IsRecovery reports whether signing in this way proves control of the account's email or phone, as
+// a password reset does.
+func (authMethod AuthenticationMethod) IsRecovery() bool {
+	return authMethod == OTP || authMethod == MagicLink || authMethod == Recovery
+}
+
 func (authMethod AuthenticationMethod) String() string {
 	switch authMethod {
 	case OAuth:
@@ -129,7 +135,7 @@ func ParseAuthenticationMethod(authMethod string) (AuthenticationMethod, error) 
 		return EmailChange, nil
 	case "token_refresh":
 		return TokenRefresh, nil
-	case "mfa/sms":
+	case "mfa/phone":
 		return MFAPhone, nil
 	case "mfa/webauthn":
 		return MFAWebAuthn, nil
@@ -335,6 +341,16 @@ func FindFactorByFactorID(conn *storage.Connection, factorID uuid.UUID) (*Factor
 	return &factor, nil
 }
 
+// LockFactor takes the factor's row lock for the rest of the transaction, then reads it. The caller
+// holds the user's lock already: whatever raises a session with a factor, or removes one, takes the
+// user, the factor and the challenge in that order.
+func LockFactor(tx *storage.Connection, id uuid.UUID) (*Factor, error) {
+	if err := lockRow(tx, Factor{}.TableName(), id, "FOR UPDATE"); err != nil {
+		return nil, errors.Wrap(err, "error locking factor")
+	}
+	return FindFactorByFactorID(tx, id)
+}
+
 func DeleteUnverifiedFactors(tx *storage.Connection, user *User, factorType string) error {
 	if err := tx.RawQuery("DELETE FROM "+(&pop.Model{Value: Factor{}}).TableName()+" WHERE user_id = ? and status = ? and factor_type = ?", user.ID, FactorStateUnverified.String(), factorType).Exec(); err != nil {
 		return err
@@ -359,13 +375,11 @@ func (f *Factor) WriteChallengeToDatabase(tx *storage.Connection, challenge *Cha
 	}
 	now := time.Now()
 	f.LastChallengedAt = &now
-	if terr := tx.Create(challenge); terr != nil {
-		return terr
-	}
+	// The factor first: storing a challenge shares its row, and two that share it could not both update it.
 	if err := tx.UpdateOnly(f, "last_challenged_at"); err != nil {
 		return err
 	}
-	return nil
+	return tx.Create(challenge)
 }
 
 func (f *Factor) CreatePhoneChallenge(ipAddress string, otpCode string, encrypt bool, encryptionKeyID, encryptionKey string) (*Challenge, error) {
@@ -393,17 +407,42 @@ func (f *Factor) UpdateStatus(tx *storage.Connection, state FactorState) error {
 	return tx.UpdateOnly(f, "status", "updated_at")
 }
 
+// amrMethod is the method a session's AMR rows record for this factor's type.
+func (f *Factor) amrMethod() (AuthenticationMethod, error) {
+	switch f.FactorType {
+	case TOTP:
+		return TOTPSignIn, nil
+	case Phone:
+		return MFAPhone, nil
+	case WebAuthn:
+		return MFAWebAuthn, nil
+	}
+	return 0, fmt.Errorf("no authentication method for factor type %q", f.FactorType)
+}
+
+// DowngradeSessionsToAAL1 lowers the user's sessions when this factor is removed. A session stays at
+// AAL2 only while the factor it names, the last to raise it, is another verified one. An AMR row says
+// which type of factor was used and not which factor, so without that one none of them can hold the
+// session up, and all its AAL2 rows go. The caller holds the user's lock.
 func (f *Factor) DowngradeSessionsToAAL1(tx *storage.Connection) error {
-	sessions, err := FindSessionsByFactorID(tx, f.ID)
+	method, err := f.amrMethod()
 	if err != nil {
 		return err
 	}
-	for _, session := range sessions {
-		if err := tx.RawQuery("DELETE FROM "+(&pop.Model{Value: AMRClaim{}}).TableName()+" WHERE session_id = ? AND authentication_method = ?", session.ID, f.FactorType).Exec(); err != nil {
-			return err
-		}
+	sessions, factors := (&pop.Model{Value: Session{}}).TableName(), (&pop.Model{Value: Factor{}}).TableName()
+	claims := (&pop.Model{Value: AMRClaim{}}).TableName()
+	standing := "f.id = s.factor_id AND f.id <> ? AND f.status = ?"
+
+	// A session another type of factor holds up loses only this factor's own row.
+	query := "DELETE FROM " + claims + " AS c USING " + sessions + " AS s LEFT JOIN " + factors + " AS f ON " + standing +
+		" WHERE c.session_id = s.id AND s.user_id = ? AND c.authentication_method IN (?)" +
+		" AND (f.id IS NULL OR (c.authentication_method = ? AND f.factor_type <> ?))"
+	if err := tx.RawQuery(query, f.ID, FactorStateVerified.String(), f.UserID, aal2Methods, method.String(), f.FactorType).Exec(); err != nil {
+		return err
 	}
-	return updateFactorAssociatedSessions(tx, f.UserID, f.ID, AAL1.String())
+	query = "UPDATE " + sessions + " AS s SET aal = ?, factor_id = NULL WHERE s.user_id = ? AND (s.factor_id IS NOT NULL OR s.aal > ?)" +
+		" AND NOT EXISTS (SELECT 1 FROM " + factors + " AS f WHERE " + standing + ")"
+	return tx.RawQuery(query, AAL1.String(), f.UserID, AAL1.String(), f.ID, FactorStateVerified.String()).Exec()
 }
 
 func (f *Factor) IsVerified() bool {

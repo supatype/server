@@ -239,7 +239,7 @@ func (ts *UserTestSuite) TestRemoveUnconfirmedIdentities() {
 
 	require.False(ts.T(), user.IsConfirmed(), "user's email must not be confirmed")
 
-	require.NoError(ts.T(), user.RemoveUnconfirmedIdentities(ts.db, idTwitter))
+	require.NoError(ts.T(), user.RemoveUnconfirmedIdentities(ts.db, idTwitter, idTwitter.IdentityData))
 
 	// reload the user to check that identities are deleted from the db too
 	require.NoError(ts.T(), ts.db.Load(user))
@@ -329,14 +329,14 @@ func (ts *UserTestSuite) TestUpdateUserEmailSuccess() {
 	require.NoError(ts.T(), ts.db.Create(secondaryIdentity))
 
 	// UpdateUserEmail should not do anything and the user's email should still use the primaryIdentity
-	require.NoError(ts.T(), userA.UpdateUserEmailFromIdentities(ts.db))
+	require.NoError(ts.T(), userA.UpdateUserEmailFromIdentities(ts.db, false))
 	require.Equal(ts.T(), primaryIdentity.GetEmail(), userA.GetEmail())
 
 	// remove primary identity
 	require.NoError(ts.T(), ts.db.Destroy(primaryIdentity))
 
 	// UpdateUserEmail should update the user to use the secondary identity's email
-	require.NoError(ts.T(), userA.UpdateUserEmailFromIdentities(ts.db))
+	require.NoError(ts.T(), userA.UpdateUserEmailFromIdentities(ts.db, false))
 	require.Equal(ts.T(), secondaryIdentity.GetEmail(), userA.GetEmail())
 }
 
@@ -368,7 +368,7 @@ func (ts *UserTestSuite) TestUpdateUserEmailFailure() {
 
 	// UpdateUserEmail should fail with the email unique constraint violation error
 	//  since userB is using the secondary identity's email
-	require.ErrorIs(ts.T(), userA.UpdateUserEmailFromIdentities(ts.db), UserEmailUniqueConflictError{})
+	require.ErrorIs(ts.T(), userA.UpdateUserEmailFromIdentities(ts.db, false), UserEmailUniqueConflictError{})
 	require.Equal(ts.T(), primaryIdentity.GetEmail(), userA.GetEmail())
 }
 

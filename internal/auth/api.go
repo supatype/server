@@ -294,18 +294,20 @@ func NewAPIWithVersion(globalConfig *conf.GlobalConfiguration, db *storage.Conne
 			r.Get("/", api.Reauthenticate)
 		})
 
-		r.With(api.requireAuthentication).Route("/user", func(r *router) {
-			r.Get("/", api.UserGet)
-			r.With(api.limitHandler(api.limiterOpts.User)).Put("/", api.UserUpdate)
+		// Authentication is set per route here: an OAuth client may read the user but not change
+		// anything, so every route below but the read takes requireAuthentication.
+		r.Route("/user", func(r *router) {
+			r.With(api.requireAuthenticationAllowOAuthClient).Get("/", api.UserGet)
+			r.With(api.requireAuthentication).With(api.limitHandler(api.limiterOpts.User)).Put("/", api.UserUpdate)
 
-			r.Route("/identities", func(r *router) {
+			r.With(api.requireAuthentication).Route("/identities", func(r *router) {
 				r.Use(api.requireManualLinkingEnabled)
 				r.Get("/authorize", api.LinkIdentity)
 				r.Delete("/{identity_id}", api.DeleteIdentity)
 			})
 
 			// Per-user API keys for the app MCP. Anonymous users do not get long lived keys.
-			r.Route("/mcp-keys", func(r *router) {
+			r.With(api.requireAuthentication).Route("/mcp-keys", func(r *router) {
 				r.Get("/", api.MCPKeysList)
 				r.With(api.requireNotAnonymous).With(api.limitHandler(api.limiterOpts.User)).Post("/", api.MCPKeyCreate)
 				r.Delete("/{id}", api.MCPKeyRevoke)
@@ -313,7 +315,7 @@ func NewAPIWithVersion(globalConfig *conf.GlobalConfiguration, db *storage.Conne
 
 			// OAuth grant management endpoints (only if OAuth server is enabled)
 			if globalConfig.OAuthServer.Enabled {
-				r.Route("/oauth/grants", func(r *router) {
+				r.With(api.requireAuthentication).Route("/oauth/grants", func(r *router) {
 					r.Get("/", api.oauthServer.UserListOAuthGrants)
 					r.Delete("/", api.oauthServer.UserRevokeOAuthGrant)
 				})
@@ -475,7 +477,7 @@ func NewAPIWithVersion(globalConfig *conf.GlobalConfiguration, db *storage.Conne
 				r.With(api.requireOAuthClientAuth).Post("/token", api.oauthServer.OAuthToken)
 
 				// OIDC UserInfo endpoint (requires user authentication via Bearer token)
-				r.With(api.requireAuthentication).Get("/userinfo", api.oauthServer.OAuthUserInfo)
+				r.With(api.requireAuthenticationAllowOAuthClient).Get("/userinfo", api.oauthServer.OAuthUserInfo)
 
 				// OAuth 2.1 Authorization endpoints
 				// `/authorize` to initiate OAuth2 authorization code flow where Supatype Auth is the OAuth2 provider

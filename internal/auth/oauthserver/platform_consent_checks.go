@@ -57,10 +57,9 @@ func authorizationNotFound() *apierrors.HTTPError {
 	return apierrors.NewNotFoundError(apierrors.ErrorCodeOAuthAuthorizationNotFound, "authorization not found")
 }
 
-// checkPlatformAuthorization decides whether auth may still be answered for userID: it exists, has
-// not expired, is still pending (so a denial is final and an approval single use), and is not
-// already bound to somebody else.
-func checkPlatformAuthorization(auth *models.OAuthServerAuthorization, userID uuid.UUID, now time.Time) error {
+// checkPending decides whether auth may still be answered: it exists, has not expired and is still
+// pending, so a denial is final and an approval single use.
+func checkPending(auth *models.OAuthServerAuthorization, now time.Time) error {
 	if auth == nil {
 		return authorizationNotFound()
 	}
@@ -71,6 +70,15 @@ func checkPlatformAuthorization(auth *models.OAuthServerAuthorization, userID uu
 	}
 	if auth.Status != models.OAuthServerAuthorizationPending {
 		return apierrors.NewBadRequestError(apierrors.ErrorCodeValidationFailed, "authorization request is no longer pending")
+	}
+	return nil
+}
+
+// checkPlatformAuthorization decides whether auth may still be answered for userID: it is pending and
+// is not already bound to somebody else.
+func checkPlatformAuthorization(auth *models.OAuthServerAuthorization, userID uuid.UUID, now time.Time) error {
+	if err := checkPending(auth, now); err != nil {
+		return err
 	}
 	if auth.UserID != nil && *auth.UserID != userID {
 		return authorizationNotFound()

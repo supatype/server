@@ -5,11 +5,13 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/fatih/structs"
+	"github.com/gofrs/uuid"
 	"github.com/sethvargo/go-password/password"
 	"github.com/sirupsen/logrus"
 	"github.com/supatype/server/internal/auth/apierrors"
@@ -148,6 +150,18 @@ func (a *API) verifyGet(w http.ResponseWriter, r *http.Request, params *VerifyPa
 		if terr != nil {
 			return terr
 		}
+		if terr = lockCodesBeforeUser(tx, user); terr != nil {
+			return terr
+		}
+		var flowState *models.FlowState
+		if isPKCEFlow(flowType) {
+			if flowState, terr = lockFlowStateOf(tx, user, authenticationMethod); terr != nil {
+				return terr
+			}
+		}
+		if user, terr = claimOneTimeToken(tx, user, params.TokenHash, true, models.LockUserAgainstChange); terr != nil {
+			return terr
+		}
 		switch params.Type {
 		case mail.SignupVerification, mail.InviteVerification:
 			user, terr = a.signupVerify(r, ctx, tx, user)
@@ -177,7 +191,7 @@ func (a *API) verifyGet(w http.ResponseWriter, r *http.Request, params *VerifyPa
 
 		// Reload user model from db.
 		// This is important for refreshing the data in any generated columns like IsAnonymous.
-		if terr := tx.Reload(user); err != nil {
+		if terr := tx.Reload(user); terr != nil {
 			return terr
 		}
 
@@ -188,7 +202,7 @@ func (a *API) verifyGet(w http.ResponseWriter, r *http.Request, params *VerifyPa
 			}
 
 		} else if isPKCEFlow(flowType) {
-			if authCode, terr = issueAuthCode(tx, user, authenticationMethod); terr != nil {
+			if authCode, terr = issueAuthCode(tx, flowState); terr != nil {
 				return apierrors.NewBadRequestError(apierrors.ErrorCodeFlowStateNotFound, "No associated flow state found. %s", terr)
 			}
 		}
@@ -197,11 +211,12 @@ func (a *API) verifyGet(w http.ResponseWriter, r *http.Request, params *VerifyPa
 
 	if err != nil {
 		var herr *HTTPError
-		if errors.As(err, &herr) {
-			rurl, err = a.prepErrorRedirectURL(herr, r, params.RedirectTo, flowType)
-			if err != nil {
-				return err
-			}
+		if !errors.As(err, &herr) {
+			return err
+		}
+		rurl, err = a.prepErrorRedirectURL(herr, r, params.RedirectTo, flowType)
+		if err != nil {
+			return err
 		}
 	}
 	if rurl != "" {
@@ -249,6 +264,12 @@ func (a *API) verifyPost(w http.ResponseWriter, r *http.Request, params *VerifyP
 			user, terr = a.verifyUserAndToken(tx, params, aud)
 		}
 		if terr != nil {
+			return terr
+		}
+		if terr = lockCodesBeforeUser(tx, user); terr != nil {
+			return terr
+		}
+		if user, terr = claimOneTimeToken(tx, user, params.TokenHash, isUsingTokenHash(params), lockForVerification(params.Type)); terr != nil {
 			return terr
 		}
 
@@ -313,6 +334,14 @@ func (a *API) verifyPost(w http.ResponseWriter, r *http.Request, params *VerifyP
 func (a *API) signupVerify(r *http.Request, ctx context.Context, conn *storage.Connection, user *models.User) (*models.User, error) {
 	config := a.config
 
+	// An email identity means the link was sent for a sign-up or a sign-in code.
+	// Without one it is the link the provider's own sign-in or linking sent.
+	if slices.ContainsFunc(user.Identities, func(i models.Identity) bool { return i.Provider == EmailProvider }) {
+		if err := a.keepOnlyEmail(r, conn, user); err != nil {
+			return nil, apierrors.NewInternalServerError("Database error updating user").WithInternalError(err)
+		}
+	}
+
 	shouldUpdatePassword := false
 	if !user.HasPassword() && user.InvitedAt != nil {
 		// sign them up with temporary password, and require application
@@ -347,24 +376,29 @@ func (a *API) signupVerify(r *http.Request, ctx context.Context, conn *storage.C
 			return apierrors.NewInternalServerError("Error confirming user").WithInternalError(terr)
 		}
 
-		for _, identity := range user.Identities {
-			if identity.Email == "" || user.Email == "" || identity.Email != user.Email {
-				continue
-			}
-
-			if terr = identity.UpdateIdentityData(tx, map[string]interface{}{
-				"email_verified": true,
-			}); terr != nil {
-				return apierrors.NewInternalServerError("Error setting email_verified to true on identity").WithInternalError(terr)
-			}
-		}
-
-		return nil
+		return markEmailVerified(tx, user)
 	})
 	if err != nil {
 		return nil, err
 	}
 	return user, nil
+}
+
+// markEmailVerified records on the user's identities that the address which has
+// just been confirmed is verified.
+func markEmailVerified(tx *storage.Connection, user *models.User) error {
+	for _, identity := range user.Identities {
+		if identity.Email == "" || user.Email == "" || identity.Email != user.Email {
+			continue
+		}
+
+		if err := identity.UpdateIdentityData(tx, map[string]interface{}{
+			"email_verified": true,
+		}); err != nil {
+			return apierrors.NewInternalServerError("Error setting email_verified to true on identity").WithInternalError(err)
+		}
+	}
+	return nil
 }
 
 func (a *API) recoverVerify(r *http.Request, conn *storage.Connection, user *models.User) (*models.User, error) {
@@ -382,7 +416,17 @@ func (a *API) recoverVerify(r *http.Request, conn *storage.Connection, user *mod
 				return terr
 			}
 
+			if terr = a.discardPendingPassword(r, tx, user.ID); terr != nil {
+				return terr
+			}
+			if terr = a.keepOnlyEmail(r, tx, user); terr != nil {
+				return terr
+			}
+
 			if terr = user.Confirm(tx); terr != nil {
+				return terr
+			}
+			if terr = markEmailVerified(tx, user); terr != nil {
 				return terr
 			}
 		} else {
@@ -561,16 +605,18 @@ func (a *API) emailChangeVerify(r *http.Request, conn *storage.Connection, param
 
 			user.EmailChangeConfirmStatus = singleConfirmation
 
-			if params.Token == user.EmailChangeTokenCurrent || params.TokenHash == user.EmailChangeTokenCurrent || (currentOTT != nil && params.TokenHash == currentOTT.TokenHash) {
+			if params.Token == user.EmailChangeTokenCurrent || isSameToken(params.TokenHash, user.EmailChangeTokenCurrent) || (currentOTT != nil && params.TokenHash == currentOTT.TokenHash) {
 				user.EmailChangeTokenCurrent = ""
 				if terr := models.ClearOneTimeTokenForUser(tx, user.ID, models.EmailChangeTokenCurrent); terr != nil {
 					return terr
 				}
-			} else if params.Token == user.EmailChangeTokenNew || params.TokenHash == user.EmailChangeTokenNew || (newOTT != nil && params.TokenHash == newOTT.TokenHash) {
+			} else if params.Token == user.EmailChangeTokenNew || isSameToken(params.TokenHash, user.EmailChangeTokenNew) || (newOTT != nil && params.TokenHash == newOTT.TokenHash) {
 				user.EmailChangeTokenNew = ""
 				if terr := models.ClearOneTimeTokenForUser(tx, user.ID, models.EmailChangeTokenNew); terr != nil {
 					return terr
 				}
+			} else {
+				return tokenExpiredError()
 			}
 			if terr := tx.UpdateOnly(user, "email_change_confirm_status", "email_change_token_current", "email_change_token_new"); terr != nil {
 				return terr
@@ -780,12 +826,81 @@ func (a *API) verifyUserAndToken(conn *storage.Connection, params *VerifyParams,
 	return user, nil
 }
 
+// userLock is models.LockUser or models.LockUserAgainstChange.
+type userLock func(tx *storage.Connection, id uuid.UUID) (*models.User, error)
+
+// lockForVerification is the user lock that finishing a verification of this type needs.
+func lockForVerification(verificationType string) userLock {
+	if verificationType == phoneChangeVerification {
+		return models.LockUser
+	}
+	return models.LockUserAgainstChange
+}
+
+// lockCodesBeforeUser goes before claimOneTimeToken in a verification. Proving the email of an account
+// that nobody had confirmed ends the codes given out for it, and those are locked before the user.
+func lockCodesBeforeUser(tx *storage.Connection, user *models.User) error {
+	if err := models.LockCodesInProgress(tx, user.ID); err != nil {
+		return apierrors.NewInternalServerError("Database error locking sign-in codes").WithInternalError(err)
+	}
+	return nil
+}
+
+// claimOneTimeToken locks the user's row for the rest of the transaction and refuses a token that
+// another request used while this one was checking it. It answers with the user as they are now.
+// byHash says the user was found by the token itself.
+func claimOneTimeToken(tx *storage.Connection, checked *models.User, tokenHash string, byHash bool, lock userLock) (*models.User, error) {
+	user, err := lock(tx, checked.ID)
+	if models.IsNotFoundError(err) {
+		return nil, tokenExpiredError()
+	} else if err != nil {
+		return nil, apierrors.NewInternalServerError("Database error locking user").WithInternalError(err)
+	}
+	unused := stillHoldsToken(checked, user, tokenHash)
+	if byHash {
+		if unused, err = models.HasOneTimeToken(tx, user.ID, tokenHash); err != nil {
+			return nil, apierrors.NewInternalServerError("Database error finding token").WithInternalError(err)
+		}
+	}
+	if !unused {
+		return nil, tokenExpiredError()
+	}
+	return user, nil
+}
+
+func tokenExpiredError() *HTTPError {
+	return apierrors.NewForbiddenError(apierrors.ErrorCodeOTPExpired, "Token has expired or is invalid").WithInternalMessage("token is no longer on the user")
+}
+
+// stillHoldsToken reports whether the token that matched checked is on now too. A code the text
+// provider holds, and a configured test code, are on neither: those answer for a phone number, which
+// must still be the one that was checked.
+func stillHoldsToken(checked, now *models.User, tokenHash string) bool {
+	current := oneTimeTokens(now)
+	for i, token := range oneTimeTokens(checked) {
+		if isSameToken(tokenHash, token) {
+			return current[i] == token
+		}
+	}
+	return now.Phone == checked.Phone && now.PhoneChange == checked.PhoneChange
+}
+
+// oneTimeTokens is every token the verify endpoint accepts for user.
+func oneTimeTokens(user *models.User) [5]string {
+	return [5]string{user.ConfirmationToken, user.RecoveryToken, user.EmailChangeTokenCurrent, user.EmailChangeTokenNew, user.PhoneChangeToken}
+}
+
+// isSameToken reports whether actual is the stored token, with or without the PKCE prefix.
+func isSameToken(actual, stored string) bool {
+	return stored != "" && (actual == stored || PKCEPrefix+actual == stored)
+}
+
 // isOtpValid checks the actual otp sent against the expected otp and ensures that it's within the valid window
 func isOtpValid(actual, expected string, sentAt *time.Time, otpExp uint) bool {
 	if expected == "" || sentAt == nil {
 		return false
 	}
-	return !isOtpExpired(sentAt, otpExp) && ((actual == expected) || ("pkce_"+actual == expected))
+	return !isOtpExpired(sentAt, otpExp) && isSameToken(actual, expected)
 }
 
 func isOtpExpired(sentAt *time.Time, otpExp uint) bool {

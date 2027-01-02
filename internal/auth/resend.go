@@ -103,8 +103,9 @@ func (a *API) Resend(w http.ResponseWriter, r *http.Request) error {
 
 	switch params.Type {
 	case mail.SignupVerification:
-		if user.IsConfirmed() {
-			// if the user's email is confirmed already, we don't need to send a confirmation email again
+		if user.IsConfirmed() || a.isUsedUnconfirmed(user) {
+			// if the user's email is confirmed already, we don't need to send a confirmation email again.
+			// The link would confirm an account in use with its provider: signing in there sends it.
 			return sendJSON(w, http.StatusOK, map[string]string{})
 		}
 	case smsVerification:

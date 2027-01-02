@@ -119,7 +119,7 @@ func (o *Dispatcher) runHTTPHook(
 	// the context below, and could never be the one to fire: the context's
 	// deadline is absolute from here, while the client's timer restarts on each
 	// attempt, so the context is always the closer of the two. It mattered only
-	// as a second thing to keep in step, and the two classify differently —
+	// as a second thing to keep in step, and the two classify differently:
 	// only the context's expiry satisfies errors.Is(err,
 	// context.DeadlineExceeded), which is what the timeout branch below tests
 	// for. The context bounds the body read as well, so nothing is given up.
@@ -136,7 +136,7 @@ func (o *Dispatcher) runHTTPHook(
 	requestURL := hookConfig.URI
 	hookLog := log.WithFields(logrus.Fields{
 		"component": "auth_hook",
-		"url":       requestURL,
+		"url":       hookConfig.LogURI(),
 	})
 
 	inputPayload, err := json.Marshal(input)
@@ -183,7 +183,7 @@ func (o *Dispatcher) runHTTPHook(
 		} else if err != nil {
 			if terr, ok := err.(net.Error); ok && terr.Timeout() || i < o.hookRetries-1 {
 				hookLog.Errorf(
-					"Request timed out for attempt %d with err %s", i, err)
+					"Request timed out for attempt %d with err %s", i, withoutAddress(err))
 				select {
 				case <-ctx.Done():
 					return nil, apierrors.NewUnprocessableEntityError(
@@ -271,6 +271,16 @@ func (o *Dispatcher) runHTTPHook(
 	// Previously this returned nil, nil when retryAfterHeader was present
 	return nil, apierrors.NewInternalServerError(
 		"Service currently unavailable due to hook")
+}
+
+// withoutAddress is the cause of a failed request. The client's own error repeats the whole address,
+// which the log entry names without its secrets.
+func withoutAddress(err error) error {
+	var failed *url.Error
+	if errors.As(err, &failed) {
+		return failed.Err
+	}
+	return err
 }
 
 // testTransportOverride is set only by AllowDefaultTransportForTest so tests in

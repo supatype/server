@@ -50,9 +50,18 @@ func (a *API) DeleteIdentity(w http.ResponseWriter, r *http.Request) error {
 	if identityToBeDeleted == nil {
 		return apierrors.NewUnprocessableEntityError(apierrors.ErrorCodeIdentityNotFound, "Identity doesn't exist")
 	}
+	// It stands for a sign-up that waits for its confirmation, which may be another person's.
+	if identityToBeDeleted.Provider == EmailProvider && !user.HasConfirmedContact() {
+		return apierrors.NewUnprocessableEntityError(apierrors.ErrorCodeEmailNotConfirmed, "Confirm the email before unlinking it")
+	}
 
 	provider := identityToBeDeleted.Provider
+	// a notice of the unlink goes where the account was reached before it
+	previousEmail := user.GetEmail()
 	err = db.Transaction(func(tx *storage.Connection) error {
+		if terr := models.LockFlowStatesInProgress(tx, user.ID); terr != nil {
+			return apierrors.NewInternalServerError("Database error locking flow states").WithInternalError(terr)
+		}
 		if terr := models.NewAuditLogEntry(config.AuditLog, r, tx, user, models.IdentityUnlinkAction, "", map[string]interface{}{
 			"identity_id": identityToBeDeleted.ID,
 			"provider":    identityToBeDeleted.Provider,
@@ -73,8 +82,11 @@ func (a *API) DeleteIdentity(w http.ResponseWriter, r *http.Request) error {
 			if terr := tx.UpdateOnly(user, "phone_confirmed_at"); terr != nil {
 				return apierrors.NewInternalServerError("Database error updating user phone").WithInternalError(terr)
 			}
+			if terr := user.ClearPendingTokens(tx); terr != nil {
+				return apierrors.NewInternalServerError("Database error clearing pending tokens").WithInternalError(terr)
+			}
 		default:
-			if terr := user.UpdateUserEmailFromIdentities(tx); terr != nil {
+			if terr := user.UpdateUserEmailFromIdentities(tx, config.Mailer.Autoconfirm); terr != nil {
 				if models.IsUniqueConstraintViolatedError(terr) {
 					return apierrors.NewUnprocessableEntityError(apierrors.ErrorCodeEmailConflictIdentityNotDeletable, "Unable to unlink identity due to email conflict").WithInternalError(terr)
 				}
@@ -91,8 +103,12 @@ func (a *API) DeleteIdentity(w http.ResponseWriter, r *http.Request) error {
 	}
 
 	// Send identity unlinked notification email if enabled and user has an email
-	if config.Mailer.Notifications.IdentityUnlinkedEnabled && user.GetEmail() != "" {
-		if err := a.sendIdentityUnlinkedNotification(r, db, user, provider); err != nil {
+	recipient := *user
+	if previousEmail != "" {
+		recipient.Email = storage.NullString(previousEmail)
+	}
+	if config.Mailer.Notifications.IdentityUnlinkedEnabled && recipient.GetEmail() != "" {
+		if err := a.sendIdentityUnlinkedNotification(r, db, &recipient, provider); err != nil {
 			// Log the error but don't fail the unlinking
 			logrus.WithError(err).Warn("Unable to send identity unlinked notification email")
 		}
@@ -104,6 +120,9 @@ func (a *API) DeleteIdentity(w http.ResponseWriter, r *http.Request) error {
 func (a *API) LinkIdentity(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
 	user := getUser(ctx)
+	if err := checkIdentityLinkAAL(user, getSession(ctx)); err != nil {
+		return err
+	}
 	rurl, err := a.GetExternalProviderRedirectURL(w, r, user)
 	if err != nil {
 		return err
@@ -118,8 +137,23 @@ func (a *API) LinkIdentity(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
+// checkIdentityLinkAAL applies checkNewSignInAAL to linking an identity, which is a way to sign in.
+func checkIdentityLinkAAL(user *models.User, session *models.Session) error {
+	return checkNewSignInAAL(user.HighestPossibleAAL(), session, "link an identity")
+}
+
+// linkIdentityToUser links the identity to the target user in ctx, who is locked and read again: they
+// were loaded when the request began, and a link can have been started long before that. So is the
+// session in ctx, for a request that came with one.
 func (a *API) linkIdentityToUser(r *http.Request, ctx context.Context, tx *storage.Connection, userData *provider.UserProvidedData, providerType string) (*models.User, error) {
-	targetUser := getTargetUser(ctx)
+	gone := apierrors.NewUnprocessableEntityError(apierrors.ErrorCodeUserNotFound, "Linking target user not found")
+	targetUser, err := holdActiveUser(tx, getTargetUser(ctx).ID, models.LockUserAgainstChange, gone)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := readSessionAgain(tx, getSession(ctx)); err != nil {
+		return nil, err
+	}
 	identity, terr := models.FindIdentityByIdAndProvider(tx, userData.Metadata.Subject, providerType)
 	if terr != nil {
 		if !models.IsNotFoundError(terr) {
@@ -137,7 +171,7 @@ func (a *API) linkIdentityToUser(r *http.Request, ctx context.Context, tx *stora
 	}
 
 	if targetUser.GetEmail() == "" {
-		if terr := targetUser.UpdateUserEmailFromIdentities(tx); terr != nil {
+		if terr := targetUser.UpdateUserEmailFromIdentities(tx, a.config.Mailer.Autoconfirm); terr != nil {
 			if models.IsUniqueConstraintViolatedError(terr) {
 				return nil, apierrors.NewBadRequestError(apierrors.ErrorCodeEmailExists, DuplicateEmailMsg)
 			}

@@ -165,6 +165,9 @@ func (a *API) adminGenerateLink(w http.ResponseWriter, r *http.Request) error {
 				if user.IsConfirmed() {
 					return apierrors.NewUnprocessableEntityError(apierrors.ErrorCodeEmailExists, DuplicateEmailMsg)
 				}
+				if terr = a.discardPendingPassword(r, tx, user.ID); terr != nil {
+					return terr
+				}
 			} else {
 				createdUser = true
 				user, terr = a.signupNewUser(tx, inviteUser)

@@ -66,8 +66,8 @@ func (a *API) Reauthenticate(w http.ResponseWriter, r *http.Request) error {
 	return sendJSON(w, http.StatusOK, ret)
 }
 
-// verifyReauthentication checks if the nonce provided is valid
-func (a *API) verifyReauthentication(nonce string, tx *storage.Connection, config *conf.GlobalConfiguration, user *models.User) error {
+// verifyReauthentication checks if the nonce provided is valid. Storing the new password uses it up.
+func (a *API) verifyReauthentication(nonce string, config *conf.GlobalConfiguration, user *models.User) error {
 	if user.ReauthenticationToken == "" || user.ReauthenticationSentAt == nil {
 		return apierrors.NewUnprocessableEntityError(apierrors.ErrorCodeReauthenticationNotValid, InvalidNonceMessage)
 	}
@@ -91,9 +91,6 @@ func (a *API) verifyReauthentication(nonce string, tx *storage.Connection, confi
 	}
 	if !isValid {
 		return apierrors.NewUnprocessableEntityError(apierrors.ErrorCodeReauthenticationNotValid, InvalidNonceMessage)
-	}
-	if err := user.ConfirmReauthentication(tx); err != nil {
-		return apierrors.NewInternalServerError("Error during reauthentication").WithInternalError(err)
 	}
 	return nil
 }

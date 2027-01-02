@@ -161,7 +161,7 @@ func (ts *InviteTestSuite) TestInviteAfterSignupShouldNotReturnSensitiveFields()
 	require.NoError(ts.T(), json.NewEncoder(&buffer).Encode(map[string]interface{}{
 		"email": "test@example.com",
 		"data": map[string]interface{}{
-			"a": 1,
+			"from_invite": 1,
 		},
 	}))
 
@@ -197,9 +197,11 @@ func (ts *InviteTestSuite) TestInviteAfterSignupShouldNotReturnSensitiveFields()
 
 	data := models.User{}
 	require.NoError(ts.T(), json.NewDecoder(x.Body).Decode(&data))
-	// Sensitive fields
+	// Nothing of the invite: the answer's user_metadata is the sign-up's own
 	require.Equal(ts.T(), 0, len(data.Identities))
-	require.Equal(ts.T(), 0, len(data.UserMetaData))
+	require.Nil(ts.T(), data.InvitedAt)
+	require.NotContains(ts.T(), data.UserMetaData, "from_invite")
+	require.Equal(ts.T(), 1.0, data.UserMetaData["a"])
 }
 
 func (ts *InviteTestSuite) TestInvite_WithoutAccess() {

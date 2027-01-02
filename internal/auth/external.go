@@ -210,6 +210,11 @@ func (a *API) internalExternalProviderCallback(w http.ResponseWriter, r *http.Re
 	var token *AccessTokenResponse
 	err = db.Transaction(func(tx *storage.Connection) error {
 		var terr error
+		if flowState != nil {
+			if flowState, terr = claimFlowState(tx, flowState.ID); terr != nil {
+				return terr
+			}
+		}
 		if targetUser != nil {
 			if user, terr = a.linkIdentityToUser(r, ctx, tx, userData, providerType); terr != nil {
 				return terr
@@ -219,8 +224,10 @@ func (a *API) internalExternalProviderCallback(w http.ResponseWriter, r *http.Re
 				return terr
 			}
 		} else {
-			createdUser = true
-			if _, user, terr = a.createAccountFromExternalIdentity(tx, r, userData, providerType, emailOptional); terr != nil {
+			var decision models.AccountLinkingDecision
+			decision, user, terr = a.createAccountFromExternalIdentity(tx, r, userData, providerType, emailOptional)
+			createdUser = decision == models.CreateAccount
+			if terr != nil {
 				return terr
 			}
 		}
@@ -246,13 +253,8 @@ func (a *API) internalExternalProviderCallback(w http.ResponseWriter, r *http.Re
 		}
 		return nil
 	})
-	if err != nil {
+	if err := a.afterAccountTransaction(r, db, user, createdUser, err); err != nil {
 		return err
-	}
-	if createdUser {
-		if err := a.triggerAfterUserCreated(r, db, user); err != nil {
-			return err
-		}
 	}
 
 	// Record login for analytics - only when token is issued (not during pkce authorize)
@@ -286,6 +288,9 @@ func (a *API) internalExternalProviderCallback(w http.ResponseWriter, r *http.Re
 	return nil
 }
 
+// createAccountFromExternalIdentity finds, links or creates the account for a
+// provider identity. An error that is to be committed comes with the decision
+// and the user, since what was decided stands; any other comes without.
 func (a *API) createAccountFromExternalIdentity(tx *storage.Connection, r *http.Request, userData *provider.UserProvidedData, providerType string, emailOptional bool) (models.AccountLinkingDecision, *models.User, error) {
 	ctx := r.Context()
 	aud := a.requestAud(ctx, r)
@@ -411,7 +416,7 @@ func (a *API) createAccountFromExternalIdentity(tx *storage.Connection, r *http.
 		// combination, phone or oauth identities. These identities
 		// need to be removed when a new oauth identity is being added
 		// to prevent pre-account takeover attacks from happening.
-		if terr = user.RemoveUnconfirmedIdentities(tx, identity); terr != nil {
+		if terr = user.RemoveUnconfirmedIdentities(tx, identity, identity.IdentityData); terr != nil {
 			return 0, nil, apierrors.NewInternalServerError("Error updating user").WithInternalError(terr)
 		}
 		if decision.CandidateEmail.IsTrusted(config.Mailer.Autoconfirm) {
@@ -439,13 +444,13 @@ func (a *API) createAccountFromExternalIdentity(tx *storage.Connection, r *http.
 						apierrors.ErrorCodeProviderEmailNeedsVerification,
 						"%s", unverifiedProviderEmailMessage(providerType, true),
 					)
-					return 0, nil, storage.NewCommitWithError(err)
+					return decision.Decision, user, storage.NewCommitWithError(err)
 				}
 
 				err := apierrors.NewUnprocessableEntityError(
 					apierrors.ErrorCodeProviderEmailNeedsVerification,
 					"%s", unverifiedProviderEmailMessage(providerType, false))
-				return 0, nil, storage.NewCommitWithError(err)
+				return decision.Decision, user, storage.NewCommitWithError(err)
 			}
 		}
 	} else {
@@ -468,6 +473,9 @@ func (a *API) processInvite(r *http.Request, tx *storage.Connection, userData *p
 			return nil, apierrors.NewNotFoundError(apierrors.ErrorCodeInviteNotFound, "Invite not found")
 		}
 		return nil, apierrors.NewInternalServerError("Database error finding user").WithInternalError(err)
+	}
+	if user, err = claimOneTimeToken(tx, user, inviteToken, true, models.LockUserAgainstChange); err != nil {
+		return nil, err
 	}
 
 	var emailData *provider.Email
@@ -516,7 +524,7 @@ func (a *API) processInvite(r *http.Request, tx *storage.Connection, userData *p
 	// confirmed their email or phone, they are unaware that a
 	// potentially malicious door exists into their account; thus
 	// the password and phone needs to be removed.
-	if err := user.RemoveUnconfirmedIdentities(tx, identity); err != nil {
+	if err := user.RemoveUnconfirmedIdentities(tx, identity, identity.IdentityData); err != nil {
 		return nil, apierrors.NewInternalServerError("Error updating user").WithInternalError(err)
 	}
 

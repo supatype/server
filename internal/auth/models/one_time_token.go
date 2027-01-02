@@ -179,6 +179,12 @@ func FindOneTimeToken(tx *storage.Connection, tokenHash string, tokenTypes ...On
 	return oneTimeToken, nil
 }
 
+// HasOneTimeToken reports whether the user still has an unused token with this hash.
+func HasOneTimeToken(tx *storage.Connection, userID uuid.UUID, tokenHash string) (bool, error) {
+	found, err := tx.Q().Where("user_id = ? and token_hash = ?", userID, tokenHash).Exists(&OneTimeToken{})
+	return found, errors.Wrap(err, "error finding one time token")
+}
+
 // FindUserByConfirmationToken finds users with the matching confirmation token.
 func FindUserByConfirmationOrRecoveryToken(tx *storage.Connection, token string) (*User, error) {
 	ott, err := FindOneTimeToken(tx, token, ConfirmationToken, RecoveryToken)

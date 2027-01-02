@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/coreos/go-oidc/v3/oidc"
+	"github.com/gofrs/uuid"
 	"github.com/supatype/server/internal/conf"
 	"golang.org/x/oauth2"
 )
@@ -59,6 +60,35 @@ func IsMicrosoftIssuer(issuer string) bool {
 		IsAzureCIAMIssuer(issuer)
 }
 
+// tenantIssuer is the issuer of the ID tokens of the one tenant authHost names, or "" when it names
+// none that can be compared: a shared endpoint (common, organizations, consumers), a tenant named by
+// its domain (tokens carry the tenant ID), or an address that is not Microsoft's. The ID is written the
+// way tokens write it, whichever way authHost does.
+func tenantIssuer(authHost string) string {
+	address := strings.ToLower(strings.TrimSuffix(authHost, "/")) + "/v2.0"
+	external := false
+	match := azureIssuerRegexp.FindStringSubmatch(address)
+	if match == nil {
+		external = true
+		if match = azureCIAMIssuerRegexp.FindStringSubmatch(address); match == nil {
+			return ""
+		}
+	}
+	tenant, err := uuid.FromString(match[1])
+	if err != nil {
+		return ""
+	}
+	if !external {
+		return "https://login.microsoftonline.com/" + tenant.String() + "/v2.0"
+	}
+	// An external tenant's tokens name its ID as the subdomain too.
+	host := "https://" + tenant.String() + ".ciamlogin.com/"
+	if !strings.HasPrefix(address, host) {
+		return ""
+	}
+	return host + tenant.String() + "/v2.0"
+}
+
 // NewAzureProvider creates a Azure account provider.
 func NewAzureProvider(ext conf.OAuthProviderConfiguration, scopes string, cache *OIDCProviderCache) (OAuthProvider, error) {
 	if err := ext.ValidateOAuth(); err != nil {
@@ -72,19 +102,6 @@ func NewAzureProvider(ext conf.OAuthProviderConfiguration, scopes string, cache 
 	}
 
 	authHost := chooseHost(ext.URL, defaultAzureAuthBase)
-	expectedIssuer := ""
-
-	if ext.URL != "" {
-		expectedIssuer = authHost + "/v2.0"
-
-		if !IsAzureIssuer(expectedIssuer) || !IsAzureCIAMIssuer(expectedIssuer) || expectedIssuer == IssuerAzureCommon || expectedIssuer == IssuerAzureOrganizations {
-			// in tests, the URL is a local server which should not
-			// be the expected issuer
-			// also, IssuerAzure (common) never actually issues any
-			// ID tokens so it needs to be ignored
-			expectedIssuer = ""
-		}
-	}
 
 	return &azureProvider{
 		Config: &oauth2.Config{
@@ -97,7 +114,7 @@ func NewAzureProvider(ext conf.OAuthProviderConfiguration, scopes string, cache 
 			RedirectURL: ext.RedirectURI,
 			Scopes:      oauthScopes,
 		},
-		ExpectedIssuer: expectedIssuer,
+		ExpectedIssuer: tenantIssuer(authHost),
 		cache:          cache,
 	}, nil
 }

@@ -1054,11 +1054,30 @@ func (h *HookConfiguration) Validate() error {
 	return nil
 }
 
+// LogURI is the hook's address as a log may show it: scheme, host and path. User info and the query can
+// hold secrets.
+func (e *ExtensibilityPointConfiguration) LogURI() string {
+	u, err := e.parseURI()
+	if err != nil {
+		return "unreadable address"
+	}
+	return (&url.URL{Scheme: u.Scheme, Host: u.Host, Path: u.Path, RawPath: u.RawPath}).String()
+}
+
+// parseURI reads the address. Its error leaves the address out, which url.Parse repeats.
+func (e *ExtensibilityPointConfiguration) parseURI() (*url.URL, error) {
+	u, err := url.Parse(e.URI)
+	if err != nil {
+		return nil, errors.New("hook address is not a valid URL")
+	}
+	return u, nil
+}
+
 func (e *ExtensibilityPointConfiguration) ValidateExtensibilityPoint() error {
 	if e.URI == "" {
 		return nil
 	}
-	u, err := url.Parse(e.URI)
+	u, err := e.parseURI()
 	if err != nil {
 		return err
 	}
@@ -1152,7 +1171,7 @@ func validateHTTPHookSecrets(secrets []string) error {
 }
 
 func (e *ExtensibilityPointConfiguration) PopulateExtensibilityPoint() error {
-	u, err := url.Parse(e.URI)
+	u, err := e.parseURI()
 	if err != nil {
 		return err
 	}

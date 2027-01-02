@@ -82,3 +82,16 @@ func TestVerificationDuringACodeRedemption(t *testing.T) {
 		}
 	}
 }
+
+// Deleting a user deletes their authorizations, answered or not, so it holds those before the user.
+func TestUserDeletedDuringACodeRedemption(t *testing.T) {
+	r, client := clientRig(t)
+	u := r.user("holder@example.com")
+	r.clientCode(client, u)
+	w := r.whileRedeemed("oauth_authorizations", u, func() *httptest.ResponseRecorder {
+		return r.do(http.MethodDelete, "/admin/users/"+u.ID.String(), r.serviceRole(), nil)
+	})
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	_, err := models.FindUserByID(r.api.db, u.ID)
+	require.True(t, models.IsNotFoundError(err))
+}

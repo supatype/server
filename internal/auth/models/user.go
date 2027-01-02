@@ -1186,8 +1186,12 @@ func (u *User) resetUserRowForSSOLink(tx *storage.Connection, profile JSONMap) e
 }
 
 // BeforeDestroy runs on every hard delete of a user, the admin API's and the
-// CLI's alike, so none of them leaves a Studio role behind.
+// CLI's alike, so none of them leaves a Studio role behind. The user's authorizations, answered or
+// not, are deleted with them, and are locked before the user as everywhere else.
 func (u *User) BeforeDestroy(tx *pop.Connection) error {
+	if err := lockAuthorizations(tx, "user_id = ?", u.ID); err != nil {
+		return err
+	}
 	return u.deleteStudioMembership(tx, u.studioActorID)
 }
 

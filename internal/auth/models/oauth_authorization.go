@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/gobuffalo/pop/v6"
 	"github.com/gofrs/uuid"
 	"github.com/pkg/errors"
 	"github.com/supatype/server/internal/auth/crypto"
@@ -316,11 +317,16 @@ const codesHeldByClients = "user_id = ? AND status = 'approved'"
 // open a session for them, a client's and their own. Authorizations are locked first, then flow
 // states, then the user they belong to.
 func LockCodesInProgress(tx *storage.Connection, userID uuid.UUID) error {
-	query := fmt.Sprintf("SELECT id FROM %q WHERE "+codesHeldByClients+" ORDER BY id FOR UPDATE", OAuthServerAuthorization{}.TableName())
-	if err := tx.RawQuery(query, userID).Exec(); err != nil {
-		return errors.Wrap(err, "error locking OAuth authorizations")
+	if err := lockAuthorizations(tx.Connection, codesHeldByClients, userID); err != nil {
+		return err
 	}
 	return LockFlowStatesInProgress(tx, userID)
+}
+
+// lockAuthorizations locks the authorizations of a user that the condition picks.
+func lockAuthorizations(tx *pop.Connection, condition string, userID uuid.UUID) error {
+	query := fmt.Sprintf("SELECT id FROM %q WHERE "+condition+" ORDER BY id FOR UPDATE", OAuthServerAuthorization{}.TableName())
+	return errors.Wrap(tx.RawQuery(query, userID).Exec(), "error locking OAuth authorizations")
 }
 
 // EndCodesInProgress makes the codes that would open a session for the user unusable, those their

@@ -2,9 +2,11 @@ package auth
 
 import (
 	"context"
+	"errors"
 	"net/http"
 
 	"github.com/gofrs/uuid"
+	"github.com/supatype/server/internal/auth/apierrors"
 	"github.com/supatype/server/internal/auth/models"
 	"github.com/supatype/server/internal/auth/storage"
 )
@@ -19,6 +21,13 @@ func (a *API) namesOtherPassword(ctx context.Context, db *storage.Connection, us
 	current := *user // Authenticate may set the password anew on its receiver
 	same, _, err := current.Authenticate(ctx, db, password, a.config.Security.DBEncryption.DecryptionKeys, false, "")
 	return !same, err
+}
+
+// isSentTooOften reports whether err refuses a mail or text for its frequency.
+func isSentTooOften(err error) bool {
+	var httpErr *HTTPError
+	return errors.As(err, &httpErr) && (httpErr.ErrorCode == apierrors.ErrorCodeOverEmailSendRateLimit ||
+		httpErr.ErrorCode == apierrors.ErrorCodeOverSMSSendRateLimit)
 }
 
 // A password set before anything on an account was confirmed lasts only if the

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -332,6 +333,14 @@ func (a *API) verifyPost(w http.ResponseWriter, r *http.Request, params *VerifyP
 
 func (a *API) signupVerify(r *http.Request, ctx context.Context, conn *storage.Connection, user *models.User) (*models.User, error) {
 	config := a.config
+
+	// An email identity means the link was sent for a sign-up or a sign-in code.
+	// Without one it is the link the provider's own sign-in or linking sent.
+	if slices.ContainsFunc(user.Identities, func(i models.Identity) bool { return i.Provider == EmailProvider }) {
+		if err := a.keepOnlyEmail(r, conn, user); err != nil {
+			return nil, apierrors.NewInternalServerError("Database error updating user").WithInternalError(err)
+		}
+	}
 
 	shouldUpdatePassword := false
 	if !user.HasPassword() && user.InvitedAt != nil {

@@ -149,6 +149,12 @@ func (a *API) verifyGet(w http.ResponseWriter, r *http.Request, params *VerifyPa
 		if terr != nil {
 			return terr
 		}
+		var flowState *models.FlowState
+		if isPKCEFlow(flowType) {
+			if flowState, terr = lockFlowStateOf(tx, user, authenticationMethod); terr != nil {
+				return terr
+			}
+		}
 		if user, terr = claimOneTimeToken(tx, user, params.TokenHash, true, models.LockUserAgainstChange); terr != nil {
 			return terr
 		}
@@ -181,7 +187,7 @@ func (a *API) verifyGet(w http.ResponseWriter, r *http.Request, params *VerifyPa
 
 		// Reload user model from db.
 		// This is important for refreshing the data in any generated columns like IsAnonymous.
-		if terr := tx.Reload(user); err != nil {
+		if terr := tx.Reload(user); terr != nil {
 			return terr
 		}
 
@@ -192,7 +198,7 @@ func (a *API) verifyGet(w http.ResponseWriter, r *http.Request, params *VerifyPa
 			}
 
 		} else if isPKCEFlow(flowType) {
-			if authCode, terr = issueAuthCode(tx, user, authenticationMethod); terr != nil {
+			if authCode, terr = issueAuthCode(tx, flowState); terr != nil {
 				return apierrors.NewBadRequestError(apierrors.ErrorCodeFlowStateNotFound, "No associated flow state found. %s", terr)
 			}
 		}
@@ -201,11 +207,12 @@ func (a *API) verifyGet(w http.ResponseWriter, r *http.Request, params *VerifyPa
 
 	if err != nil {
 		var herr *HTTPError
-		if errors.As(err, &herr) {
-			rurl, err = a.prepErrorRedirectURL(herr, r, params.RedirectTo, flowType)
-			if err != nil {
-				return err
-			}
+		if !errors.As(err, &herr) {
+			return err
+		}
+		rurl, err = a.prepErrorRedirectURL(herr, r, params.RedirectTo, flowType)
+		if err != nil {
+			return err
 		}
 	}
 	if rurl != "" {

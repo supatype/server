@@ -15,6 +15,7 @@ import (
 	"github.com/supatype/server/internal/auth/mailer/mockclient"
 	"github.com/supatype/server/internal/auth/models"
 	"github.com/supatype/server/internal/conf"
+	"github.com/supatype/server/internal/ratelimit"
 )
 
 const (
@@ -54,6 +55,8 @@ func (ts *ConfirmationTestSuite) SetupTest() {
 	ts.Config.Sms.TestOTP = map[string]string{pendingPhone: confirmationOTP}
 	ts.Config.SMTP.MaxFrequency = 0
 	ts.Config.Sms.MaxFrequency = 0
+	// the suite sends more than one server's hourly allowance
+	ts.API.limiterOpts.Email = ratelimit.New(conf.Rate{Events: 1000, OverTime: time.Hour})
 }
 
 func (ts *ConfirmationTestSuite) request(method, path, bearer string, body map[string]interface{}) (int, map[string]interface{}) {

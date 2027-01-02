@@ -399,7 +399,8 @@ func (u *User) resetTokens() []string {
 }
 
 // ClearPendingTokens ends every outstanding token, sign-in code, identity link and pending
-// email or phone change. It is for when the user's email or phone is replaced.
+// email or phone change. It is for when the user's email or phone is replaced. Sessions stay, and so
+// do the codes the user's OAuth clients hold.
 func (u *User) ClearPendingTokens(tx *storage.Connection) error {
 	if err := LockFlowStatesInProgress(tx, u.ID); err != nil {
 		return err
@@ -418,7 +419,7 @@ func (u *User) ClearPendingTokens(tx *storage.Connection) error {
 
 // UpdatePassword updates the user's password. Use SetPassword outside of a transaction first!
 func (u *User) UpdatePassword(tx *storage.Connection, sessionID *uuid.UUID) error {
-	if err := LockFlowStatesInProgress(tx, u.ID); err != nil {
+	if err := LockCodesInProgress(tx, u.ID); err != nil {
 		return err
 	}
 	// These need to be reset because password change may mean the user no longer trusts the actions performed by the previous password.
@@ -437,8 +438,8 @@ func (u *User) UpdatePassword(tx *storage.Connection, sessionID *uuid.UUID) erro
 		return Logout(tx, u.ID)
 	}
 	// log out user from all other sessions to ensure reauthentication after password change, and end
-	// the sign-in codes that would open another
-	if err := EndFlowStatesInProgress(tx, u.ID); err != nil {
+	// the codes that would open another
+	if err := EndCodesInProgress(tx, u.ID); err != nil {
 		return err
 	}
 	if err := LogoutAllExceptMe(tx, *sessionID, u.ID); err != nil {
@@ -1077,7 +1078,7 @@ func keepsIdentityAfterSSOLink(u *User, identity *Identity) bool {
 // priorIdentities are the account's identities as loaded before ssoIdentity
 // was created. The caller updates the providers in app_metadata afterwards.
 func (u *User) RemoveCredentialsForSSOLink(tx *storage.Connection, ssoIdentity *Identity, priorIdentities []*Identity) (*SSOLinkCleanup, error) {
-	if err := LockFlowStatesInProgress(tx, u.ID); err != nil {
+	if err := LockCodesInProgress(tx, u.ID); err != nil {
 		return nil, err
 	}
 	cleanup := &SSOLinkCleanup{
@@ -1305,7 +1306,7 @@ func (u *User) guardLastStudioAdmin(tx *pop.Connection) error {
 // clearing certain fields. `actorID` is recorded as the actor of the Studio
 // membership removal it audits; a blank one records none.
 func (u *User) SoftDeleteUser(tx *storage.Connection, actorID string) error {
-	if err := LockFlowStatesInProgress(tx, u.ID); err != nil {
+	if err := LockCodesInProgress(tx, u.ID); err != nil {
 		return err
 	}
 	// A soft-deleted user can no longer sign in, so its Studio role grants

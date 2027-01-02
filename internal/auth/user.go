@@ -152,8 +152,8 @@ func (a *API) checkNewPassword(ctx context.Context, conn *storage.Connection, us
 // code are repeated only when what they were compared with has changed.
 func (a *API) holdUserForUpdate(ctx context.Context, tx *storage.Connection, checked *models.User, session *models.Session, params *UserUpdateParams) (*models.User, error) {
 	if params.Password != nil {
-		if err := models.LockFlowStatesInProgress(tx, checked.ID); err != nil {
-			return nil, apierrors.NewInternalServerError("Database error locking flow states").WithInternalError(err)
+		if err := models.LockCodesInProgress(tx, checked.ID); err != nil {
+			return nil, apierrors.NewInternalServerError("Database error locking sign-in codes").WithInternalError(err)
 		}
 	}
 	lock := models.LockUserAgainstChange

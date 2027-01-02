@@ -176,6 +176,25 @@ func LockFlowState(tx *storage.Connection, id uuid.UUID) (*FlowState, error) {
 	return FindFlowStateByID(tx, id.String())
 }
 
+// flowStatesInProgress picks the sign-in codes given out for a user, and the identity links one of
+// their sessions started. One that waits for an emailed link has given no code: it ends with the
+// token in that link. A sign-in still at a provider has no user.
+const flowStatesInProgress = "(user_id = ? AND auth_code_issued_at IS NOT NULL) OR linking_target_id = ?"
+
+// LockFlowStatesInProgress is for a transaction that writes to the user and then ends their flow
+// states: flow states are locked before the user they belong to.
+func LockFlowStatesInProgress(tx *storage.Connection, userID uuid.UUID) error {
+	query := fmt.Sprintf("SELECT id FROM %q WHERE "+flowStatesInProgress+" ORDER BY id FOR UPDATE", FlowState{}.TableName())
+	return errors.Wrap(tx.RawQuery(query, userID, userID).Exec(), "error locking flow states")
+}
+
+// EndFlowStatesInProgress makes the user's sign-in codes and unfinished identity links unusable. A code
+// stands for a session and a link was started by one, so they go when the sessions do.
+func EndFlowStatesInProgress(tx *storage.Connection, userID uuid.UUID) error {
+	query := fmt.Sprintf("DELETE FROM %q WHERE "+flowStatesInProgress, FlowState{}.TableName())
+	return errors.Wrap(tx.RawQuery(query, userID, userID).Exec(), "error ending flow states")
+}
+
 func FindFlowStateByUserID(tx *storage.Connection, id string, authenticationMethod AuthenticationMethod) (*FlowState, error) {
 	obj := &FlowState{}
 	if err := tx.Eager().Q().Where("user_id = ? and authentication_method = ?", id, authenticationMethod).Last(obj); err != nil {

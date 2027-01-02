@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/fatih/structs"
+	"github.com/gofrs/uuid"
 	"github.com/sethvargo/go-password/password"
 	"github.com/sirupsen/logrus"
 	"github.com/supatype/server/internal/auth/apierrors"
@@ -148,7 +149,13 @@ func (a *API) verifyGet(w http.ResponseWriter, r *http.Request, params *VerifyPa
 		if terr != nil {
 			return terr
 		}
-		if user, terr = claimOneTimeToken(tx, user, params.TokenHash, true); terr != nil {
+		var flowState *models.FlowState
+		if isPKCEFlow(flowType) {
+			if flowState, terr = lockFlowStateOf(tx, user, authenticationMethod); terr != nil {
+				return terr
+			}
+		}
+		if user, terr = claimOneTimeToken(tx, user, params.TokenHash, true, models.LockUserAgainstChange); terr != nil {
 			return terr
 		}
 		switch params.Type {
@@ -180,7 +187,7 @@ func (a *API) verifyGet(w http.ResponseWriter, r *http.Request, params *VerifyPa
 
 		// Reload user model from db.
 		// This is important for refreshing the data in any generated columns like IsAnonymous.
-		if terr := tx.Reload(user); err != nil {
+		if terr := tx.Reload(user); terr != nil {
 			return terr
 		}
 
@@ -191,7 +198,7 @@ func (a *API) verifyGet(w http.ResponseWriter, r *http.Request, params *VerifyPa
 			}
 
 		} else if isPKCEFlow(flowType) {
-			if authCode, terr = issueAuthCode(tx, user, authenticationMethod); terr != nil {
+			if authCode, terr = issueAuthCode(tx, flowState); terr != nil {
 				return apierrors.NewBadRequestError(apierrors.ErrorCodeFlowStateNotFound, "No associated flow state found. %s", terr)
 			}
 		}
@@ -200,11 +207,12 @@ func (a *API) verifyGet(w http.ResponseWriter, r *http.Request, params *VerifyPa
 
 	if err != nil {
 		var herr *HTTPError
-		if errors.As(err, &herr) {
-			rurl, err = a.prepErrorRedirectURL(herr, r, params.RedirectTo, flowType)
-			if err != nil {
-				return err
-			}
+		if !errors.As(err, &herr) {
+			return err
+		}
+		rurl, err = a.prepErrorRedirectURL(herr, r, params.RedirectTo, flowType)
+		if err != nil {
+			return err
 		}
 	}
 	if rurl != "" {
@@ -254,7 +262,7 @@ func (a *API) verifyPost(w http.ResponseWriter, r *http.Request, params *VerifyP
 		if terr != nil {
 			return terr
 		}
-		if user, terr = claimOneTimeToken(tx, user, params.TokenHash, isUsingTokenHash(params)); terr != nil {
+		if user, terr = claimOneTimeToken(tx, user, params.TokenHash, isUsingTokenHash(params), lockForVerification(params.Type)); terr != nil {
 			return terr
 		}
 
@@ -800,11 +808,22 @@ func (a *API) verifyUserAndToken(conn *storage.Connection, params *VerifyParams,
 	return user, nil
 }
 
+// userLock is models.LockUser or models.LockUserAgainstChange.
+type userLock func(tx *storage.Connection, id uuid.UUID) (*models.User, error)
+
+// lockForVerification is the user lock that finishing a verification of this type needs.
+func lockForVerification(verificationType string) userLock {
+	if verificationType == phoneChangeVerification {
+		return models.LockUser
+	}
+	return models.LockUserAgainstChange
+}
+
 // claimOneTimeToken locks the user's row for the rest of the transaction and refuses a token that
 // another request used while this one was checking it. It answers with the user as they are now.
 // byHash says the user was found by the token itself.
-func claimOneTimeToken(tx *storage.Connection, checked *models.User, tokenHash string, byHash bool) (*models.User, error) {
-	user, err := models.LockUser(tx, checked.ID)
+func claimOneTimeToken(tx *storage.Connection, checked *models.User, tokenHash string, byHash bool, lock userLock) (*models.User, error) {
+	user, err := lock(tx, checked.ID)
 	if models.IsNotFoundError(err) {
 		return nil, tokenExpiredError()
 	} else if err != nil {

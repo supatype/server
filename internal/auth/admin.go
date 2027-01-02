@@ -237,6 +237,12 @@ func (a *API) adminUserUpdate(w http.ResponseWriter, r *http.Request) error {
 	contactReplaced := params.replacesContact(user)
 
 	err = db.Transaction(func(tx *storage.Connection) error {
+		if params.Password != nil || contactReplaced {
+			if terr := models.LockFlowStatesInProgress(tx, user.ID); terr != nil {
+				return terr
+			}
+		}
+
 		if params.Role != "" {
 			if terr := user.SetRole(tx, params.Role); terr != nil {
 				return terr

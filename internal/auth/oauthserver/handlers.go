@@ -386,19 +386,8 @@ func (s *Server) handleAuthorizationCodeGrant(ctx context.Context, w http.Respon
 		return apierrors.NewOAuthError("invalid_grant", "Authorization code has no associated user")
 	}
 
-	user, err := models.FindUserByID(db, *authorization.UserID)
-	if err != nil {
-		if models.IsNotFoundError(err) {
-			return apierrors.NewOAuthError("invalid_grant", "User not found for authorization code")
-		}
-		return apierrors.NewInternalServerError("Error finding user").WithInternalError(err)
-	}
-
-	if user.IsBanned() {
-		return apierrors.NewOAuthError("access_denied", "User is banned")
-	}
-
 	// Exchange the authorization code for tokens
+	var user *models.User
 	var tokenResponse *tokens.AccessTokenResponse
 	var grantParams models.GrantParams
 	grantParams.FillGrantParams(r)
@@ -418,6 +407,10 @@ func (s *Server) handleAuthorizationCodeGrant(ctx context.Context, w http.Respon
 		if terr := lockUnusedCode(tx, authorization); terr != nil {
 			return terr
 		}
+		var terr error
+		if user, terr = lockGrantingUser(tx, *authorization.UserID); terr != nil {
+			return terr
+		}
 
 		// Create audit log entry for OAuth token exchange
 		if terr := models.NewAuditLogEntry(s.config.AuditLog, r, tx, user, models.LoginAction, "", map[string]interface{}{
@@ -428,7 +421,6 @@ func (s *Server) handleAuthorizationCodeGrant(ctx context.Context, w http.Respon
 		}
 
 		// Issue the refresh token and access token
-		var terr error
 		tokenResponse, terr = tokenService.IssueRefreshToken(r, w.Header(), tx, user, authMethod, grantParams)
 		if terr != nil {
 			return terr
@@ -505,6 +497,21 @@ func lockUnusedCode(tx *storage.Connection, authorization *models.OAuthServerAut
 		return apierrors.NewOAuthError("invalid_grant", "Invalid authorization code")
 	}
 	return nil
+}
+
+// lockGrantingUser holds off changes to the user a code was given for, and refuses one who was deleted
+// or banned since. The authorization is locked before the user.
+func lockGrantingUser(tx *storage.Connection, id uuid.UUID) (*models.User, error) {
+	user, err := models.LockUserAgainstChange(tx, id)
+	if models.IsNotFoundError(err) || (err == nil && user.DeletedAt != nil) {
+		return nil, apierrors.NewOAuthError("invalid_grant", "User not found for authorization code")
+	} else if err != nil {
+		return nil, apierrors.NewInternalServerError("Error finding user").WithInternalError(err)
+	}
+	if user.IsBanned() {
+		return nil, apierrors.NewOAuthError("access_denied", "User is banned")
+	}
+	return user, nil
 }
 
 // addGrantedScope adds scope to a token response for a resource with a scope policy. RFC 6749 section

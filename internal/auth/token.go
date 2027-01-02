@@ -243,6 +243,10 @@ func (a *API) holdCheckedPassword(ctx context.Context, tx *storage.Connection, u
 	return nil
 }
 
+func unknownFlowStateError() *HTTPError {
+	return apierrors.NewNotFoundError(apierrors.ErrorCodeFlowStateNotFound, "invalid flow state, no valid flow state found")
+}
+
 func (a *API) PKCE(ctx context.Context, w http.ResponseWriter, r *http.Request) error {
 	db := a.db.WithContext(ctx)
 	config := a.config
@@ -265,8 +269,8 @@ func (a *API) PKCE(ctx context.Context, w http.ResponseWriter, r *http.Request) 
 
 	flowState, err := models.FindFlowStateByAuthCode(db, params.AuthCode)
 	// Sanity check in case user ID was not set properly
-	if models.IsNotFoundError(err) || flowState.UserID == nil {
-		return apierrors.NewNotFoundError(apierrors.ErrorCodeFlowStateNotFound, "invalid flow state, no valid flow state found")
+	if models.IsNotFoundError(err) || (err == nil && flowState.UserID == nil) {
+		return unknownFlowStateError()
 	} else if err != nil {
 		return err
 	}
@@ -274,24 +278,25 @@ func (a *API) PKCE(ctx context.Context, w http.ResponseWriter, r *http.Request) 
 		return apierrors.NewUnprocessableEntityError(apierrors.ErrorCodeFlowStateExpired, "invalid flow state, flow state has expired")
 	}
 
-	user, err := models.FindUserByID(db, *flowState.UserID)
-	if err != nil {
-		return err
-	}
 	if err := flowState.VerifyPKCE(params.CodeVerifier); err != nil {
 		return apierrors.NewBadRequestError(apierrors.ErrorCodeBadCodeVerifier, "%s", err.Error())
 	}
 
+	var user *models.User
 	var token *AccessTokenResponse
 	err = db.Transaction(func(tx *storage.Connection) error {
-		// The code was read before this transaction, so read it again under its row lock.
+		// The code was read before this transaction, so read it again under its row lock, and then
+		// the user.
 		if _, terr := models.LockFlowState(tx, flowState.ID); models.IsNotFoundError(terr) {
-			return apierrors.NewNotFoundError(apierrors.ErrorCodeFlowStateNotFound, "invalid flow state, no valid flow state found")
+			return unknownFlowStateError()
 		} else if terr != nil {
 			return terr
 		}
-
 		var terr error
+		if user, terr = holdActiveUser(tx, *flowState.UserID, models.LockUserAgainstChange, unknownFlowStateError()); terr != nil {
+			return terr
+		}
+
 		authMethod, err := models.ParseAuthenticationMethod(flowState.AuthenticationMethod)
 		if err != nil {
 			return err

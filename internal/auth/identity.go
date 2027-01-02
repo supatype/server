@@ -55,6 +55,9 @@ func (a *API) DeleteIdentity(w http.ResponseWriter, r *http.Request) error {
 	// a notice of the unlink goes where the account was reached before it
 	previousEmail := user.GetEmail()
 	err = db.Transaction(func(tx *storage.Connection) error {
+		if terr := models.LockFlowStatesInProgress(tx, user.ID); terr != nil {
+			return apierrors.NewInternalServerError("Database error locking flow states").WithInternalError(terr)
+		}
 		if terr := models.NewAuditLogEntry(config.AuditLog, r, tx, user, models.IdentityUnlinkAction, "", map[string]interface{}{
 			"identity_id": identityToBeDeleted.ID,
 			"provider":    identityToBeDeleted.Provider,
@@ -113,6 +116,9 @@ func (a *API) DeleteIdentity(w http.ResponseWriter, r *http.Request) error {
 func (a *API) LinkIdentity(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
 	user := getUser(ctx)
+	if err := checkIdentityLinkAAL(user, getSession(ctx)); err != nil {
+		return err
+	}
 	rurl, err := a.GetExternalProviderRedirectURL(w, r, user)
 	if err != nil {
 		return err
@@ -127,10 +133,21 @@ func (a *API) LinkIdentity(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
+// checkIdentityLinkAAL applies checkNewSignInAAL to linking an identity, which is a way to sign in.
+func checkIdentityLinkAAL(user *models.User, session *models.Session) error {
+	return checkNewSignInAAL(user.HighestPossibleAAL(), session, "link an identity")
+}
+
+// linkIdentityToUser links the identity to the target user in ctx, who is locked and read again: they
+// were loaded when the request began, and a link can have been started long before that. So is the
+// session in ctx, for a request that came with one.
 func (a *API) linkIdentityToUser(r *http.Request, ctx context.Context, tx *storage.Connection, userData *provider.UserProvidedData, providerType string) (*models.User, error) {
-	targetUser := getTargetUser(ctx)
-	// A link started before a ban does not finish after it.
-	if err := refuseBannedUser(targetUser); err != nil {
+	gone := apierrors.NewUnprocessableEntityError(apierrors.ErrorCodeUserNotFound, "Linking target user not found")
+	targetUser, err := holdActiveUser(tx, getTargetUser(ctx).ID, models.LockUserAgainstChange, gone)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := readSessionAgain(tx, getSession(ctx)); err != nil {
 		return nil, err
 	}
 	identity, terr := models.FindIdentityByIdAndProvider(tx, userData.Metadata.Subject, providerType)

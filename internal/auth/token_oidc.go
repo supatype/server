@@ -233,8 +233,13 @@ func (a *API) IdTokenGrant(ctx context.Context, w http.ResponseWriter, r *http.R
 			return apierrors.NewOAuthError("invalid request", "Linking requires a valid user authentication")
 		}
 
-		// set it so linkIdentityToUser works below
-		ctx = withTargetUser(ctx, targetUser)
+		session := getSession(requireAuthCtx)
+		if err := checkIdentityLinkAAL(targetUser, session); err != nil {
+			return err
+		}
+
+		// set them so linkIdentityToUser works below
+		ctx = withSession(withTargetUser(ctx, targetUser), session)
 	}
 
 	oidcProvider, skipNonceCheck, providerType, acceptableClientIDs, emailOptional, err := params.getProvider(ctx, db, config, r, a.oidcCache)

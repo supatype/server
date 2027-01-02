@@ -1,6 +1,7 @@
 package appmcp
 
 import (
+	"errors"
 	"net/http"
 	"testing"
 	"time"
@@ -33,6 +34,33 @@ func TestAnExchangedTokenIsCachedPerResource(t *testing.T) {
 	}
 	if n := len(r.gw.seen("/app-mcp/auth/key")); n != 2 {
 		t.Fatalf("%d exchanges, want one per resource", n)
+	}
+}
+
+// A working key is remembered for ten seconds, which is the longest a deleted key keeps working.
+func TestADeletedKeyStopsWorkingAfterTenSeconds(t *testing.T) {
+	r := newRig(t, nil)
+	r.gw.keyToken = token(t, "u1", func(c jwt.MapClaims) { c["client_id"] = "api-key:k1" })
+	now := time.Now()
+	clock := func() time.Time { return now }
+	up := mcpserver.HTTPUpstream{Timeout: 5 * time.Second, Keys: mcpserver.FixedGatewayKey(gatewayKey)}
+	k := newKeyExchanger(up, clock)
+	id := keyIdentity(testOrigin)
+	id.Gateway = r.gw.srv.URL
+	if _, err := k.exchange(t.Context(), id, goodAPIKey); err != nil {
+		t.Fatal(err)
+	}
+	r.gw.keyStatus = http.StatusUnauthorized
+	now = now.Add(9 * time.Second)
+	if _, err := k.exchange(t.Context(), id, goodAPIKey); err != nil {
+		t.Fatalf("the key was asked about again within ten seconds: %v", err)
+	}
+	now = now.Add(2 * time.Second)
+	if _, err := k.exchange(t.Context(), id, goodAPIKey); !errors.Is(err, mcpserver.ErrTokenRefused) {
+		t.Fatalf("a deleted key after eleven seconds = %v, want it refused", err)
+	}
+	if n := len(r.gw.seen("/app-mcp/auth/key")); n != 2 {
+		t.Fatalf("%d exchanges, want 2", n)
 	}
 }
 

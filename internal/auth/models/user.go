@@ -17,6 +17,7 @@ import (
 	"github.com/supatype/server/internal/auth/crypto"
 	"github.com/supatype/server/internal/auth/storage"
 	"github.com/supatype/server/internal/conf"
+	"github.com/supatype/server/internal/observability"
 	"github.com/supatype/server/internal/studiomembers"
 	"golang.org/x/crypto/bcrypt"
 )
@@ -458,6 +459,9 @@ func (u *User) Authenticate(ctx context.Context, tx *storage.Connection, passwor
 	}
 
 	compareErr := crypto.CompareHashAndPassword(ctx, hash, password)
+	if errors.Is(compareErr, crypto.ErrArgon2CostOutOfBounds) {
+		observability.GetLogEntryFromContext(ctx).Entry.WithError(compareErr).WithField("user_id", u.ID).Warn("Stored password hash was not checked, so the sign-in was refused")
+	}
 
 	if !strings.HasPrefix(hash, crypto.Argon2Prefix) && !strings.HasPrefix(hash, crypto.FirebaseScryptPrefix) {
 		// check if cost exceeds default cost or is too low
